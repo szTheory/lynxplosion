@@ -41,6 +41,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Display, Raw Video and Input** - Timer-driven frames, display DMA, per-line palette, raw video and logical input; live input-responsive homebrew frame (completed 2026-11-12)
 - [x] **Phase 6: Audio and Playable Checkpoint** - Four audio channels and integer PCM; homebrew with sound; v1 suite inventory and throughput baseline (completed 2026-11-13)
 - [x] **Phase 7: Suzy Math and Register Mirrors** (completed 2026-11-14)
+- [ ] **Phase 07.1: Close W1: busy Suzy register write policy, plus integration doc drift**
 
 ## Phase Details
 
@@ -372,3 +373,13 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 5. Display, Raw Video and Input | 12/12 | Complete    | 2026-11-12 |
 | 6. Audio and Playable Checkpoint | 12/12 | Complete    | 2026-11-13 |
 | 7. Suzy Math and Register Mirrors | 4/4 | Complete    | 2026-11-14 |
+
+### Phase 07.1: Close W1: busy Suzy register write policy, plus integration doc drift (INSERTED)
+
+**Goal:** A CPU write to a Suzy math-backing register while an operation is busy has a decided, documented and tested outcome that cannot leave `lynx_advance` stalled without progress, and the earlier-phase docs, API stop-reason text and golden/baseline records match the Phase 7 behavior (milestone audit warnings W1-W8).
+**Requirements**: SMR-03, API-03, MEM-01, INP-01 (follow-up hardening; no new requirement IDs)
+**Depends on:** Phase 7
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 07.1 to break down)

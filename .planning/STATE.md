@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 07
+current_phase: "07.1"
 current_plan: Not started
-status: completed
-stopped_at: Phase 07 complete — all phases complete
-last_updated: "2026-11-14T16:10:15.878Z"
+status: Phase 07.1 inserted (W1 busy-write policy, integration doc drift); ready to plan
+stopped_at: Phase 07 complete; Phase 07.1 inserted from v1 milestone audit, ready to plan
+last_updated: "2026-11-14T17:06:42.041Z"
 last_activity: 2026-11-14
-last_activity_desc: Phase 07 complete
-state_head: 388805dd27fb12b9461fe7e6582bf7c72103f231
+last_activity_desc: Phase 07.1 inserted after milestone audit
+state_head: f67fb53f95ac321df4f5e574170bfdbb7459b397
 progress:
-  total_phases: 7
+  total_phases: 8
   completed_phases: 7
   total_plans: 73
   completed_plans: 73
-  percent: 100
+  percent: 88
 milestone_status: gaps_found
 ---
 
@@ -28,13 +28,13 @@ See: .planning/PROJECT.md (updated 2026-11-13)
 
 ## Current Position
 
-Phase: 07
+Phase: 07.1
 Current Plan: Not started
-Total Plans in Phase: 4
-Status: All phases complete
-Last activity: 2026-11-14 — Phase 07 complete
+Total Plans in Phase: 0
+Status: Phase 07.1 inserted (W1 busy-write policy, integration doc drift); ready to plan
+Last activity: 2026-11-14 — Phase 07.1 inserted after milestone audit
 
-Progress: [██████████] 100%
+Progress: [█████████░] 88%
 
 ## Performance Metrics
 
@@ -314,6 +314,10 @@ the actual-frame/audio consumer and final device-fault evidence.
 
 No new phase, archive, tag or release is started while the milestone scope
 choice is unresolved. Keeping that boundary in place needs no confirmation.
+
+### Roadmap Evolution
+
+- Phase 07.1 inserted after Phase 7: Close W1: busy Suzy register write policy, plus integration doc drift (URGENT)
 
 ## Quick Tasks Completed
 
