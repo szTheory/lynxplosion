@@ -36,7 +36,7 @@ to the inventory that now lists that test).
 | Environment | Identity | Result |
 |---|---|---|
 | Native macOS | Darwin 25.6.0 arm64; Apple clang 21.0.0; CMake 4.4.3; Ninja 1.13.2; ShellCheck 0.11.0; Debug; `sh scripts/check.sh` at the exact source | 271 accounted once each (269 pass, 2 declared page-mode skips, 0 fail); CTest 187s; artifacts 6395 files, no findings; history 129s; total 329s |
-| Existing GNU clone | `lynx-phase5-task12-linux-reuse`, `/work/lynxplosion`; actual `git fetch` + `merge --ff-only` to the full SHA, clean tracked tree; GCC 13.3.0; CMake 3.28.3; ShellCheck 0.9.0; Release with explicit `-O2 -g -UNDEBUG`, assertions on, non-recovering ASan/UBSan | 142/142 pass in 35.4s: suzy, suite.math/memio, diag, det, api, audio, video, timers, input; `shellcheck -s sh scripts/*.sh tests/*/*.sh` clean |
+| Existing GNU clone | `lynx-phase5-task12-linux-reuse`, `/work/lynxplosion`; actual `git fetch` + `merge --ff-only` to the full SHA, clean tracked tree; GCC 13.3.0; CMake 3.28.3; ShellCheck 0.9.0; Release (`CMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG`) with `-O2 -g -UNDEBUG` prepended, so `NDEBUG` is effectively defined and `-O3` applies; non-recovering ASan/UBSan | 142/142 pass in 35.4s: suzy, suite.math/memio, diag, det, api, audio, video, timers, input; `shellcheck -s sh scripts/*.sh tests/*/*.sh` clean |
 | Hosted CI | [Run 43612316517](https://github.com/szTheory/lynxplosion/actions/runs/43612316517), push/main, exact source; Ubuntu 24.04; GCC 13.3.0; CMake 3.31.6; Ninja 1.13.2; ShellCheck 0.9.0; Git 2.56.1 | 271 accounted (2 declared skips), 0 fail; CTest 206s; artifacts 6340 files, no findings; history 50s; total 277s; job success |
 
 Focused strict controls: `suite.math.strict_comparison_controls` passes with the
@@ -44,8 +44,12 @@ eight subcases (timing bytes 14 and 15, omitted timing, timing classified
 reserved, missing strict verdict, stale mismatch count, dropped mismatch row,
 scoped pass promoted to whole pass), each bracketed by a clean positive record.
 
-GNU used the optimized Release configuration (the plan named RelWithDebInfo;
-the effective flags `-O2 -g -UNDEBUG` are the same), in `build/check` because
+GNU used the optimized Release configuration, not the literal RelWithDebInfo
+recipe the plan named. Correction found at verification: the effective compile
+line is `-O2 -g -UNDEBUG -O3 -DNDEBUG -fsanitize=address,undefined ...`, so
+assertions were NOT enabled. This does not reduce coverage: the tree has no
+`assert()` calls or `<assert.h>`, the sanitizers were non-recovering, and the
+hosted GCC Debug sanitizer run covers the same source. It ran in `build/check` because
 the suite harness owns that scratch root. The full GNU Debug canonical run was
 not repeated (known timeout; no limits changed). GNU ran the groups the
 `core/machine.c` repair can affect, not the whole 271-test inventory; the
@@ -68,3 +72,13 @@ Policy, register and arithmetic results are software observations against
 pinned sources. Strict timer/timing disagreements remain exactly as recorded
 (unchanged source oracle, no fitting). Physical hardware, model baseline (O1),
 rights, release and the next phase remain stops.
+
+## CI efficiency review
+
+Hosted runs 43612316517 (277s total: CTest 206s, history 50s) and 43612949846
+(`d187ad0`, docs-only, 186s total: build and CTest 133s, history 37s) show one
+job, no duplicated broad job or matrix, and no repeated build. The second run's
+shorter time reflects runner variance and warm caches, not a change. No
+low-risk speed or cost win was found that keeps every failure class, so no
+cache, concurrency or lane change was made and `docs/performance.md` is
+unchanged.

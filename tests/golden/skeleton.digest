@@ -26,4 +26,6 @@
 # This changes the oracle while leaving the workload, CPU, RAM, and time
 # observations unchanged. det.video_sensitivity proves the state stream and
 # the newly widened ring debt are both nonvacuous.
+# Phase 7 moves the stream to guest-state.v4 (snapshot format 8), which adds
+# the Suzy operation record; det.suzy_sensitivity proves it is nonvacuous.
 7cd1222c5491855a8e7f50b5bc44dbd42871acd04bfc54ceaf69e2fe48221898

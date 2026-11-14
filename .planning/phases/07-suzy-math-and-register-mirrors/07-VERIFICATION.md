@@ -37,7 +37,7 @@ covered_files:
   - "tests/suzy/fault_controls.cmake"
   - "tests/suzy/test_suzy.c"
   - "tests/suzy/tests.cmake"
-covered_digest: "v4:sha256:629d6a8e1c21529949a409727007bab70cbc93392f5b9d6be9be97d0fcfaa959"
+covered_digest: "v4:sha256:96ac6ae5bb7e3f21cb310ba9c55fd2c87f0ebe9057a549bdb86f0c22537cba7a"
 behavior_unverified: 0
 overrides_applied: 0
 ---
@@ -201,3 +201,7 @@ No gaps. All four roadmap success criteria and all 16 plan-level truths are met 
 
 _Verified: 2026-11-14T16:08:20Z_
 _Verifier: Claude (gsd-verifier)_
+
+## Post-verification doc corrections
+
+After this report, a docs-only commit corrected W1-W3 (QUALIFICATION GNU flags, CI efficiency review, suzy-math.md and skeleton.digest comments). No code or digest value changed. det/docs/suzy groups (22 tests) passed, and `covered_digest` was recomputed with `verification.fingerprint` over the same covered files.

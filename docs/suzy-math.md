@@ -126,8 +126,9 @@ work at that tick.
 Snapshot format 8 keeps its 88-byte canonical Suzy record at payload offset
 `78108`, within the existing `78196`-byte payload. The record still contains
 the 48 register bytes, sign and mode flags, operation kind, latched operands,
-controls, dividend, accumulator, signs, start and deadline ticks. No schema or
-digest input field changed in this plan. Active multiply and divide restore
+controls, dividend, accumulator, signs, start and deadline ticks. The record, offset and payload size are
+those of format 8 and digest domain `lynxplosion.guest-state.v4`, which entered
+with the first Suzy plan and agree across the core, API and diagnostic readers. Active multiply and divide restore
 requires a reachable operation kind, canonical mode/operand latches, exact
 checked deadline and a current tick between start and deadline. Pending
 results are recomputed from captured inputs rather than trusted from serialized
@@ -151,6 +152,25 @@ byte, including host watch state. A reachable snapshot exactly at its deadline
 remains busy and completes on the next positive advance. A control change made
 while busy survives save/restore without changing the operation's captured
 mode.
+
+## Early integration record
+
+The updated skeleton observation digest is
+`7cd1222c5491855a8e7f50b5bc44dbd42871acd04bfc54ceaf69e2fe48221898` on both
+native Clang and the exact GNU checkout. Before it was accepted,
+`det.suzy_sensitivity` passed, and the pre-update golden produced a different
+digest in each environment because it matched the old state format. The
+two-run, two-instance, golden, golden self-test, claim-template and
+claim-template self-test checks passed after the refresh.
+
+The early native full inventory found two API self-test expectation drifts
+after Suzy became mapped: the map-route mutant now first fails the RAM route
+sentinel, and the raw-read mutant now first fails the raw backing-RAM value.
+Both controls name those semantic failures, and the native API and memory
+groups passed 72/72 after repair. The early GNU checkout built and passed all
+252 registered tests with the two declared page-mode observation skips, using
+ASan and UBSan with non-recovering sanitizers. Final qualification, including
+the effective GNU flags, is in `07-QUALIFICATION.md`.
 
 ## Evidence boundary
 
