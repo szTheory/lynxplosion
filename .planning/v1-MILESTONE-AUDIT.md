@@ -1,12 +1,12 @@
 ---
 milestone: "1"
-audited: "2026-11-13T16:14:40.451621+00:00"
+audited: "2026-11-14T16:45:00+00:00"
 status: gaps_found
 scores:
-  requirements: "53/54"
-  phases: "6/6"
-  integration: "6/6"
-  flows: "6/6"
+  requirements: "57/58"
+  phases: "7/7"
+  integration: "7/7"
+  flows: "7/7"
 gaps:
   requirements:
     - id: EVD-02
@@ -25,10 +25,10 @@ gaps:
         - ".planning/phases/05-display-raw-video-and-input/05-11-PLAN.md"
         - ".planning/phases/05-display-raw-video-and-input/05-12-PLAN.md"
       completed_by_plans:
-  integration: []
+  integration: []   # no blocking wiring gap; Phase 7 warnings W1-W8 are under tech_debt
   flows: []
 nyquist:
-  compliant_phases: ["01", "02", "03", "04", "05", "06"]
+  compliant_phases: ["01", "02", "03", "04", "05", "06", "07"]
   partial_phases: []
   not_validated_phases: []
   missing_phases: []
@@ -38,12 +38,30 @@ tech_debt:
     items:
       - "Full-vector transfer post-size bound, pin-record overwrite guard and temporary-directory signal cleanup remain nonblocking hardening work."
       - "Sample parser final-object leniency is hash-bound; long-checkout-path control fragility has historical evidence but no new reproduction here."
+  - phase: "07"
+    items:
+      - "W1 (high, owner decision): a CPU write to a math-backing register while a Suzy operation is busy is refused (core/suzy.c:187), which ends lynx_advance with LYNX_STOP_UNAVAILABLE (core/machine.c:881). Whether the same request then repeats with zero progress until reset/load is the integration checker's code-derived inference and is not exercised by a test. Pinned math/memio sources never write a busy register. Needs a hardware-consistent handling or a documented stop-and-reset policy, then include/lynxplosion.h:196-200 and docs/suzy-math.md:91-93."
+      - "W2/W3/W4/W5 doc drift: docs/memory-startup.md:36-47, docs/input-replay.md:97-103 and docs/timers-interrupts.md:90 still describe Suzy as unavailable and SPRSYS as bit-3-only; the lynx_advance stop-reason text omits the busy-write refusal; docs/suzy-math.md:136-138 says the skeleton golden is unchanged (it moved 4118959d to 7cd1222c)."
+      - "W6: docs/performance.md pins build 93959ca; the PERF-01 baseline was not re-run after Phase 7 (benchmark guest streams are unaffected by inspection of fixtures/diagnostic/av_probe.s)."
+      - "W7: api.scheduler_order covers timer-vs-CPU only; Suzy-vs-CPU ordering is covered only at the deadline boundary in suzy.lifecycle."
+      - "W8: .planning/v1-INTEGRATION.md:34 still says Format-7 continuation; annotate at milestone close."
+      - "SUZ-02 (whole-suite math/memio obligation) stays a deferred requirement outside the 58 milestone rows; Phase 7 gives scoped agreement only."
   - phase: "cross-phase"
     items:
       - "SDK milestone projection counts only fresh fingerprints; preserve historical own-source verdicts and use current regression/integration rather than blind hash refreshes."
 ---
 
 # v1 milestone audit — checkpoint qualified, milestone open
+
+**Refreshed 2026-11-14 for Phase 7** (Suzy math and register mirrors, owner-approved
+software-only extension). Phase 7 is verified (20/20 must-haves, SMR-01..04
+satisfied; native 271/271, GNU 142/142, hosted CI green at the exact source) and
+the Phase 7 integration delta shows no blocking wiring gap and all three
+specified end-to-end flows complete. The milestone status is unchanged:
+`gaps_found`, because EVD-02 is still unmet (57 of 58 rows satisfied).
+Warnings W1-W8 from the integration check are recorded under `tech_debt`; W1
+needs an owner policy decision. The sections below were written for six phases and
+are retained as the dated record.
 
 All six planned software phases and69 plans are executed. The independent
 Phase6 verifier passes45/45 truths at its recorded source, and the independent integration audit finds
@@ -156,6 +174,10 @@ never close a requirement; EVD-02 remains unmet despite slice-completion entries
 | HB-03 | Phase 6 | checked / Complete | Phase6: SATISFIED | present | satisfied |
 | CON-01 | Phases 3, 5, 6 | checked / Complete | Phase6: SATISFIED | present | satisfied |
 | PERF-01 | Phase 6 | checked / Complete | Phase6: SATISFIED | present | satisfied |
+| SMR-01 | Phase 7 | checked / Complete | Phase7: SATISFIED | present | satisfied |
+| SMR-02 | Phase 7 | checked / Complete | Phase7: SATISFIED | present | satisfied |
+| SMR-03 | Phase 7 | checked / Complete | Phase7: SATISFIED | present | satisfied |
+| SMR-04 | Phase 7 | checked / Complete | Phase7: SATISFIED | present | satisfied |
 
 ## Phase, integration and coverage evidence
 
@@ -167,6 +189,7 @@ never close a requirement; EVD-02 remains unmet despite slice-completion entries
 | 4 | [49/49 must-haves verified](phases/04-timers-interrupts-and-first-public-suites/04-VERIFICATION.md) | Passed at its recorded source; current registered regressions and integration remain qualified. |
 | 5 | [44/44 must-haves verified](phases/05-display-raw-video-and-input/05-VERIFICATION.md) | Passed at its recorded source; current registered regressions and integration remain qualified. |
 | 6 | [45/45 must-haves verified](phases/06-audio-and-playable-checkpoint/06-VERIFICATION.md) | Passed at its recorded source; current registered regressions and integration remain qualified. |
+| 7 | [20/20 must-haves verified](phases/07-suzy-math-and-register-mirrors/07-VERIFICATION.md) | Passed at exact source 3b50de6 (docs-only changes since); native 271/271, GNU 142/142, hosted CI green; integration delta has no blocking gap. |
 
 [Independent integration report](v1-INTEGRATION.md) traces the loader/CPU/bus,
 logical input/A/V streams, format7 and in-memory checkpoint, independent bundle
