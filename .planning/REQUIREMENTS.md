@@ -268,10 +268,10 @@ Phase 7 extension adds four scoped requirements without closing that audit gap.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SMR-01 | Phase 7 | Pending |
-| SMR-02 | Phase 7 | Pending |
-| SMR-03 | Phase 7 | Pending |
-| SMR-04 | Phase 7 | Pending |
+| SMR-01 | Phase 7 | Complete |
+| SMR-02 | Phase 7 | Complete |
+| SMR-03 | Phase 7 | Complete |
+| SMR-04 | Phase 7 | Complete |
 
 - Current requirements: 58 total (54 initial + 4 extension)
 - Mapped to phases: 58
