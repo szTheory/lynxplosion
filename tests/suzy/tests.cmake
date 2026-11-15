@@ -8,13 +8,14 @@ set_target_properties(lynx-test-suzy PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJE
 lynx_add_test(NAME suzy.tracer COMMAND lynx-test-suzy tracer LABELS suzy TIMEOUT 60)
 lynx_add_test(NAME suzy.snapshot_tracer COMMAND lynx-test-suzy snapshot_tracer LABELS suzy TIMEOUT 60)
 lynx_add_test(NAME suzy.arithmetic COMMAND lynx-test-suzy arithmetic LABELS suzy TIMEOUT 60)
+lynx_add_test(NAME suzy.busy_wait COMMAND lynx-test-suzy busy_wait LABELS suzy TIMEOUT 120)
 lynx_add_test(NAME suzy.flags COMMAND lynx-test-suzy flags LABELS suzy TIMEOUT 60)
 lynx_add_test(NAME suzy.registers COMMAND lynx-test-suzy registers LABELS suzy TIMEOUT 60)
 lynx_add_test(NAME suzy.lifecycle COMMAND lynx-test-suzy lifecycle LABELS suzy TIMEOUT 60)
 lynx_add_test(NAME suzy.coarse_deadline COMMAND lynx-test-suzy coarse_deadline LABELS suzy TIMEOUT 60)
 lynx_add_test(NAME suzy.snapshot_refusal COMMAND lynx-test-suzy snapshot_refusal LABELS suzy TIMEOUT 60)
 
-foreach(fault_id IN ITEMS decoder result completion snapshot)
+foreach(fault_id IN ITEMS decoder result completion snapshot wait)
   lynx_add_test(NAME suzy.fault.${fault_id}
     COMMAND ${CMAKE_COMMAND}
       "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"

@@ -1493,6 +1493,622 @@ static int case_coarse_deadline(void)
     return check_failures == 0 ? 0 : 1;
 }
 
+/* busy_wait: a CPU write to a Suzy math backing register while a math operation
+   is busy is held until the operation completes, then lands in program order.
+   This is an unverified software scheduling policy, not measured hardware
+   behaviour, and these tests pin it as that software outcome only. */
+extern lynx_status lynx__load_flat_test_image(lynx_machine *m, const uint8_t *bytes,
+                                              size_t len, uint32_t load_addr);
+
+enum { BW_NONE = 0, BW_MULTIPLY = 1, BW_DIVIDE = 2 };
+enum { BW_READ_STATUS = 1, BW_READ_JOYSTICK = 2, BW_READ_SWITCHES = 4 };
+enum { BW_STEP_CAP = 700 };
+
+/* The 28 blocked addresses as six index runs, listed for both register views. */
+typedef struct bw_range {
+    uint8_t first;
+    uint8_t count;
+} bw_range;
+
+static const bw_range bw_blocked_ranges[] = {
+    {0x12u, 6u}, {0x20u, 4u}, {0x2Cu, 4u}, {0x52u, 6u}, {0x60u, 4u}, {0x6Cu, 4u}
+};
+
+typedef struct bw_spec {
+    uint8_t operation;     /* BW_* operation the guest starts */
+    bool divide_by_zero;
+    bool cli;              /* CLI instead of SEI */
+    uint32_t nops;         /* NOP padding before the operand writes */
+    uint16_t pre_addr;     /* optional write before the target (0 = none) */
+    uint8_t pre_value;
+    uint16_t target;       /* the write issued while the operation is busy (0 = none) */
+    uint8_t value;
+    uint8_t reads;         /* BW_READ_* reads issued after the target write */
+} bw_spec;
+
+static void bw_emit_read(uint8_t *program, size_t *length, uint16_t source, uint16_t sink)
+{
+    append(program, length, 0xADu); /* LDA source */
+    append(program, length, (uint8_t)source);
+    append(program, length, (uint8_t)(source >> 8));
+    append(program, length, 0x8Du); /* STA sink */
+    append(program, length, (uint8_t)sink);
+    append(program, length, (uint8_t)(sink >> 8));
+}
+
+static size_t bw_build(uint8_t *program, const bw_spec *spec)
+{
+    size_t length = 0u;
+    append(program, &length, spec->cli ? 0x58u : 0x78u);
+    for (uint32_t i = 0u; i < spec->nops; i++) append(program, &length, 0xEAu);
+    if (spec->operation == BW_MULTIPLY) {
+        (void)emit_write(program, &length, 0xFC56u, 0x23u); /* divisor 0x0123 for a repeat divide */
+        (void)emit_write(program, &length, 0xFC57u, 0x01u);
+        (void)emit_write(program, &length, 0xFC52u, 0x34u); /* CD = 0x1234 */
+        (void)emit_write(program, &length, 0xFC53u, 0x12u);
+        (void)emit_write(program, &length, 0xFC54u, 0xA7u); /* AB = 0x05A7 */
+        (void)emit_write(program, &length, 0xFC55u, 0x05u); /* starts the multiply */
+    } else if (spec->operation == BW_DIVIDE) {
+        (void)emit_write(program, &length, 0xFC56u, spec->divide_by_zero ? 0x00u : 0x23u);
+        (void)emit_write(program, &length, 0xFC57u, spec->divide_by_zero ? 0x00u : 0x01u);
+        (void)emit_write(program, &length, 0xFC60u, 0xBAu); /* dividend 0x00FEDCBA */
+        (void)emit_write(program, &length, 0xFC61u, 0xDCu);
+        (void)emit_write(program, &length, 0xFC62u, 0xFEu);
+        (void)emit_write(program, &length, 0xFC63u, 0x00u); /* starts the divide */
+    }
+    if (spec->pre_addr != 0u) {
+        (void)emit_write(program, &length, spec->pre_addr, spec->pre_value);
+    }
+    if (spec->target != 0u) {
+        (void)emit_write(program, &length, spec->target, spec->value);
+    }
+    if ((spec->reads & BW_READ_STATUS) != 0u) bw_emit_read(program, &length, 0xFC92u, 0x0400u);
+    if ((spec->reads & BW_READ_JOYSTICK) != 0u) bw_emit_read(program, &length, 0xFCB0u, 0x0401u);
+    if ((spec->reads & BW_READ_SWITCHES) != 0u) bw_emit_read(program, &length, 0xFCB1u, 0x0402u);
+    const uint16_t loop_addr = (uint16_t)(0x0200u + (uint16_t)length);
+    append(program, &length, 0x4Cu); /* JMP self */
+    append(program, &length, (uint8_t)loop_addr);
+    append(program, &length, (uint8_t)(loop_addr >> 8));
+    return length;
+}
+
+static uint16_t bw_command(const bw_spec *spec)
+{
+    return spec->operation == BW_DIVIDE ? 0xFC63u : 0xFC55u;
+}
+
+static suzy_live_machine bw_load(uint32_t profile, uint32_t timing_policy, const bw_spec *spec)
+{
+    uint8_t program[256];
+    const size_t length = bw_build(program, spec);
+    test_timing_policy = timing_policy;
+    suzy_live_machine live = load_guest_program(profile, program, length);
+    test_timing_policy = LYNX_TIMING_POLICY_LEGACY_FLAT5;
+    return live;
+}
+
+/* One bounded advance that must make exact progress and stop on BUDGET. */
+static bool bw_step(lynx_machine *machine, uint64_t ticks)
+{
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    return lynx_advance(machine, ticks, &consumed, &stop) == LYNX_OK &&
+           stop == LYNX_STOP_BUDGET && consumed == ticks;
+}
+
+static uint16_t bw_word(const uint8_t *regs, uint8_t index)
+{
+    return (uint16_t)((uint16_t)regs[index] | (uint16_t)((uint16_t)regs[(uint8_t)(index + 1u)] << 8));
+}
+
+static uint32_t bw_dword(const uint8_t *regs, uint8_t index)
+{
+    return (uint32_t)bw_word(regs, index) |
+           ((uint32_t)bw_word(regs, (uint8_t)(index + 2u)) << 16);
+}
+
+static void bw_put_dword(uint8_t *regs, uint8_t index, uint32_t value)
+{
+    for (uint8_t i = 0u; i < 4u; i++) regs[(uint8_t)(index + i)] = (uint8_t)(value >> (8u * i));
+}
+
+static uint64_t bw_leading_zeroes16(uint16_t value)
+{
+    uint64_t count = 0u;
+    for (uint16_t mask = 0x8000u; mask != 0u && (value & mask) == 0u; mask = (uint16_t)(mask >> 1)) {
+        count++;
+    }
+    return count;
+}
+
+/* Test-owned duration model: multiply 44 ticks; divide 176 + 14 per leading zero of the divisor. */
+static uint64_t bw_duration(const uint8_t regs[48], bool divide)
+{
+    return divide ? 176u + 14u * bw_leading_zeroes16(bw_word(regs, 0x16u)) : 44u;
+}
+
+/* Test-owned model of a completed operation, computed from the register file. */
+static void model_complete(uint8_t regs[48], bool divide)
+{
+    if (divide) {
+        const uint32_t dividend = bw_dword(regs, 0x20u);
+        const uint16_t divisor = bw_word(regs, 0x16u);
+        bw_put_dword(regs, 0x12u, divisor == 0u ? UINT32_MAX : dividend / divisor);
+        bw_put_dword(regs, 0x2Cu, divisor == 0u ? 0u : dividend % divisor);
+    } else {
+        bw_put_dword(regs, 0x20u, (uint32_t)bw_word(regs, 0x14u) * (uint32_t)bw_word(regs, 0x12u));
+    }
+}
+
+/* Host-side model of the register effect of the held CPU write against the idle
+   device: index = addr & 0x3F, store the value, and an even address also clears the
+   next register. It deliberately leaves out two lynx__suzy_write side effects.
+   First, the FC53 sign conversion (convert_signed_high in core/suzy.c) changes
+   registers only in signed mode and clears a sign latch otherwise; every per-target
+   case runs with mode 0, so it is a no-op here. Second, the FC6C warning clear
+   writes the separate warning field, not the register file; the FC6C case checks
+   that field on its own. The command side effect is checked against start_tick and
+   the second completion rather than modelled here. */
+static void model_held_write(uint8_t regs[48], uint16_t addr, uint8_t value)
+{
+    const uint8_t index = (uint8_t)(addr & 0x3Fu);
+    regs[index] = value;
+    if ((addr & 1u) == 0u && (uint8_t)(index + 1u) < 48u) regs[(uint8_t)(index + 1u)] = 0u;
+}
+
+static void bw_check_predicate_table(void)
+{
+    lynx__suzy_state idle;
+    lynx__suzy_init(&idle);
+    lynx__suzy_state busy;
+    lynx__suzy_init(&busy);
+    write_plain_operands(&busy, 0u);
+    CHECK(lynx__suzy_write(&busy, 0xFC55u, 0x00u, 0u));
+    CHECK(busy.operation != 0u);
+    bool expected[256];
+    memset(expected, 0, sizeof expected);
+    for (size_t r = 0u; r < sizeof bw_blocked_ranges / sizeof bw_blocked_ranges[0]; r++) {
+        for (uint8_t i = 0u; i < bw_blocked_ranges[r].count; i++) {
+            expected[(uint8_t)(bw_blocked_ranges[r].first + i)] = true;
+        }
+    }
+    bool exact = !lynx__suzy_math_write_blocked(NULL, 0xFC52u);
+    uint32_t blocked = 0u;
+    for (uint32_t addr = 0xFC00u; addr <= 0xFCFFu; addr++) {
+        const bool actual = lynx__suzy_math_write_blocked(&busy, (uint16_t)addr);
+        if (actual != expected[addr & 0xFFu]) exact = false;
+        if (lynx__suzy_math_write_blocked(&idle, (uint16_t)addr)) exact = false;
+        if (actual) {
+            blocked++;
+            if (addr == 0xFC92u || lynx__input_available((uint16_t)addr) ||
+                !lynx__suzy_available((uint16_t)addr)) {
+                exact = false;
+            }
+        }
+    }
+    CHECK_NAMED(exact && blocked == 28u, "suzy.busy_wait.predicate-table-exact-28");
+}
+
+/* One blocked address: held before the deadline, landed in program order at it. */
+static void bw_check_target(uint16_t target)
+{
+    const uint8_t index = (uint8_t)(target & 0x3Fu);
+    const bool divide = (index >= 0x12u && index <= 0x15u) || (index >= 0x2Cu && index <= 0x2Fu);
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = divide ? BW_DIVIDE : BW_MULTIPLY;
+    spec.divide_by_zero = target == 0xFC6Cu || target == 0xFC6Du;
+    spec.target = target;
+    spec.value = 0xA5u;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        return;
+    }
+    lynx_machine *machine = live.machine;
+    machine->ram[target] = 0x5Au;
+    uint64_t start = 0u;
+    if (!start_watched_operation(machine, bw_command(&spec), &start)) {
+        destroy_live_machine(&live);
+        return;
+    }
+    const uint64_t deadline = machine->suzy.deadline_tick;
+    const bool starts_new = target == 0xFC55u || target == 0xFC63u;
+    uint8_t before[48];
+    memcpy(before, machine->suzy.registers, sizeof before);
+    bool progress = true;
+    bool held_seen = false;
+    bool undisturbed = true;
+    bool ready_checked = false;
+    bool ready_zero = false;
+    for (uint32_t step = 0u; step < BW_STEP_CAP && machine->guest_ticks <= deadline; step++) {
+        if (!bw_step(machine, 1u)) {
+            progress = false;
+            break;
+        }
+        if (busy_wait_held_at(machine, target)) {
+            held_seen = true;
+            if (memcmp(before, machine->suzy.registers, sizeof before) != 0) undisturbed = false;
+            if (machine->guest_ticks + 1u == deadline) {
+                uint32_t cpu_state = UINT32_MAX;
+                CHECK_EQ_U64(lynx_read_register(machine, LYNX_REG_CPU_STATE, &cpu_state), LYNX_OK);
+                ready_checked = true;
+                ready_zero = (cpu_state >> 24) == 0u;
+            }
+        }
+    }
+    uint8_t expected[48];
+    memcpy(expected, before, sizeof expected);
+    model_complete(expected, divide);
+    model_held_write(expected, target, 0xA5u);
+    bool landed = progress && held_seen && undisturbed &&
+                  machine->guest_ticks == deadline + 1u &&
+                  memcmp(machine->suzy.registers, expected, sizeof expected) == 0 &&
+                  machine->ram[target] == 0x5Au;
+    if (starts_new) {
+        landed = landed && machine->suzy.operation == (target == 0xFC55u ? 1u : 2u) &&
+                 machine->suzy.start_tick == deadline &&
+                 machine->suzy.deadline_tick == deadline + bw_duration(expected, target == 0xFC63u);
+    } else {
+        landed = landed && machine->suzy.operation == 0u;
+    }
+    if (target == 0xFC6Cu) landed = landed && machine->suzy.warning == 0u;
+    if (target == 0xFC6Du) landed = landed && machine->suzy.warning == 1u;
+    if (!landed) {
+        fprintf(stderr, "suzy semantic failure: busy write %04X progress=%d held=%d "
+                "undisturbed=%d ticks=%llu deadline=%llu\n", (unsigned)target, (int)progress,
+                (int)held_seen, (int)undisturbed, (unsigned long long)machine->guest_ticks,
+                (unsigned long long)deadline);
+    }
+    CHECK_NAMED(landed, "suzy.busy_wait.target-lands-after-deadline");
+    CHECK_NAMED(ready_checked && ready_zero, "suzy.busy_wait.cpu-state-ready-while-held");
+    if (starts_new && landed) {
+        const bool second_divide = target == 0xFC63u;
+        const uint64_t second_deadline = machine->suzy.deadline_tick;
+        uint8_t second[48];
+        memcpy(second, expected, sizeof second);
+        model_complete(second, second_divide);
+        for (uint32_t step = 0u; step < BW_STEP_CAP && machine->guest_ticks <= second_deadline;
+             step++) {
+            if (!bw_step(machine, 1u)) break;
+        }
+        CHECK_NAMED(machine->suzy.operation == 0u &&
+                    memcmp(machine->suzy.registers, second, sizeof second) == 0,
+                    "suzy.busy_wait.target-lands-after-deadline");
+    }
+    destroy_live_machine(&live);
+}
+
+static void bw_check_livelock(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0xA5u;
+    suzy_live_machine stepped = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    suzy_live_machine coarse = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (stepped.machine != NULL && coarse.machine != NULL) {
+        bool progress = true;
+        for (uint32_t call = 0u; call < 400u && progress; call++) {
+            progress = bw_step(stepped.machine, 1u);
+        }
+        progress = progress && bw_step(coarse.machine, 1000u);
+        CHECK_NAMED(progress && stepped.machine->guest_ticks == 400u &&
+                    coarse.machine->guest_ticks == 1000u &&
+                    stepped.machine->suzy.operation == 0u && coarse.machine->suzy.operation == 0u &&
+                    stepped.machine->suzy.registers[0x12u] == 0xA5u &&
+                    coarse.machine->suzy.registers[0x12u] == 0xA5u,
+                    "suzy.busy_wait.livelock-guard-progress");
+    }
+    destroy_live_machine(&stepped);
+    destroy_live_machine(&coarse);
+}
+
+/* Writes the wait must not touch land before the deadline: non-backing SCB and
+   SPRSYS writes, with status and input reads unaffected. */
+static void bw_check_non_backing(void)
+{
+    static const uint16_t targets[] = {0xFC00u, 0xFC24u, 0xFC2Bu, 0xFC65u, 0xFC92u};
+    for (size_t i = 0u; i < sizeof targets / sizeof targets[0]; i++) {
+        bw_spec spec;
+        memset(&spec, 0, sizeof spec);
+        spec.operation = BW_DIVIDE;
+        spec.target = targets[i];
+        spec.value = targets[i] == 0xFC92u ? 0x08u : 0xA5u;
+        suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+        if (live.machine == NULL) {
+            destroy_live_machine(&live);
+            continue;
+        }
+        lynx_machine *machine = live.machine;
+        uint64_t start = 0u;
+        if (start_watched_operation(machine, 0xFC63u, &start)) {
+            const uint64_t deadline = machine->suzy.deadline_tick;
+            bool progress = true;
+            while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+            const bool landed = targets[i] == 0xFC92u
+                ? machine->video.lefthand == 1u
+                : machine->suzy.registers[targets[i] & 0x3Fu] == 0xA5u;
+            CHECK_NAMED(progress && machine->suzy.operation != 0u && landed,
+                        "suzy.busy_wait.non-backing-lands-before-deadline");
+        }
+        destroy_live_machine(&live);
+    }
+
+    bw_spec reads;
+    memset(&reads, 0, sizeof reads);
+    reads.operation = BW_DIVIDE;
+    reads.reads = BW_READ_STATUS | BW_READ_JOYSTICK | BW_READ_SWITCHES;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &reads);
+    if (live.machine != NULL) {
+        lynx_machine *machine = live.machine;
+        CHECK_EQ_U64(lynx_set_input(machine, LYNX_INPUT_A | LYNX_INPUT_PAUSE), LYNX_OK);
+        uint64_t start = 0u;
+        if (start_watched_operation(machine, 0xFC63u, &start)) {
+            const uint64_t deadline = machine->suzy.deadline_tick;
+            bool progress = true;
+            while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+            CHECK_NAMED(progress && machine->suzy.operation != 0u &&
+                        (machine->ram[0x0400u] & 0x80u) != 0u &&
+                        machine->ram[0x0401u] == 0x01u && machine->ram[0x0402u] == 0x01u,
+                        "suzy.busy_wait.non-backing-lands-before-deadline");
+        }
+    }
+    destroy_live_machine(&live);
+}
+
+static void bw_check_hole(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_DIVIDE;
+    spec.target = 0xFC30u;
+    spec.value = 0xA5u;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine != NULL) {
+        uint64_t consumed = UINT64_MAX;
+        lynx_stop_reason stop = LYNX_STOP_BUDGET;
+        const lynx_status status = lynx_advance(live.machine, 1000u, &consumed, &stop);
+        CHECK_NAMED(status == LYNX_OK && stop == LYNX_STOP_UNAVAILABLE && consumed < 1000u &&
+                    live.machine->cpu.req_addr == 0xFC30u && live.machine->suzy.operation != 0u &&
+                    live.machine->guest_ticks < live.machine->suzy.deadline_tick,
+                    "suzy.busy_wait.hole-still-unavailable");
+    }
+    destroy_live_machine(&live);
+}
+
+/* MAPCTL hides Suzy: the same address is RAM, so nothing waits. */
+static void bw_check_ram_routed(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_DIVIDE;
+    spec.pre_addr = 0xFFF9u;
+    spec.pre_value = 0x01u;
+    spec.target = 0xFC52u;
+    spec.value = 0xA5u;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine != NULL) {
+        lynx_machine *machine = live.machine;
+        uint64_t start = 0u;
+        if (start_watched_operation(machine, 0xFC63u, &start)) {
+            const uint64_t deadline = machine->suzy.deadline_tick;
+            bool progress = true;
+            while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+            CHECK_NAMED(progress && machine->suzy.operation != 0u &&
+                        machine->ram[0xFC52u] == 0xA5u && machine->suzy.registers[0x12u] == 0u,
+                        "suzy.busy_wait.ram-routed-no-wait");
+        }
+    }
+    destroy_live_machine(&live);
+}
+
+/* Flat test content has no Suzy at the CPU bus: the same address is plain RAM. The
+   operation is started on the device record directly so the predicate is true. */
+static void bw_check_flat(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.target = 0xFC52u;
+    spec.value = 0xA5u;
+    uint8_t program[64];
+    const size_t length = bw_build(program, &spec);
+    void *allocation = NULL;
+    lynx_machine *machine = make_machine(LYNX_PROFILE_LYNX1, &allocation);
+    if (machine != NULL) {
+        CHECK_EQ_U64(lynx__load_flat_test_image(machine, program, length, 0x0200u), LYNX_OK);
+        static const suzy_write divide[] = {
+            {0xFC56u, 0x23u}, {0xFC57u, 0x01u}, {0xFC60u, 0xBAu},
+            {0xFC61u, 0xDCu}, {0xFC62u, 0xFEu}, {0xFC63u, 0x00u}
+        };
+        for (size_t i = 0u; i < sizeof divide / sizeof divide[0]; i++) {
+            CHECK(lynx__suzy_write(&machine->suzy, divide[i].addr, divide[i].value,
+                                   machine->guest_ticks));
+        }
+        const bool blockable = lynx__suzy_math_write_blocked(&machine->suzy, 0xFC52u);
+        const uint64_t deadline = machine->suzy.deadline_tick;
+        bool progress = true;
+        while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+        CHECK_NAMED(blockable && progress && machine->suzy.operation != 0u &&
+                    machine->ram[0xFC52u] == 0xA5u && machine->suzy.registers[0x12u] == 0u,
+                    "suzy.busy_wait.flat-content-no-wait");
+        lynx_machine_deinit(machine);
+    }
+    free(allocation);
+}
+
+/* D-04. A forged active operation whose deadline is before guest time cannot come
+   from restore (lynx__suzy_valid rejects it) or from the public API (the scheduler
+   applies completion at the deadline); only an internal poke makes it. The wait is
+   not applied, so the write reaches lynx__suzy_write and is refused. */
+static void bw_check_stale_deadline(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.target = 0xFC52u;
+    spec.value = 0xA5u;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        return;
+    }
+    lynx_machine *machine = live.machine;
+    CHECK(bw_step(machine, 3u));
+    static const suzy_write divide[] = {
+        {0xFC56u, 0x23u}, {0xFC57u, 0x01u}, {0xFC60u, 0xBAu},
+        {0xFC61u, 0xDCu}, {0xFC62u, 0xFEu}, {0xFC63u, 0x00u}
+    };
+    for (size_t i = 0u; i < sizeof divide / sizeof divide[0]; i++) {
+        CHECK(lynx__suzy_write(&machine->suzy, divide[i].addr, divide[i].value,
+                               machine->guest_ticks));
+    }
+    machine->suzy.deadline_tick = machine->guest_ticks - 1u;
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    const lynx_status status = lynx_advance(machine, 1000u, &consumed, &stop);
+    const bool refused = status == LYNX_OK && stop == LYNX_STOP_UNAVAILABLE && consumed < 1000u &&
+                         machine->cpu.req_addr == 0xFC52u && machine->suzy.operation != 0u &&
+                         machine->suzy.registers[0x12u] == 0u;
+    uint8_t *before = malloc(sizeof *machine);
+    bool repeat_refused = false;
+    if (before != NULL) {
+        memcpy(before, machine, sizeof *machine);
+        repeat_refused = lynx_advance(machine, 10u, &consumed, &stop) == LYNX_OK &&
+                         stop == LYNX_STOP_UNAVAILABLE && consumed == 0u &&
+                         memcmp(before, machine, sizeof *machine) == 0;
+    }
+    free(before);
+    CHECK_NAMED(refused && repeat_refused, "suzy.busy_wait.stale-deadline-degrades-to-refusal");
+    destroy_live_machine(&live);
+}
+
+/* D-05. The terminal case. A command write whose operation cannot complete by the
+   guest-time limit is refused by deadline_fits in lynx__suzy_write. The run stops
+   UNAVAILABLE with guest time still below the limit and every repeat makes no
+   progress, which differs from the guest-time-limit BUDGET return with consumed 0. */
+static void bw_check_headroom(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        return;
+    }
+    lynx_machine *machine = live.machine;
+    bool pending = false;
+    for (uint32_t step = 0u; step < 400u && !pending; step++) {
+        CHECK(bw_step(machine, 1u));
+        pending = machine->cpu.req_addr == 0xFC55u && (machine->cpu.req_flags & LYNX__CF_WRITE) != 0u;
+    }
+    CHECK(pending);
+    const uint64_t limit = UINT64_MAX - (uint64_t)LYNX__TICK_HEADROOM;
+    machine->guest_ticks = limit - 43u;
+    machine->cpu_ready_at = machine->guest_ticks;
+    machine->audio.next_sample_tick = UINT64_MAX;
+    lynx__timer_init(&machine->timer_bank);
+    lynx__video_init(&machine->video, LYNX_TIMING_POLICY_LEGACY_FLAT5);
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    const lynx_status status = lynx_advance(machine, 1000u, &consumed, &stop);
+    bool terminal = status == LYNX_OK && stop == LYNX_STOP_UNAVAILABLE &&
+                    machine->guest_ticks < limit && machine->suzy.operation == 0u &&
+                    machine->cpu.req_addr == 0xFC55u;
+    uint8_t *before = malloc(sizeof *machine);
+    for (uint32_t repeat = 0u; repeat < 3u && before != NULL; repeat++) {
+        memcpy(before, machine, sizeof *machine);
+        terminal = terminal &&
+                   lynx_advance(machine, 1000u, &consumed, &stop) == LYNX_OK &&
+                   stop == LYNX_STOP_UNAVAILABLE && consumed == 0u &&
+                   memcmp(before, machine, sizeof *machine) == 0;
+    }
+    free(before);
+    CHECK_NAMED(pending && terminal, "suzy.busy_wait.headroom-terminal-unavailable");
+    destroy_live_machine(&live);
+}
+
+/* INP-01. A JOYSTICK read that follows a held math write is granted after the wait,
+   so it samples the logical input in effect at that post-wait grant tick. The read
+   moves with the held write by the existing grant rule, not by a new input rule. */
+static void bw_check_input_grant(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0xA5u;
+    spec.reads = BW_READ_JOYSTICK;
+    suzy_live_machine control = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    suzy_live_machine subject = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    suzy_live_machine silent = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (control.machine != NULL && subject.machine != NULL && silent.machine != NULL) {
+        CHECK_EQ_U64(lynx_set_input(control.machine, LYNX_INPUT_A), LYNX_OK);
+        bool progress = bw_step(control.machine, 600u) && bw_step(silent.machine, 600u);
+        bool held = false;
+        for (uint32_t step = 0u; step < BW_STEP_CAP && !held && progress; step++) {
+            progress = bw_step(subject.machine, 1u);
+            held = busy_wait_held_at(subject.machine, 0xFC52u);
+        }
+        /* strictly between the first held tick and the deadline */
+        progress = progress && bw_step(subject.machine, 1u) &&
+                   busy_wait_held_at(subject.machine, 0xFC52u) &&
+                   subject.machine->guest_ticks + 1u < subject.machine->suzy.deadline_tick;
+        CHECK_EQ_U64(lynx_set_input(subject.machine, LYNX_INPUT_A), LYNX_OK);
+        progress = progress && bw_step(subject.machine, 600u - subject.machine->guest_ticks);
+        CHECK_NAMED(held && progress && silent.machine->ram[0x0401u] == 0x00u &&
+                    control.machine->ram[0x0401u] == 0x01u &&
+                    subject.machine->ram[0x0401u] == control.machine->ram[0x0401u],
+                    "suzy.busy_wait.input-read-after-wait-samples-grant-tick");
+    }
+    destroy_live_machine(&control);
+    destroy_live_machine(&subject);
+    destroy_live_machine(&silent);
+}
+
+static int case_busy_wait(void)
+{
+    bw_check_predicate_table();
+    for (size_t r = 0u; r < sizeof bw_blocked_ranges / sizeof bw_blocked_ranges[0]; r++) {
+        for (uint8_t i = 0u; i < bw_blocked_ranges[r].count; i++) {
+            bw_check_target((uint16_t)(0xFC00u + bw_blocked_ranges[r].first + i));
+        }
+    }
+    bw_check_livelock();
+    bw_check_non_backing();
+    bw_check_hole();
+    bw_check_ram_routed();
+    bw_check_flat();
+    bw_check_stale_deadline();
+    bw_check_headroom();
+    bw_check_input_grant();
+    return check_failures == 0 ? 0 : 1;
+}
+
+/* Mutation control for the wait: removing the single wait line must fail only this
+   assertion. Every loop is bounded so the mutant cannot hang. */
+static int case_fault_wait(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0xA5u;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine != NULL) {
+        bool progress = true;
+        for (uint32_t call = 0u; call < 300u && progress; call++) {
+            progress = bw_step(live.machine, 1u);
+        }
+        CHECK_NAMED(progress && live.machine->suzy.operation == 0u &&
+                    live.machine->suzy.registers[0x12u] == 0xA5u,
+                    "suzy.fault.busy-write-held-until-completion");
+    }
+    destroy_live_machine(&live);
+    return check_failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || argv[1] == NULL || argv[1][0] == '\0') {
@@ -1505,7 +2121,8 @@ int main(int argc, char **argv)
         strcmp(argv[1], "snapshot_refusal") != 0 &&
         strcmp(argv[1], "fault_decoder") != 0 && strcmp(argv[1], "fault_result") != 0 &&
         strcmp(argv[1], "fault_completion") != 0 && strcmp(argv[1], "fault_snapshot") != 0 &&
-        strcmp(argv[1], "reset_load") != 0 && strcmp(argv[1], "coarse_deadline") != 0) {
+        strcmp(argv[1], "reset_load") != 0 && strcmp(argv[1], "coarse_deadline") != 0 &&
+        strcmp(argv[1], "busy_wait") != 0 && strcmp(argv[1], "fault_wait") != 0) {
         fprintf(stderr, "lynx-test-suzy: unknown case '%s'\n", argv[1]);
         return 2;
     }
@@ -1523,6 +2140,8 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "fault_snapshot") == 0) result = case_fault_snapshot();
     else if (strcmp(argv[1], "reset_load") == 0) result = case_reset_load();
     else if (strcmp(argv[1], "coarse_deadline") == 0) result = case_coarse_deadline();
+    else if (strcmp(argv[1], "busy_wait") == 0) result = case_busy_wait();
+    else if (strcmp(argv[1], "fault_wait") == 0) result = case_fault_wait();
     else result = case_tracer();
     printf("%s 1 - suzy.%s\n", result == 0 ? "ok" : "not ok", argv[1]);
     return result;
