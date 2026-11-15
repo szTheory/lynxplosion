@@ -41,13 +41,17 @@ byte is retained, while only its low nibble affects routing. Raw RAM reads and
 CPU-mapped peeks remain separate observations.
 
 The decoder is source-backed; unsupported target behavior is a separate
-provisional policy. This build has no ROM or device contents, so mapped Suzy,
-Mikey, absent-ROM, vector and MAPCTL-read CPU requests stop as unavailable
-before CPU completion and do not fall through to hidden RAM. Only guest writes
-to the MAPCTL latch are implemented. Host observation can read the latch, but
-that does not establish guest MAPCTL readback, device register values, or
-hidden-RAM write-through on hardware. Named controls exercise these refusals
-and RAM-selected counterparts through real CPU requests.
+provisional policy. This build has no ROM or device contents, so CPU requests
+to unimplemented Suzy or Mikey addresses, absent ROM or vector content and
+MAPCTL reads stop as unavailable before CPU completion and do not fall through
+to hidden RAM. The implemented Suzy math registers, SPRSYS and input registers
+are reachable as described in [Suzy math](suzy-math.md) and
+[input replay](input-replay.md), and the implemented Mikey timer registers in
+[timer and interrupt behavior](timers-interrupts.md). Of the MAPCTL address,
+only guest writes to the latch are implemented. Host observation can read the
+latch, but that does not establish guest MAPCTL readback, device register
+values, or hidden-RAM write-through on hardware. Named controls exercise these
+refusals and RAM-selected counterparts through real CPU requests.
 
 The current core starts MAPCTL at zero on init, reset and successful load as a
 deterministic project policy. That is not a claim about hardware reset state.
@@ -74,7 +78,9 @@ The timer registers `$FD00`–`$FD1F` and pending/acknowledge aliases `$FD80` an
 `$FD81` are implemented. `$FD91` remains unavailable: a guest request stays
 pending and returns the unavailable stop without changing hidden backing RAM.
 The private ownership hold does not implement Suzy bus ownership, CPUSLEEP,
-WAI, or STP. See [timer and interrupt behavior](timers-interrupts.md) for the
+WAI, or STP. A Suzy math write held while an operation is busy is a derived CPU
+wait, not bus ownership; see [Suzy math](suzy-math.md). See
+[timer and interrupt behavior](timers-interrupts.md) for the
 modeled register details and [suite evidence](public-suites.md) for the
 separate observation and source-comparison status.
 

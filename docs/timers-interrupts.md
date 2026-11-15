@@ -87,8 +87,9 @@ timer is advanced only by its declared predecessor's reload event; it is not
 scheduled from the shared base divider. Enabled link selections for timer 0,
 timer 1 (whose documented predecessor is absent audio 3), and timer 6 are
 refused before CTLA changes. A disabled unsupported selection can be written,
-but enabling COUNT with that selection is refused. Other Mikey and Suzy bytes
-remain unavailable.
+but enabling COUNT with that selection is refused. Other Mikey bytes and
+unimplemented Suzy bytes remain unavailable; Suzy math and SPRSYS behavior is
+described in [Suzy math](suzy-math.md).
 
 The CTLB LAST CLOCK/BORROW IN/BORROW OUT bits report the most recent scheduled
 timer input event and remain until the next timer-bank event. Their names are
@@ -129,7 +130,9 @@ remains unavailable: it maps to an unimplemented Mikey byte, and no active
 Suzy owns the bus. `api.request_boundary` verifies that a real guest write to
 FD91 stays pending, refuses with `LYNX_STOP_UNAVAILABLE`, and leaves hidden
 backing RAM unchanged on retry. The private `bus_hold` seam tests scheduler
-ownership only; it does not implement CPUSLEEP, active Suzy, WAI, or STP.
+ownership only; it does not implement CPUSLEEP, active Suzy, WAI, or STP. The
+Suzy math write wait is a derived CPU wait, not bus ownership, and does not
+change the FD91 result; see [Suzy math](suzy-math.md).
 
 `wake_pending` follows the nonzero timer interrupt-pending latch independently
 of the CPU I mask. I still controls whether the CPU accepts the interrupt at a
@@ -271,8 +274,11 @@ unwatched path.
 
 The golden workload's observation digest excludes snapshot bytes. The format
 change left `tests/golden/skeleton.digest` untouched; its golden and
-sensitivity checks remain controls. No firmware, game image, physical
-hardware, or named Lynx profile qualification is used by these checks.
+sensitivity checks remain controls. That statement is about the Phase 4
+snapshot format change only; the Phase 7 digest-domain move to v4 did change
+the skeleton golden, as recorded in [Suzy math](suzy-math.md). No firmware,
+game image, physical hardware, or named Lynx profile qualification is used by
+these checks.
 
 ## Plan 04-11 Task 1: DONE fault sensitivity
 

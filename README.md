@@ -22,8 +22,10 @@ not qualify physical Lynx behavior.
   continues to fail on that row; these software results do not qualify hardware
   profiles. See [suite evidence](docs/public-suites.md).
 - The sourced MAPCTL decoder selects RAM behind the Suzy, Mikey, ROM and vector
-  windows. Missing ROM and unimplemented device routes refuse explicitly.
-  Remaining device behavior and flat five-tick timing are provisional.
+  windows. Missing ROM and unimplemented device routes refuse explicitly; the
+  implemented Suzy math registers are described in
+  [docs/suzy-math.md](docs/suzy-math.md). Remaining device behavior and flat
+  five-tick timing are provisional.
 - The diagnostic consumer emits an unscaled 8x8 P3 `SNAPSHOT` using a
   diagnostic-owned palette and an 800-sample silence WAV labelled as
   placeholder audio. These are not a video frame, hardware scanout or real

@@ -77,6 +77,19 @@ Final qualification and separate CI costs are recorded in the Phase6
 qualification artifact.
 
 
+## Post-Phase 7 observation (2026-11-14)
+
+The `93959ca` baseline above remains historical. It was not re-run: PERF-01 was
+not repeated after Phase 7 added the Suzy math device or after Phase 07.1 added
+the math write wait, and no new median is recorded because no controlled
+comparison exists. The fixture `fixtures/diagnostic/av_probe.s` makes only
+three Suzy accesses, one write to `$FC92` and reads of `$FCB0` and `$FCB1`, and
+never touches a math register, so the wait does not apply to this workload. The
+scheduler check the wait added short-circuits while no Suzy operation is
+pending. This is argued from the code and the fixture, not measured.
+`consumer.av_benchmark` still runs in the canonical suite.
+
+
 ## Hosted CI cost
 
 [Exact-source run43448772929](https://github.com/szTheory/lynxplosion/actions/runs/43448772929)
