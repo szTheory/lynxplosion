@@ -385,11 +385,11 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
   3. Snapshot format 8, digest domain v4, payload size 78196 and every golden are unchanged, with chunk-split, mid-wait snapshot, reset/load and independent-instance equivalence proven.
   4. The header, `docs/suzy-math.md`, the three older docs and the integration/performance records match Phase 7 behaviour, and a registered drift gate prevents recurrence.
   5. Pinned `suite.math` and `suite.memio` results are unchanged.
-**Plans:** 3 plans
+**Plans:** 1/3 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 07.1-01-PLAN.md — Derived math write wait (tracer), rewritten refusal fixtures, suzy.busy_wait matrix and suzy.fault.wait, early full native inventory
+- [x] 07.1-01-PLAN.md — Derived math write wait (tracer), rewritten refusal fixtures, suzy.busy_wait matrix and suzy.fault.wait, early full native inventory
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 07.1-02-PLAN.md — Header and doc drift W2-W8 with the docs.suzy_drift gate and self-test (after 07.1-01)
