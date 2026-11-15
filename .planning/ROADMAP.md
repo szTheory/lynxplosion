@@ -379,7 +379,20 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 **Goal:** A CPU write to a Suzy math-backing register while an operation is busy has a decided, documented and tested outcome that cannot leave `lynx_advance` stalled without progress, and the earlier-phase docs, API stop-reason text and golden/baseline records match the Phase 7 behavior (milestone audit warnings W1-W8).
 **Requirements**: SMR-03, API-03, MEM-01, INP-01 (follow-up hardening; no new requirement IDs)
 **Depends on:** Phase 7
-**Plans:** 0 plans
+**Success Criteria** (what must be TRUE):
+  1. A blocked math backing write or repeat MULT/DIV command while an operation is busy is held until completion and lands in program order; the outcome is pinned for all 28 blocked addresses in both register views.
+  2. `lynx_advance` always makes progress across a busy math write, and the only math-related `LYNX_STOP_UNAVAILABLE` left is the documented terminal guest-time headroom case.
+  3. Snapshot format 8, digest domain v4, payload size 78196 and every golden are unchanged, with chunk-split, mid-wait snapshot, reset/load and independent-instance equivalence proven.
+  4. The header, `docs/suzy-math.md`, the three older docs and the integration/performance records match Phase 7 behaviour, and a registered drift gate prevents recurrence.
+  5. Pinned `suite.math` and `suite.memio` results are unchanged.
+**Plans:** 3 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 07.1 to break down)
+**Wave 1**
+- [ ] 07.1-01-PLAN.md — Derived math write wait (tracer), rewritten refusal fixtures, suzy.busy_wait matrix and suzy.fault.wait, early full native inventory
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 07.1-02-PLAN.md — Header and doc drift W2-W8 with the docs.suzy_drift gate and self-test (after 07.1-01)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 07.1-03-PLAN.md — W7 slicing extension, one independent review, exact-source native/GNU/hosted qualification and closure record (after 07.1-02)
