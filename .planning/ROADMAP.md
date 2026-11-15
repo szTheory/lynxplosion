@@ -385,7 +385,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
   3. Snapshot format 8, digest domain v4, payload size 78196 and every golden are unchanged, with chunk-split, mid-wait snapshot, reset/load and independent-instance equivalence proven.
   4. The header, `docs/suzy-math.md`, the three older docs and the integration/performance records match Phase 7 behaviour, and a registered drift gate prevents recurrence.
   5. Pinned `suite.math` and `suite.memio` results are unchanged.
-**Plans:** 2/3 plans executed
+**Plans:** 3/3 plans executed
 
 Plans:
 **Wave 1**
@@ -395,4 +395,4 @@ Plans:
 - [x] 07.1-02-PLAN.md — Header and doc drift W2-W8 with the docs.suzy_drift gate and self-test (after 07.1-01)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 07.1-03-PLAN.md — W7 slicing extension, one independent review, exact-source native/GNU/hosted qualification and closure record (after 07.1-02)
+- [x] 07.1-03-PLAN.md — W7 slicing extension, one independent review, exact-source native/GNU/hosted qualification and closure record (after 07.1-02)

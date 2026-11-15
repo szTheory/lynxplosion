@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 current_phase: "07.1"
 current_phase_name: "Close W1: busy Suzy register write policy, plus integration doc drift"
 current_plan: 3
-status: executing
-stopped_at: Completed 07.1-02-PLAN.md
-last_updated: "2026-11-15T02:16:33.799Z"
+status: verifying
+stopped_at: Completed 07.1-03-PLAN.md
+last_updated: "2026-11-15T03:39:23.175Z"
 last_activity: 2026-11-14
 last_activity_desc: Phase 07.1 execution started
-state_head: 8d3b6e7130f4234d0d4b8d669c693bdf344adb29
+state_head: e4645c9d9211eb56f5814befcf51a16b3b9ac788
 progress:
   total_phases: 8
   completed_phases: 7
   total_plans: 76
-  completed_plans: 75
+  completed_plans: 76
   percent: 88
 milestone_status: gaps_found
 ---
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-11-13)
 Phase: 07.1 (Close W1: busy Suzy register write policy, plus integration doc drift) — EXECUTING
 Current Plan: 3
 Total Plans in Phase: 3
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-14 — Phase 07.1 execution started
 
 Progress: [█████████░] 88%
@@ -137,6 +137,7 @@ Progress: [█████████░] 88%
 | Phase 07 P03 | 138min elapsed handoff; model time unknown | 2 tasks | 24 files |
 | Phase 07.1 P01 | 24 min | 3 tasks | 9 files |
 | Phase 07.1 P02 | 8 min | 3 tasks | 12 files |
+| Phase 07.1 P03 | 1h 22m | 3 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -286,6 +287,9 @@ Recent decisions affecting current work:
 - [Phase 07.1]: [07.1-02]: The header and docs/suzy-math.md carry the math write wait as an unverified software scheduling policy with the needle phrase math write wait; the terminal headroom UNAVAILABLE case stays documented as terminal. — D-05 and D-06: no hardware claim, Epyx quotes confirmed verbatim, Qbert Root and ISR hazards not modelled, Phase 7 D-13 supersession recorded.
 - [Phase 07.1]: [07.1-02]: docs.suzy_drift reports findings through cmake -E echo, and its self-test fixture is copied with configure_file COPYONLY so a changed document re-runs configure. — message() re-wraps every line at 79 columns, including status lines, which split the ordered findings the expect_fail regex needs; configure_file tracks the copied documents so the fixture cannot go stale.
 - [Phase 07.1]: [07.1-02]: W8 applied as D-12 literal Format-7 to format 8 relabel with a dated parenthetical; second inventory and claim rebind of the phase landed with the two docs.suzy_drift rows (275 rows). — D-12 locked wording keeps the audit-time label in the parenthetical; D-12 and D-16 ordering forces a second rebind in the same commit as the fast.txt change.
+- [Phase 07.1]: W7 evidence is two named families: multiply straddle (an exact status-read tie is impossible for multiply under flat5) and divide exact-tie sweeps with an ordering check, no bus-hold seam — Second fresh review showed divide guests reach cpu_ready_at equal to the deadline; a priority-swap mutation fails only the tie-ordered, completion-before-status-read and busy-write-held-cpu checks
+- [Phase 07.1]: Phase 07.1 qualified at source_head 29ee2a6 on native, GNU groups and hosted CI run 43672749633; the first native attempt hit two unrelated hygiene 60 s timeouts, the unchanged retest passed, no limit changed — Cause of the first-attempt timeouts is not established; standalone runs took 22.5 s and 29.8 s; hosted CI is independent evidence on an unloaded runner
+- [Phase 07.1]: Third-review IN-01 (shared divide tie sweep ids) is an accepted diagnostics-only residual; the first-review core suzy_pending conjunct and routing-helper refactor stay declined — A fix would change the reviewed and qualified source for no behavioural gain
 
 ### Pending Todos
 
@@ -343,8 +347,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-15T02:16:32.601Z
-Stopped at: Completed 07.1-02-PLAN.md
+Last session: 2026-11-15T03:39:22.118Z
+Stopped at: Completed 07.1-03-PLAN.md
 Resume file: None
 
 
