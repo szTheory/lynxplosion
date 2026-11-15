@@ -1549,8 +1549,10 @@ static size_t bw_build(uint8_t *program, const bw_spec *spec)
         (void)emit_write(program, &length, 0xFC54u, 0xA7u); /* AB = 0x05A7 */
         (void)emit_write(program, &length, 0xFC55u, 0x05u); /* starts the multiply */
     } else if (spec->operation == BW_DIVIDE) {
-        (void)emit_write(program, &length, 0xFC56u, spec->divide_by_zero ? 0x00u : 0x23u);
-        (void)emit_write(program, &length, 0xFC57u, spec->divide_by_zero ? 0x00u : 0x01u);
+        (void)emit_write(program, &length, 0xFC56u,
+                        (uint8_t)(spec->divide_by_zero ? 0x00u : 0x23u));
+        (void)emit_write(program, &length, 0xFC57u,
+                        (uint8_t)(spec->divide_by_zero ? 0x00u : 0x01u));
         (void)emit_write(program, &length, 0xFC60u, 0xBAu); /* dividend 0x00FEDCBA */
         (void)emit_write(program, &length, 0xFC61u, 0xDCu);
         (void)emit_write(program, &length, 0xFC62u, 0xFEu);
