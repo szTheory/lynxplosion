@@ -108,7 +108,8 @@ Pause remain two independent levels, and guest software controls orientation.
 A JOYSTICK or SWITCHES read that follows a held Suzy math write is granted
 after the wait, so it samples the logical input in effect at that later grant
 tick, by the existing grant rule and with no new input rule. The
-`suzy.busy_wait` test pins this ordering.
+`suzy.busy_wait` test pins this ordering for the JOYSTICK read; the SWITCHES
+read takes the same input path but is not separately pinned after a held write.
 
 The direction table follows the Epyx hardware-address appendix's JOYSTICK and
 SPRSYS descriptions, reconciled with the pinned cc65 Lynx aliases. The appendix
