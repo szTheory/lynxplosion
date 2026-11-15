@@ -72,11 +72,11 @@ if(pos EQUAL -1)
   string(APPEND findings "docs_suzy_drift: lynxplosion.h: lynx_advance text does not mention the math write wait\n")
 endif()
 
-# Findings go out as status lines: FATAL_ERROR text is re-wrapped at 79 columns,
-# which would split a finding across lines.
+# Findings go out through echo: message() re-wraps every line at 79 columns,
+# status lines included, which would split a long finding across lines.
 if(NOT findings STREQUAL "")
   string(STRIP "${findings}" findings)
-  message(STATUS "${findings}")
+  execute_process(COMMAND ${CMAKE_COMMAND} -E echo "${findings}")
   message(FATAL_ERROR "docs_suzy_drift: findings above")
 endif()
 message(STATUS "docs_suzy_drift: ok")

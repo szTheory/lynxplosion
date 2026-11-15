@@ -1,5 +1,6 @@
 # Documentation gates: the draft clean-room policy and exposure record, the
-# provenance list of adapted code, and the claim template. Each
+# provenance list of adapted code, the Suzy documentation drift check and the
+# claim template. Each
 # self-test builds its fixture at configure time under ${LYNX_SCRATCH_DIR}, from
 # the real documents with one edit per fault, and aborts configure if an edit
 # changed nothing (an edit that silently misses would make the control vacuous).
@@ -75,6 +76,70 @@ string(REPLACE ";" "$<SEMICOLON>" lynx_prov_cmd "${lynx_prov_cmd}")
 lynx_add_test(NAME docs.provenance.self_test
   COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_prov_cmd}" -DCODE=1
     "-DREGEX=expect_fail[.]cmake: adapted from muhtari but not listed"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS docs TIMEOUT 30)
+
+# docs.suzy_drift: docs/suzy-math.md records the current skeleton golden, none of
+# the three retired Suzy phrases is back in docs/*.md or README.md, and the header
+# names the math write wait. The self-test copies the real documents, the golden and
+# the header, then makes exactly one edit per fault: it removes the golden from
+# docs/suzy-math.md, appends a retired phrase to docs/input-replay.md and removes the
+# needle from the header. It requires all three findings, in the order reported.
+lynx_add_test(NAME docs.suzy_drift
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${LYNX_TEST_SCRIPTS}/docs_suzy_drift.cmake
+  LABELS docs TIMEOUT 30)
+
+set(lynx_suzy_fixture ${LYNX_SCRATCH_DIR}/gates/suzy_drift)
+file(REMOVE_RECURSE ${lynx_suzy_fixture})
+file(GLOB lynx_suzy_docs RELATIVE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/docs/*.md)
+foreach(lynx_suzy_rel IN LISTS lynx_suzy_docs ITEMS
+    README.md tests/golden/skeleton.digest include/lynxplosion.h)
+  # configure_file also re-runs configure when a copied document changes, so the
+  # fixture cannot go stale against the real tree.
+  configure_file(${PROJECT_SOURCE_DIR}/${lynx_suzy_rel}
+    ${lynx_suzy_fixture}/${lynx_suzy_rel} COPYONLY)
+endforeach()
+
+# The golden is the last non-comment line of the real file, as the check reads it.
+set(lynx_suzy_golden "")
+file(STRINGS ${PROJECT_SOURCE_DIR}/tests/golden/skeleton.digest lynx_suzy_golden_lines)
+foreach(lynx_suzy_line IN LISTS lynx_suzy_golden_lines)
+  if(NOT lynx_suzy_line MATCHES "^[ \t]*(#|$)")
+    string(STRIP "${lynx_suzy_line}" lynx_suzy_golden)
+  endif()
+endforeach()
+if(NOT lynx_suzy_golden MATCHES "^[0-9a-f]+$")
+  message(FATAL_ERROR "docs.suzy_drift.self_test: the golden has no digest line")
+endif()
+
+file(READ ${lynx_suzy_fixture}/docs/suzy-math.md lynx_doc_before)
+string(REPLACE "${lynx_suzy_golden}" "" lynx_doc_after "${lynx_doc_before}")
+if(lynx_doc_after STREQUAL lynx_doc_before)
+  message(FATAL_ERROR "docs.suzy_drift.self_test: removing the golden changed nothing")
+endif()
+file(WRITE ${lynx_suzy_fixture}/docs/suzy-math.md "${lynx_doc_after}")
+
+file(READ ${lynx_suzy_fixture}/docs/input-replay.md lynx_doc_before)
+set(lynx_doc_after "${lynx_doc_before}\nOther Suzy registers remain unavailable.\n")
+if(lynx_doc_after STREQUAL lynx_doc_before)
+  message(FATAL_ERROR "docs.suzy_drift.self_test: adding a retired phrase changed nothing")
+endif()
+file(WRITE ${lynx_suzy_fixture}/docs/input-replay.md "${lynx_doc_after}")
+
+file(READ ${lynx_suzy_fixture}/include/lynxplosion.h lynx_doc_before)
+string(REPLACE "math write wait" "" lynx_doc_after "${lynx_doc_before}")
+if(lynx_doc_after STREQUAL lynx_doc_before)
+  message(FATAL_ERROR "docs.suzy_drift.self_test: removing the needle changed nothing")
+endif()
+file(WRITE ${lynx_suzy_fixture}/include/lynxplosion.h "${lynx_doc_after}")
+
+set(lynx_suzy_cmd
+  ${CMAKE_COMMAND} -DROOT=${lynx_suzy_fixture} -P ${LYNX_TEST_SCRIPTS}/docs_suzy_drift.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_suzy_cmd "${lynx_suzy_cmd}")
+lynx_add_test(NAME docs.suzy_drift.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_suzy_cmd}" -DCODE=1
+    "-DREGEX=docs_suzy_drift: suzy-math[.]md: does not record the current skeleton golden.*docs_suzy_drift: docs/input-replay[.]md: stale phrase.*docs_suzy_drift: lynxplosion[.]h: lynx_advance text does not mention the math write wait"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS docs TIMEOUT 30)
 

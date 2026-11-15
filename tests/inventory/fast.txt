@@ -173,6 +173,8 @@ docs.policy	docs
 docs.policy.self_test	docs
 docs.provenance	docs
 docs.provenance.self_test	docs
+docs.suzy_drift	docs
+docs.suzy_drift.self_test	docs
 fetch_pin.mismatch.self_test	fetch_pin
 fixture.bll_header	fixture
 fixture.bll_header.self_test	fixture
