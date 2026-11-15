@@ -2099,6 +2099,24 @@ static void bw_check_stale_deadline(void)
     destroy_live_machine(&live);
 }
 
+/* Three repeats of the terminal stop: each returns OK and UNAVAILABLE with consumed 0 and
+   leaves the whole instance byte-identical. */
+static bool bw_terminal_repeats(lynx_machine *machine)
+{
+    uint8_t *before = malloc(sizeof *machine);
+    bool terminal = before != NULL;
+    for (uint32_t repeat = 0u; repeat < 3u && terminal; repeat++) {
+        uint64_t consumed = UINT64_MAX;
+        lynx_stop_reason stop = LYNX_STOP_BUDGET;
+        memcpy(before, machine, sizeof *machine);
+        terminal = lynx_advance(machine, 1000u, &consumed, &stop) == LYNX_OK &&
+                   stop == LYNX_STOP_UNAVAILABLE && consumed == 0u &&
+                   memcmp(before, machine, sizeof *machine) == 0;
+    }
+    free(before);
+    return terminal;
+}
+
 /* D-05. The terminal case. A command write whose operation cannot complete by the
    guest-time limit is refused by deadline_fits in lynx__suzy_write. The run stops
    UNAVAILABLE with guest time still below the limit and every repeat makes no
@@ -2132,16 +2150,64 @@ static void bw_check_headroom(void)
     bool terminal = status == LYNX_OK && stop == LYNX_STOP_UNAVAILABLE &&
                     machine->guest_ticks < limit && machine->suzy.operation == 0u &&
                     machine->cpu.req_addr == 0xFC55u;
-    uint8_t *before = malloc(sizeof *machine);
-    for (uint32_t repeat = 0u; repeat < 3u && before != NULL; repeat++) {
-        memcpy(before, machine, sizeof *machine);
-        terminal = terminal &&
-                   lynx_advance(machine, 1000u, &consumed, &stop) == LYNX_OK &&
-                   stop == LYNX_STOP_UNAVAILABLE && consumed == 0u &&
-                   memcmp(before, machine, sizeof *machine) == 0;
-    }
-    free(before);
+    terminal = terminal && bw_terminal_repeats(machine);
     CHECK_NAMED(pending && terminal, "suzy.busy_wait.headroom-terminal-unavailable");
+    destroy_live_machine(&live);
+}
+
+/* D-05, held-repeat variant. A repeat FC55 command held behind a busy multiply is performed
+   at the old deadline, and its new operation cannot complete before the guest-time limit.
+   The first call spends the wait (consumed above 0), the old operation completes and
+   publishes its result, and the held command is then refused with the request kept; the
+   repeat value 0x06 differs from the first command's 0x05, so a store would show. Every
+   repeat returns UNAVAILABLE with consumed 0 and an unchanged instance. The shift moves guest
+   time, the ready tick and the operation window together so the Suzy record stays valid. */
+static void bw_check_headroom_held_repeat(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC55u;
+    spec.value = 0x06u;
+    suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        return;
+    }
+    lynx_machine *machine = live.machine;
+    bool held = false;
+    for (uint32_t step = 0u; step < BW_STEP_CAP && !held; step++) {
+        CHECK(bw_step(machine, 1u));
+        held = busy_wait_held_at(machine, 0xFC55u);
+    }
+    CHECK_NAMED(held, "suzy.busy_wait.headroom-terminal-held-repeat");
+    if (!held) {
+        destroy_live_machine(&live);
+        return;
+    }
+    uint8_t expected[48];
+    memcpy(expected, machine->suzy.registers, sizeof expected);
+    model_complete(expected, false);
+    const uint64_t limit = UINT64_MAX - (uint64_t)LYNX__TICK_HEADROOM;
+    const uint64_t delta = (limit - 20u) - machine->suzy.deadline_tick;
+    machine->guest_ticks += delta;
+    machine->cpu_ready_at += delta;
+    machine->suzy.start_tick += delta;
+    machine->suzy.deadline_tick += delta;
+    machine->audio.next_sample_tick = UINT64_MAX;
+    lynx__timer_init(&machine->timer_bank);
+    lynx__video_init(&machine->video, LYNX_TIMING_POLICY_LEGACY_FLAT5);
+    CHECK(lynx__suzy_valid(&machine->suzy, machine->guest_ticks));
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    const lynx_status status = lynx_advance(machine, 1000u, &consumed, &stop);
+    bool terminal = status == LYNX_OK && stop == LYNX_STOP_UNAVAILABLE &&
+                    consumed > 0u && consumed < 1000u && machine->guest_ticks < limit &&
+                    machine->suzy.operation == 0u && machine->cpu.req_addr == 0xFC55u &&
+                    (machine->cpu.req_flags & LYNX__CF_WRITE) != 0u &&
+                    memcmp(machine->suzy.registers, expected, sizeof expected) == 0;
+    terminal = terminal && bw_terminal_repeats(machine);
+    CHECK_NAMED(terminal, "suzy.busy_wait.headroom-terminal-held-repeat");
     destroy_live_machine(&live);
 }
 
@@ -2751,6 +2817,7 @@ static int case_busy_wait(void)
     bw_check_flat();
     bw_check_stale_deadline();
     bw_check_headroom();
+    bw_check_headroom_held_repeat();
     bw_check_input_grant();
     busy_wait_split_matrix();
     busy_wait_snapshot_matrix();
