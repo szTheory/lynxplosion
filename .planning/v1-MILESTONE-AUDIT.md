@@ -1,10 +1,10 @@
 ---
 milestone: "1"
-audited: "2026-11-14T16:45:00+00:00"
+audited: "2026-11-15T13:40:00+00:00"
 status: gaps_found
 scores:
   requirements: "57/58"
-  phases: "7/7"
+  phases: "8/8"
   integration: "7/7"
   flows: "7/7"
 gaps:
@@ -25,10 +25,10 @@ gaps:
         - ".planning/phases/05-display-raw-video-and-input/05-11-PLAN.md"
         - ".planning/phases/05-display-raw-video-and-input/05-12-PLAN.md"
       completed_by_plans:
-  integration: []   # no blocking wiring gap; Phase 7 warnings W1-W8 are under tech_debt
+  integration: []   # no blocking wiring gap; Phase 7 warnings W1-W8 were closed or annotated by Phase 07.1 (re-audited 2026-11-15)
   flows: []
 nyquist:
-  compliant_phases: ["01", "02", "03", "04", "05", "06", "07"]
+  compliant_phases: ["01", "02", "03", "04", "05", "06", "07", "07.1"]
   partial_phases: []
   not_validated_phases: []
   missing_phases: []
@@ -40,11 +40,7 @@ tech_debt:
       - "Sample parser final-object leniency is hash-bound; long-checkout-path control fragility has historical evidence but no new reproduction here."
   - phase: "07"
     items:
-      - "W1 (high, owner decision): a CPU write to a math-backing register while a Suzy operation is busy is refused (core/suzy.c:187), which ends lynx_advance with LYNX_STOP_UNAVAILABLE (core/machine.c:881). Whether the same request then repeats with zero progress until reset/load is the integration checker's code-derived inference and is not exercised by a test. Pinned math/memio sources never write a busy register. Needs a hardware-consistent handling or a documented stop-and-reset policy, then include/lynxplosion.h:196-200 and docs/suzy-math.md:91-93."
-      - "W2/W3/W4/W5 doc drift: docs/memory-startup.md:36-47, docs/input-replay.md:97-103 and docs/timers-interrupts.md:90 still describe Suzy as unavailable and SPRSYS as bit-3-only; the lynx_advance stop-reason text omits the busy-write refusal; docs/suzy-math.md:136-138 says the skeleton golden is unchanged (it moved 4118959d to 7cd1222c)."
-      - "W6: docs/performance.md pins build 93959ca; the PERF-01 baseline was not re-run after Phase 7 (benchmark guest streams are unaffected by inspection of fixtures/diagnostic/av_probe.s)."
-      - "W7: api.scheduler_order covers timer-vs-CPU only; Suzy-vs-CPU ordering is covered only at the deadline boundary in suzy.lifecycle."
-      - "W8: .planning/v1-INTEGRATION.md:34 still says Format-7 continuation; annotate at milestone close."
+      - "W1-W8 (Phase 7 integration warnings) closed or annotated by Phase 07.1; see the 07.1 refresh in the report body. Residual, non-blocking: W6 PERF-01 baseline (build 93959ca) is argued from code and fixture, not re-measured; the consumer labels the terminal math-headroom LYNX_STOP_UNAVAILABLE 'unavailable CPU route' (consumer/main.c:563), which is imprecise; v1-INTEGRATION.md code line citations have drifted."
       - "SUZ-02 (whole-suite math/memio obligation) stays a deferred requirement outside the 58 milestone rows; Phase 7 gives scoped agreement only."
   - phase: "cross-phase"
     items:
@@ -52,6 +48,21 @@ tech_debt:
 ---
 
 # v1 milestone audit — checkpoint qualified, milestone open
+
+**Refreshed 2026-11-15 for Phase 07.1** (close W1 and integration doc drift).
+Phase 07.1 is verified and complete (27/27 truths, UAT passed, 0 open threats).
+A fresh integration delta at HEAD (code identical to qualified source 29ee2a6)
+finds no blocking wiring gap and all seven end-to-end flows connected: focused
+ctest 115/115 plus 32/32 flow tests, snapshot format 8, digest domain v4, the
+golden `7cd1222c`, the public ABI and the stop-reason set all unchanged. W1 is
+closed by a derived CPU wait on a busy Suzy math-backing write (an unverified
+software scheduling policy, not a hardware claim; it replaces the Phase 7 D-13
+refusal); W2-W5, W7 are closed (W5 now gated by `docs.suzy_drift`), W8 and W6 are
+annotated (W6 argued, not re-measured). Requirements are unchanged at 57 of 58
+satisfied. **The milestone status stays `gaps_found` solely because EVD-02 is
+unmet**; no other requirement, integration or flow gap is open. Paragraphs below
+are retained as the dated record and still describe W1-W8 as open where they
+predate this refresh.
 
 **Refreshed 2026-11-14 for Phase 7** (Suzy math and register mirrors, owner-approved
 software-only extension). Phase 7 is verified (20/20 must-haves, SMR-01..04
@@ -190,6 +201,7 @@ never close a requirement; EVD-02 remains unmet despite slice-completion entries
 | 5 | [44/44 must-haves verified](phases/05-display-raw-video-and-input/05-VERIFICATION.md) | Passed at its recorded source; current registered regressions and integration remain qualified. |
 | 6 | [45/45 must-haves verified](phases/06-audio-and-playable-checkpoint/06-VERIFICATION.md) | Passed at its recorded source; current registered regressions and integration remain qualified. |
 | 7 | [20/20 must-haves verified](phases/07-suzy-math-and-register-mirrors/07-VERIFICATION.md) | Passed at exact source 3b50de6 (docs-only changes since); native 271/271, GNU 142/142, hosted CI green; integration delta has no blocking gap. |
+| 07.1 | [27/27 must-haves verified](phases/07.1-close-w1-busy-suzy-register-write-policy-plus-integration-do/07.1-VERIFICATION.md) | Passed at exact source 29ee2a6 (records-only changes since); native 275 tests, GNU 51/51 owning-group, hosted CI run 43672749633 green; 7 judgment-tier prohibitions reviewed (automated wording lint plus full read), 0 open threats. Closes W1-W8. |
 
 [Independent integration report](v1-INTEGRATION.md) traces the loader/CPU/bus,
 logical input/A/V streams, format7 and in-memory checkpoint, independent bundle
