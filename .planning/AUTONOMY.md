@@ -132,6 +132,11 @@ low-risk wins for speed, iteration time and Actions cost, without losing a
 distinct failure class or proof. Measure before changing. Record what was
 changed and why in the phase summary so the review is not repeated.
 
+In designs, run cheap consistency checks (lint, hygiene, schema/sanity,
+fixture presence) before a long test, build or process so a doomed run fails
+in seconds. When iteration stalls, step back, find the bottleneck and take the
+low-hanging fruit instead of repeating the slow loop (owner, 2026-11-15).
+
 ## Implementation and orchestration efficiency
 
 Owner-requested sanity review, 2026-11-12; evidence is in Phase 6
