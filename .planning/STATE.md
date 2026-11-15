@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: "07.1"
 current_phase_name: "Close W1: busy Suzy register write policy, plus integration doc drift"
-current_plan: 2
+current_plan: 3
 status: executing
-stopped_at: Completed 07.1-01-PLAN.md
-last_updated: "2026-11-15T02:04:31.111Z"
+stopped_at: Completed 07.1-02-PLAN.md
+last_updated: "2026-11-15T02:16:33.799Z"
 last_activity: 2026-11-14
 last_activity_desc: Phase 07.1 execution started
-state_head: e8161253667488276ef42d523664516acebf2e73
+state_head: 8d3b6e7130f4234d0d4b8d669c693bdf344adb29
 progress:
   total_phases: 8
   completed_phases: 7
   total_plans: 76
-  completed_plans: 74
+  completed_plans: 75
   percent: 88
 milestone_status: gaps_found
 ---
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-11-13)
 ## Current Position
 
 Phase: 07.1 (Close W1: busy Suzy register write policy, plus integration doc drift) — EXECUTING
-Current Plan: 2
+Current Plan: 3
 Total Plans in Phase: 3
 Status: Ready to execute
 Last activity: 2026-11-14 — Phase 07.1 execution started
@@ -136,6 +136,7 @@ Progress: [█████████░] 88%
 | Phase 07 P02 | 335min | 2 tasks | 8 files |
 | Phase 07 P03 | 138min elapsed handoff; model time unknown | 2 tasks | 24 files |
 | Phase 07.1 P01 | 24 min | 3 tasks | 9 files |
+| Phase 07.1 P02 | 8 min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -282,6 +283,9 @@ Recent decisions affecting current work:
 - [Phase 07]: Extend active-operation validation inside the existing format-8 88-byte record; recompute pending results and preserve validate-before-apply refusal.
 - [Phase 07.1]: Busy Suzy math backing writes are held to the operation deadline by a derived, guarded CPU wait (07.1 D-01); an unverified software scheduling policy, not hardware behaviour (D-06)
 - [Phase 07.1]: 07.1-01 wait adds no state: format 8, digest v4, payload 78196, cpu_ready_at and det.golden unchanged; FC65 is index 0x25 and never waits; repeat-command clause removed as dead code
+- [Phase 07.1]: [07.1-02]: The header and docs/suzy-math.md carry the math write wait as an unverified software scheduling policy with the needle phrase math write wait; the terminal headroom UNAVAILABLE case stays documented as terminal. — D-05 and D-06: no hardware claim, Epyx quotes confirmed verbatim, Qbert Root and ISR hazards not modelled, Phase 7 D-13 supersession recorded.
+- [Phase 07.1]: [07.1-02]: docs.suzy_drift reports findings through cmake -E echo, and its self-test fixture is copied with configure_file COPYONLY so a changed document re-runs configure. — message() re-wraps every line at 79 columns, including status lines, which split the ordered findings the expect_fail regex needs; configure_file tracks the copied documents so the fixture cannot go stale.
+- [Phase 07.1]: [07.1-02]: W8 applied as D-12 literal Format-7 to format 8 relabel with a dated parenthetical; second inventory and claim rebind of the phase landed with the two docs.suzy_drift rows (275 rows). — D-12 locked wording keeps the audit-time label in the parenthetical; D-12 and D-16 ordering forces a second rebind in the same commit as the fast.txt change.
 
 ### Pending Todos
 
@@ -339,8 +343,8 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-15T02:04:29.663Z
-Stopped at: Completed 07.1-01-PLAN.md
+Last session: 2026-11-15T02:16:32.601Z
+Stopped at: Completed 07.1-02-PLAN.md
 Resume file: None
 
 
