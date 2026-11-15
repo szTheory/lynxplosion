@@ -41,7 +41,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Display, Raw Video and Input** - Timer-driven frames, display DMA, per-line palette, raw video and logical input; live input-responsive homebrew frame (completed 2026-11-12)
 - [x] **Phase 6: Audio and Playable Checkpoint** - Four audio channels and integer PCM; homebrew with sound; v1 suite inventory and throughput baseline (completed 2026-11-13)
 - [x] **Phase 7: Suzy Math and Register Mirrors** (completed 2026-11-14)
-- [ ] **Phase 07.1: Close W1: busy Suzy register write policy, plus integration doc drift**
+- [x] **Phase 07.1: Close W1: busy Suzy register write policy, plus integration doc drift** (completed 2026-11-15)
 
 ## Phase Details
 
@@ -385,7 +385,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
   3. Snapshot format 8, digest domain v4, payload size 78196 and every golden are unchanged, with chunk-split, mid-wait snapshot, reset/load and independent-instance equivalence proven.
   4. The header, `docs/suzy-math.md`, the three older docs and the integration/performance records match Phase 7 behaviour, and a registered drift gate prevents recurrence.
   5. Pinned `suite.math` and `suite.memio` results are unchanged.
-**Plans:** 3/3 plans executed
+**Plans:** 3/3 plans complete
 
 Plans:
 **Wave 1**
