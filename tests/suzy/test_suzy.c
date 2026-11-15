@@ -1837,6 +1837,9 @@ static void bw_check_target(uint16_t target)
     bool undisturbed = true;
     bool ready_checked = false;
     bool ready_zero = false;
+    bool remainder_checked = false;
+    bool remainder_only = true;
+    uint64_t ready_first = 0u;
     for (uint32_t step = 0u; step < BW_STEP_CAP && machine->guest_ticks <= deadline; step++) {
         if (!bw_step(machine, 1u)) {
             progress = false;
@@ -1845,9 +1848,20 @@ static void bw_check_target(uint16_t target)
         if (busy_wait_held_at(machine, target)) {
             held_seen = true;
             if (memcmp(before, machine->suzy.registers, sizeof before) != 0) undisturbed = false;
+            uint32_t cpu_state = UINT32_MAX;
+            CHECK_EQ_U64(lynx_read_register(machine, LYNX_REG_CPU_STATE, &cpu_state), LYNX_OK);
+            if (!remainder_checked) {
+                /* The held write is pending as soon as the cycle before it is granted, so
+                   the first held ticks still count down that cycle. It is at most one flat5
+                   cycle (5 ticks); a wait stored in cpu_ready_at would be far larger. */
+                remainder_checked = true;
+                ready_first = machine->cpu_ready_at;
+                if (ready_first > machine->guest_ticks + 5u) remainder_only = false;
+            }
+            const uint64_t left = ready_first > machine->guest_ticks ?
+                                      ready_first - machine->guest_ticks : 0u;
+            if ((cpu_state >> 24) != left) remainder_only = false;
             if (machine->guest_ticks + 1u == deadline) {
-                uint32_t cpu_state = UINT32_MAX;
-                CHECK_EQ_U64(lynx_read_register(machine, LYNX_REG_CPU_STATE, &cpu_state), LYNX_OK);
                 ready_checked = true;
                 ready_zero = (cpu_state >> 24) == 0u;
             }
@@ -1878,6 +1892,12 @@ static void bw_check_target(uint16_t target)
     }
     CHECK_NAMED(landed, "suzy.busy_wait.target-lands-after-deadline");
     CHECK_NAMED(ready_checked && ready_zero, "suzy.busy_wait.cpu-state-ready-while-held");
+    if (!(remainder_checked && remainder_only)) {
+        fprintf(stderr, "suzy semantic failure: busy write %04X CPU_STATE is not the prior "
+                "cycle remainder only\n", (unsigned)target);
+    }
+    CHECK_NAMED(remainder_checked && remainder_only,
+                "suzy.busy_wait.cpu-state-prior-cycle-remainder-only");
     if (starts_new && landed) {
         const bool second_divide = target == 0xFC63u;
         const uint64_t second_deadline = machine->suzy.deadline_tick;

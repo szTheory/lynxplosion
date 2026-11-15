@@ -150,12 +150,14 @@ The selected guest-time schedule is 44 ticks for plain multiplication and 54
 ticks when signed or accumulation mode is active. Division takes 176 plus 14
 times `clz16(NP)` ticks, with `clz16(0) = 16`. No CPU, video or refresh bus
 ownership is taken. A held math write is a derived CPU wait, not ownership:
-video, refresh, timers and audio continue, `LYNX_REG_CPU_STATE` shows the held
-cycle as ready, and an interrupt asserted during the wait is taken after the
-held store, stretching its latency by up to the remaining operation time (at
-most 400 ticks). At an advance target equal to the deadline, the operation
-remains busy; the next positive advance applies the pending event before CPU
-work at that tick.
+video, refresh, timers and audio continue, and the wait adds no remaining ticks
+to `LYNX_REG_CPU_STATE`: it reports only what is left of the cycle before the
+held write, so it can read a few ticks for the first ticks after the write
+becomes pending and reads 0 after that. An interrupt asserted during the wait
+is taken after the held store, stretching its latency by up to the remaining
+operation time (at most 400 ticks). At an advance target equal to the
+deadline, the operation remains busy; the next positive advance applies the
+pending event before CPU work at that tick.
 
 ## Snapshot and digest continuity
 
