@@ -1712,6 +1712,16 @@ static bool bw_step(lynx_machine *machine, uint64_t ticks)
            stop == LYNX_STOP_BUDGET && consumed == ticks;
 }
 
+/* One-tick steps until one tick before the deadline, bounded by BW_STEP_CAP so a regression
+   ends the loop instead of hanging it (T-07.1-04). False when a step made no exact progress. */
+static bool bw_step_to_before(lynx_machine *machine, uint64_t deadline)
+{
+    for (uint32_t step = 0u; step < BW_STEP_CAP && machine->guest_ticks + 1u < deadline; step++) {
+        if (!bw_step(machine, 1u)) return false;
+    }
+    return true;
+}
+
 static uint16_t bw_word(const uint8_t *regs, uint8_t index)
 {
     return (uint16_t)((uint16_t)regs[index] | (uint16_t)((uint16_t)regs[(uint8_t)(index + 1u)] << 8));
@@ -1962,7 +1972,7 @@ static void bw_check_non_backing(void)
         if (start_watched_operation(machine, 0xFC63u, &start)) {
             const uint64_t deadline = machine->suzy.deadline_tick;
             bool progress = true;
-            while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+            progress = bw_step_to_before(machine, deadline);
             const bool landed = targets[i] == 0xFC92u
                 ? machine->video.lefthand == 1u
                 : machine->suzy.registers[targets[i] & 0x3Fu] == 0xA5u;
@@ -1984,7 +1994,7 @@ static void bw_check_non_backing(void)
         if (start_watched_operation(machine, 0xFC63u, &start)) {
             const uint64_t deadline = machine->suzy.deadline_tick;
             bool progress = true;
-            while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+            progress = bw_step_to_before(machine, deadline);
             CHECK_NAMED(progress && machine->suzy.operation != 0u &&
                         (machine->ram[0x0400u] & 0x80u) != 0u &&
                         machine->ram[0x0401u] == 0x01u && machine->ram[0x0402u] == 0x01u,
@@ -2031,7 +2041,7 @@ static void bw_check_ram_routed(void)
         if (start_watched_operation(machine, 0xFC63u, &start)) {
             const uint64_t deadline = machine->suzy.deadline_tick;
             bool progress = true;
-            while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+            progress = bw_step_to_before(machine, deadline);
             CHECK_NAMED(progress && machine->suzy.operation != 0u &&
                         machine->ram[0xFC52u] == 0xA5u && machine->suzy.registers[0x12u] == 0u,
                         "suzy.busy_wait.ram-routed-no-wait");
@@ -2065,7 +2075,7 @@ static void bw_check_flat(void)
         const bool blockable = lynx__suzy_math_write_blocked(&machine->suzy, 0xFC52u);
         const uint64_t deadline = machine->suzy.deadline_tick;
         bool progress = true;
-        while (progress && machine->guest_ticks + 1u < deadline) progress = bw_step(machine, 1u);
+        progress = bw_step_to_before(machine, deadline);
         CHECK_NAMED(blockable && progress && machine->suzy.operation != 0u &&
                     machine->ram[0xFC52u] == 0xA5u && machine->suzy.registers[0x12u] == 0u,
                     "suzy.busy_wait.flat-content-no-wait");
