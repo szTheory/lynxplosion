@@ -2103,7 +2103,10 @@ static void bw_check_flat(void)
 /* D-04. A forged active operation whose deadline is before guest time cannot come
    from restore (lynx__suzy_valid rejects it) or from the public API (the scheduler
    applies completion at the deadline); only an internal poke makes it. The wait is
-   not applied, so the write reaches lynx__suzy_write and is refused. */
+   not applied, so the write reaches lynx__suzy_write and is refused. This pins the
+   refusal, not the suzy_pending conjunct in the wait condition: lynx__suzy_next
+   already reports no deadline for a stale one, so the check would pass without that
+   conjunct (review IN-01). */
 static void bw_check_stale_deadline(void)
 {
     bw_spec spec;
