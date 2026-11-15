@@ -2289,19 +2289,22 @@ static void bw_check_headroom(void)
     destroy_live_machine(&live);
 }
 
-/* D-05, held-repeat variant. A repeat FC55 command held behind a busy multiply is performed
-   at the old deadline, and its new operation cannot complete before the guest-time limit.
-   The first call spends the wait (consumed above 0), the old operation completes and
-   publishes its result, and the held command is then refused with the request kept; the
-   repeat value 0x06 differs from the first command's 0x05, so a store would show. Every
-   repeat returns UNAVAILABLE with consumed 0 and an unchanged instance. The shift moves guest
-   time, the ready tick and the operation window together so the Suzy record stays valid. */
-static void bw_check_headroom_held_repeat(void)
+/* D-05, held-repeat variant. A repeat command (FC55 behind a busy multiply, or FC63 behind a
+   busy divide by zero, 400 ticks) held behind the running operation is performed at the old
+   deadline, and its new operation cannot complete before the guest-time limit. The first call
+   spends the wait (consumed above 0), the old operation completes and publishes its result,
+   and the held command is then refused with the request kept; the repeat value 0x06 differs
+   from the first command's value, so a store would show in the register file. Every repeat
+   returns UNAVAILABLE with consumed 0 and an unchanged instance. The shift moves guest time,
+   the ready tick and the operation window together so the Suzy record stays valid. */
+static void bw_check_headroom_held_repeat(bool divide)
 {
+    const uint16_t command = divide ? 0xFC63u : 0xFC55u;
     bw_spec spec;
     memset(&spec, 0, sizeof spec);
-    spec.operation = BW_MULTIPLY;
-    spec.target = 0xFC55u;
+    spec.operation = divide ? BW_DIVIDE : BW_MULTIPLY;
+    spec.divide_by_zero = divide;
+    spec.target = command;
     spec.value = 0x06u;
     suzy_live_machine live = bw_load(LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5, &spec);
     if (live.machine == NULL) {
@@ -2312,16 +2315,16 @@ static void bw_check_headroom_held_repeat(void)
     bool held = false;
     for (uint32_t step = 0u; step < BW_STEP_CAP && !held; step++) {
         CHECK(bw_step(machine, 1u));
-        held = busy_wait_held_at(machine, 0xFC55u);
+        held = busy_wait_held_at(machine, command);
     }
-    CHECK_NAMED(held, "suzy.busy_wait.headroom-terminal-held-repeat");
+    CHECK_NAMED(held, "suzy.busy_wait.headroom-terminal-held-repeat-observed");
     if (!held) {
         destroy_live_machine(&live);
         return;
     }
     uint8_t expected[48];
     memcpy(expected, machine->suzy.registers, sizeof expected);
-    model_complete(expected, false);
+    model_complete(expected, divide);
     const uint64_t limit = UINT64_MAX - (uint64_t)LYNX__TICK_HEADROOM;
     const uint64_t delta = (limit - 20u) - machine->suzy.deadline_tick;
     machine->guest_ticks += delta;
@@ -2337,9 +2340,15 @@ static void bw_check_headroom_held_repeat(void)
     const lynx_status status = lynx_advance(machine, 1000u, &consumed, &stop);
     bool terminal = status == LYNX_OK && stop == LYNX_STOP_UNAVAILABLE &&
                     consumed > 0u && consumed < 1000u && machine->guest_ticks < limit &&
-                    machine->suzy.operation == 0u && machine->cpu.req_addr == 0xFC55u &&
+                    machine->suzy.operation == 0u && machine->cpu.req_addr == command &&
                     (machine->cpu.req_flags & LYNX__CF_WRITE) != 0u &&
                     memcmp(machine->suzy.registers, expected, sizeof expected) == 0;
+    if (!terminal) {
+        fprintf(stderr, "suzy semantic failure: held repeat %04X status=%d stop=%u consumed=%llu "
+                "operation=%u request=%04X\n", (unsigned)command, (int)status, (unsigned)stop,
+                (unsigned long long)consumed, (unsigned)machine->suzy.operation,
+                (unsigned)machine->cpu.req_addr);
+    }
     terminal = terminal && bw_terminal_repeats(machine);
     CHECK_NAMED(terminal, "suzy.busy_wait.headroom-terminal-held-repeat");
     destroy_live_machine(&live);
@@ -2959,7 +2968,8 @@ static int case_busy_wait(void)
     bw_check_flat();
     bw_check_stale_deadline();
     bw_check_headroom();
-    bw_check_headroom_held_repeat();
+    bw_check_headroom_held_repeat(false);
+    bw_check_headroom_held_repeat(true);
     bw_check_input_grant();
     busy_wait_split_matrix();
     busy_wait_snapshot_matrix();
