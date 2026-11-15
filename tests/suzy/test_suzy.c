@@ -1918,9 +1918,13 @@ static void bw_check_target(uint16_t target)
              step++) {
             if (!bw_step(machine, 1u)) break;
         }
-        CHECK_NAMED(machine->suzy.operation == 0u &&
-                    memcmp(machine->suzy.registers, second, sizeof second) == 0,
-                    "suzy.busy_wait.target-lands-after-deadline");
+        const bool second_landed = machine->suzy.operation == 0u &&
+                                   memcmp(machine->suzy.registers, second, sizeof second) == 0;
+        if (!second_landed) {
+            fprintf(stderr, "suzy semantic failure: busy write %04X second completion differs "
+                    "(operation=%u)\n", (unsigned)target, (unsigned)machine->suzy.operation);
+        }
+        CHECK_NAMED(second_landed, "suzy.busy_wait.target-lands-after-deadline");
     }
     destroy_live_machine(&live);
 }
@@ -1976,8 +1980,13 @@ static void bw_check_non_backing(void)
             const bool landed = targets[i] == 0xFC92u
                 ? machine->video.lefthand == 1u
                 : machine->suzy.registers[targets[i] & 0x3Fu] == 0xA5u;
-            CHECK_NAMED(progress && machine->suzy.operation != 0u && landed,
-                        "suzy.busy_wait.non-backing-lands-before-deadline");
+            const bool lands_early = progress && machine->suzy.operation != 0u && landed;
+            if (!lands_early) {
+                fprintf(stderr, "suzy semantic failure: non-backing write %04X progress=%d "
+                        "busy=%d landed=%d\n", (unsigned)targets[i], (int)progress,
+                        (int)(machine->suzy.operation != 0u), (int)landed);
+            }
+            CHECK_NAMED(lands_early, "suzy.busy_wait.non-backing-lands-before-deadline");
         }
         destroy_live_machine(&live);
     }
@@ -1995,10 +2004,17 @@ static void bw_check_non_backing(void)
             const uint64_t deadline = machine->suzy.deadline_tick;
             bool progress = true;
             progress = bw_step_to_before(machine, deadline);
-            CHECK_NAMED(progress && machine->suzy.operation != 0u &&
-                        (machine->ram[0x0400u] & 0x80u) != 0u &&
-                        machine->ram[0x0401u] == 0x01u && machine->ram[0x0402u] == 0x01u,
-                        "suzy.busy_wait.non-backing-lands-before-deadline");
+            const bool reads_early = progress && machine->suzy.operation != 0u &&
+                                     (machine->ram[0x0400u] & 0x80u) != 0u &&
+                                     machine->ram[0x0401u] == 0x01u &&
+                                     machine->ram[0x0402u] == 0x01u;
+            if (!reads_early) {
+                fprintf(stderr, "suzy semantic failure: status/joystick/switches reads before the "
+                        "deadline status=%02X joystick=%02X switches=%02X\n",
+                        (unsigned)machine->ram[0x0400u], (unsigned)machine->ram[0x0401u],
+                        (unsigned)machine->ram[0x0402u]);
+            }
+            CHECK_NAMED(reads_early, "suzy.busy_wait.non-backing-lands-before-deadline");
         }
     }
     destroy_live_machine(&live);
@@ -2398,6 +2414,10 @@ static void busy_wait_split_matrix(void)
         bw_probe(combo, &spec, 0u, 400u, &window);
         const bool observed = window.found && window.first_held > 5u &&
                               window.first_held < window.deadline;
+        if (!observed) {
+            fprintf(stderr, "suzy semantic failure: split window not observed (profile %u timing %u)\n",
+                    (unsigned)combo->profile, (unsigned)combo->timing);
+        }
         CHECK_NAMED(observed, "suzy.busy_wait.split-held-observed");
         if (!observed) continue;
         const uint64_t final_tick = window.deadline + 40u;
@@ -2420,6 +2440,10 @@ static void busy_wait_split_matrix(void)
                 equal = false;
             }
             destroy_live_machine(&candidate);
+        }
+        if (!held_inside) {
+            fprintf(stderr, "suzy semantic failure: a split inside the wait was not held "
+                    "(profile %u timing %u)\n", (unsigned)combo->profile, (unsigned)combo->timing);
         }
         CHECK_NAMED(held_inside, "suzy.busy_wait.split-held-observed");
         CHECK_NAMED(equal, "suzy.busy_wait.split-equivalence");
