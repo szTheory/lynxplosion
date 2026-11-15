@@ -2067,6 +2067,559 @@ static void bw_check_input_grant(void)
     destroy_live_machine(&silent);
 }
 
+/* ---- determinism and interaction matrix for the wait ---- */
+
+typedef struct bw_combo {
+    uint32_t profile;
+    uint32_t timing;
+} bw_combo;
+
+static const bw_combo bw_combos[] = {
+    {LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5},
+    {LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_VIDEO_POLICY1},
+    {LYNX_PROFILE_LYNX2, LYNX_TIMING_POLICY_LEGACY_FLAT5},
+    {LYNX_PROFILE_LYNX2, LYNX_TIMING_POLICY_VIDEO_POLICY1}
+};
+
+enum { BW_NOP_STRIDE = 7, BW_NOP_OFFSET = 0, BW_IRQ_COUNT_CAP = 60 };
+
+static bool bw_suzy_equal(const lynx__suzy_state *a, const lynx__suzy_state *b)
+{
+    return memcmp(a->registers, b->registers, sizeof a->registers) == 0 &&
+           a->sign_ab == b->sign_ab && a->sign_cd == b->sign_cd && a->mode == b->mode &&
+           a->warning == b->warning && a->carry == b->carry && a->unsafe == b->unsafe &&
+           a->operation == b->operation && a->latched_modes == b->latched_modes &&
+           a->latched_ab == b->latched_ab && a->latched_cd == b->latched_cd &&
+           a->latched_np == b->latched_np && a->latched_dividend == b->latched_dividend &&
+           a->latched_accumulator == b->latched_accumulator &&
+           a->latched_sign_ab == b->latched_sign_ab &&
+           a->latched_sign_cd == b->latched_sign_cd &&
+           a->start_tick == b->start_tick && a->deadline_tick == b->deadline_tick;
+}
+
+/* The canonical digest, guest ticks, raw RAM and every Suzy field agree. */
+static bool bw_same(const lynx_machine *a, const lynx_machine *b)
+{
+    uint8_t digest_a[32];
+    uint8_t digest_b[32];
+    uint64_t ticks_a = 0u;
+    uint64_t ticks_b = 1u;
+    return lynx_state_digest(a, digest_a) == LYNX_OK && lynx_state_digest(b, digest_b) == LYNX_OK &&
+           memcmp(digest_a, digest_b, sizeof digest_a) == 0 &&
+           lynx_guest_ticks(a, &ticks_a) == LYNX_OK && lynx_guest_ticks(b, &ticks_b) == LYNX_OK &&
+           ticks_a == ticks_b && memcmp(a->ram, b->ram, sizeof a->ram) == 0 &&
+           bw_suzy_equal(&a->suzy, &b->suzy);
+}
+
+/* Timer 0 asserts an interrupt and the routine at 0x0300 stores a marker. */
+static void bw_arm_irq(lynx_machine *machine, uint8_t timer_count)
+{
+    static const uint8_t isr[] = {0xA9u, 0xA5u, 0x8Du, 0x01u, 0x04u, 0x4Cu, 0x05u, 0x03u};
+    machine->mapctl = 0x08u; /* vectors come from RAM */
+    machine->ram[0xFFFEu] = 0x00u;
+    machine->ram[0xFFFFu] = 0x03u;
+    memcpy(&machine->ram[0x0300u], isr, sizeof isr);
+    machine->timer_bank.timers[0].count = timer_count;
+    machine->timer_bank.timers[0].control_a = 0x88u;
+}
+
+static suzy_live_machine bw_make(const bw_combo *combo, const bw_spec *spec, uint8_t irq_count)
+{
+    suzy_live_machine live = bw_load(combo->profile, combo->timing, spec);
+    if (live.machine != NULL && irq_count != 0u) bw_arm_irq(live.machine, irq_count);
+    return live;
+}
+
+/* What an uninterrupted one-tick run of a guest shows about its held write. */
+typedef struct bw_window {
+    bool found;
+    uint64_t first_held;  /* T: the first tick at which the write is held */
+    uint64_t deadline;    /* D: the operation's deadline */
+    bool held_before_deadline;
+    bool irq_pending_while_held;
+    uint64_t landed_at;   /* first tick the held write is visible in the register file */
+    uint64_t isr_at;      /* first tick the program counter is in the interrupt routine */
+} bw_window;
+
+static void bw_probe(const bw_combo *combo, const bw_spec *spec, uint8_t irq_count,
+                     uint64_t horizon, bw_window *window)
+{
+    memset(window, 0, sizeof *window);
+    suzy_live_machine live = bw_make(combo, spec, irq_count);
+    if (live.machine != NULL) {
+        lynx_machine *machine = live.machine;
+        for (uint64_t step = 0u; step < horizon; step++) {
+            if (!bw_step(machine, 1u)) break;
+            const bool held = busy_wait_held_at(machine, spec->target);
+            if (held && !window->found) {
+                window->found = true;
+                window->first_held = machine->guest_ticks;
+                window->deadline = machine->suzy.deadline_tick;
+            }
+            if (held && machine->timer_bank.pending != 0u) window->irq_pending_while_held = true;
+            if (window->found && machine->guest_ticks + 1u == window->deadline) {
+                window->held_before_deadline = held;
+            }
+            if (window->landed_at == 0u &&
+                machine->suzy.registers[spec->target & 0x3Fu] == spec->value) {
+                window->landed_at = machine->guest_ticks;
+            }
+            if (window->isr_at == 0u && machine->cpu.pc >= 0x0300u && machine->cpu.pc < 0x0310u) {
+                window->isr_at = machine->guest_ticks;
+            }
+        }
+    }
+    destroy_live_machine(&live);
+}
+
+/* Two-chunk splits at every tick in [T-5, D+5] equal one uninterrupted advance. */
+static void busy_wait_split_matrix(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0x77u;
+    for (size_t c = 0u; c < sizeof bw_combos / sizeof bw_combos[0]; c++) {
+        const bw_combo *combo = &bw_combos[c];
+        bw_window window;
+        bw_probe(combo, &spec, 0u, 400u, &window);
+        const bool observed = window.found && window.first_held > 5u &&
+                              window.first_held < window.deadline;
+        CHECK_NAMED(observed, "suzy.busy_wait.split-held-observed");
+        if (!observed) continue;
+        const uint64_t final_tick = window.deadline + 40u;
+        suzy_live_machine reference = bw_make(combo, &spec, 0u);
+        bool equal = reference.machine != NULL && bw_step(reference.machine, final_tick);
+        bool held_inside = true;
+        for (uint64_t split = window.first_held - 5u; equal && split <= window.deadline + 5u;
+             split++) {
+            suzy_live_machine candidate = bw_make(combo, &spec, 0u);
+            bool ok = candidate.machine != NULL && bw_step(candidate.machine, split);
+            if (ok && split >= window.first_held && split < window.deadline &&
+                !busy_wait_held_at(candidate.machine, spec.target)) {
+                held_inside = false;
+            }
+            ok = ok && bw_step(candidate.machine, final_tick - split) &&
+                 bw_same(reference.machine, candidate.machine);
+            if (!ok) {
+                fprintf(stderr, "suzy semantic failure: split at %llu differs (profile %u timing %u)\n",
+                        (unsigned long long)split, (unsigned)combo->profile, (unsigned)combo->timing);
+                equal = false;
+            }
+            destroy_live_machine(&candidate);
+        }
+        CHECK_NAMED(held_inside, "suzy.busy_wait.split-held-observed");
+        CHECK_NAMED(equal, "suzy.busy_wait.split-equivalence");
+        destroy_live_machine(&reference);
+    }
+}
+
+/* A snapshot saved at every tick in [T-5, D+5], restored into a fresh instance, continues
+   to the uninterrupted state. Saves inside [T, D) are asserted held. */
+static void busy_wait_snapshot_matrix(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0x77u;
+    for (size_t c = 0u; c < sizeof bw_combos / sizeof bw_combos[0]; c++) {
+        const bw_combo *combo = &bw_combos[c];
+        bw_window window;
+        bw_probe(combo, &spec, 0u, 400u, &window);
+        if (!window.found || window.first_held <= 5u || window.first_held >= window.deadline) {
+            CHECK_NAMED(false, "suzy.busy_wait.snapshot-saved-mid-wait");
+            continue;
+        }
+        const uint64_t final_tick = window.deadline + 40u;
+        suzy_live_machine reference = bw_make(combo, &spec, 0u);
+        bool equal = reference.machine != NULL && bw_step(reference.machine, final_tick);
+        bool held_at_save = true;
+        uint32_t saved_mid_wait = 0u;
+        for (uint64_t split = window.first_held - 5u; equal && split <= window.deadline + 5u;
+             split++) {
+            suzy_live_machine saver = bw_make(combo, &spec, 0u);
+            suzy_live_machine restored = bw_make(combo, &spec, 0u);
+            bool ok = saver.machine != NULL && restored.machine != NULL &&
+                      bw_step(saver.machine, split);
+            if (ok && split >= window.first_held && split < window.deadline) {
+                if (busy_wait_held_at(saver.machine, spec.target)) saved_mid_wait++;
+                else held_at_save = false;
+            }
+            size_t size = 0u;
+            uint8_t *blob = ok ? save_snapshot_blob(saver.machine, &size) : NULL;
+            ok = ok && blob != NULL && lynx_snapshot_restore(restored.machine, blob, size) == LYNX_OK &&
+                 bw_step(restored.machine, final_tick - split) &&
+                 bw_same(reference.machine, restored.machine);
+            if (!ok) {
+                fprintf(stderr, "suzy semantic failure: snapshot at %llu differs (profile %u timing %u)\n",
+                        (unsigned long long)split, (unsigned)combo->profile, (unsigned)combo->timing);
+                equal = false;
+            }
+            free(blob);
+            destroy_live_machine(&saver);
+            destroy_live_machine(&restored);
+        }
+        CHECK_NAMED(held_at_save && saved_mid_wait >= 1u, "suzy.busy_wait.snapshot-saved-mid-wait");
+        CHECK_NAMED(equal, "suzy.busy_wait.midwait-snapshot-equivalence");
+        destroy_live_machine(&reference);
+    }
+}
+
+/* Alignment sweep over NOP padding: coarse, one-tick and irregular slicing, plus a
+   snapshot at the first held tick, agree. Padding moves the deadline across the
+   refresh and sample lattices; the video refresh lattice itself is never written. */
+static void busy_wait_nop_sweep(void)
+{
+    static const uint64_t irregular[] = {1u, 7u, 29u, 113u, 3u};
+    uint32_t held_programs[2][2] = {{0u, 0u}, {0u, 0u}};
+    bool equal = true;
+    for (uint32_t op = 0u; op < 2u; op++) {
+        for (uint32_t timing = 0u; timing <= 1u; timing++) {
+            const bw_combo combo = {LYNX_PROFILE_LYNX1, timing};
+            const uint32_t limit = op == 0u ? 60u : 150u;
+            const uint64_t final_tick = op == 0u ? 700u : 1000u;
+            for (uint32_t nops = BW_NOP_OFFSET; nops <= limit; nops += BW_NOP_STRIDE) {
+                bw_spec spec;
+                memset(&spec, 0, sizeof spec);
+                spec.operation = op == 0u ? BW_MULTIPLY : BW_DIVIDE;
+                spec.divide_by_zero = true;
+                spec.nops = nops;
+                spec.target = 0xFC52u;
+                spec.value = 0x77u;
+                suzy_live_machine reference = bw_make(&combo, &spec, 0u);
+                suzy_live_machine stepped = bw_make(&combo, &spec, 0u);
+                suzy_live_machine sliced = bw_make(&combo, &spec, 0u);
+                suzy_live_machine restored = bw_make(&combo, &spec, 0u);
+                bool ok = reference.machine != NULL && stepped.machine != NULL &&
+                          sliced.machine != NULL && restored.machine != NULL;
+                bool held = false;
+                uint8_t *blob = NULL;
+                size_t blob_size = 0u;
+                uint64_t blob_tick = 0u;
+                if (ok) {
+                    ok = bw_step(reference.machine, final_tick);
+                    for (uint64_t tick = 0u; ok && tick < final_tick; tick++) {
+                        ok = bw_step(stepped.machine, 1u);
+                        if (ok && !held && busy_wait_held_at(stepped.machine, spec.target)) {
+                            held = true;
+                            blob_tick = stepped.machine->guest_ticks;
+                            blob = save_snapshot_blob(stepped.machine, &blob_size);
+                        }
+                    }
+                    uint64_t done = 0u;
+                    for (size_t i = 0u; ok && done < final_tick; i++) {
+                        uint64_t chunk = irregular[i % (sizeof irregular / sizeof irregular[0])];
+                        if (chunk > final_tick - done) chunk = final_tick - done;
+                        ok = bw_step(sliced.machine, chunk);
+                        done += chunk;
+                    }
+                    ok = ok && bw_same(reference.machine, stepped.machine) &&
+                         bw_same(reference.machine, sliced.machine);
+                    if (ok && held) {
+                        ok = blob != NULL &&
+                             lynx_snapshot_restore(restored.machine, blob, blob_size) == LYNX_OK &&
+                             bw_step(restored.machine, final_tick - blob_tick) &&
+                             bw_same(reference.machine, restored.machine);
+                    }
+                }
+                if (!ok) {
+                    fprintf(stderr, "suzy semantic failure: nop sweep op %u timing %u nops %u differs\n",
+                            (unsigned)op, (unsigned)timing, (unsigned)nops);
+                    equal = false;
+                }
+                if (held) held_programs[op][timing]++;
+                free(blob);
+                destroy_live_machine(&reference);
+                destroy_live_machine(&stepped);
+                destroy_live_machine(&sliced);
+                destroy_live_machine(&restored);
+            }
+        }
+    }
+    printf("# nop sweep held programs: multiply/flat5=%u multiply/video1=%u "
+           "divide/flat5=%u divide/video1=%u\n", (unsigned)held_programs[0][0],
+           (unsigned)held_programs[0][1], (unsigned)held_programs[1][0],
+           (unsigned)held_programs[1][1]);
+    CHECK_NAMED(held_programs[0][0] >= 1u && held_programs[0][1] >= 1u &&
+                held_programs[1][0] >= 1u && held_programs[1][1] >= 1u,
+                "suzy.busy_wait.nop-sweep-held-minimum");
+    CHECK_NAMED(equal, "suzy.busy_wait.nop-sweep-equivalence");
+}
+
+/* The smallest timer 0 count whose interrupt is asserted while the write is held. */
+static uint8_t bw_pick_irq_count(const bw_combo *combo, const bw_spec *spec)
+{
+    for (uint8_t count = 1u; count <= BW_IRQ_COUNT_CAP; count++) {
+        bw_window window;
+        bw_probe(combo, spec, count, 700u, &window);
+        if (window.found && window.irq_pending_while_held && window.held_before_deadline) {
+            return count;
+        }
+    }
+    return 0u;
+}
+
+/* D-08. With interrupts enabled and a timer interrupt asserted during the wait, the
+   held store is visible before the routine's first fetch. T and D are taken from the
+   interrupt guest's own uninterrupted run. Both CPU profiles and both timing policies. */
+static void busy_wait_irq_order(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.cli = true;
+    spec.operation = BW_DIVIDE;
+    spec.divide_by_zero = true;
+    spec.target = 0xFC52u;
+    spec.value = 0x77u;
+    for (size_t c = 0u; c < sizeof bw_combos / sizeof bw_combos[0]; c++) {
+        const bw_combo *combo = &bw_combos[c];
+        const uint8_t count = bw_pick_irq_count(combo, &spec);
+        bw_window window;
+        bw_probe(combo, &spec, count, 1000u, &window);
+        const bool asserted = count != 0u && window.found && window.irq_pending_while_held;
+        const bool splits_held = window.found && window.first_held > 1u &&
+                                 window.first_held < window.deadline &&
+                                 window.held_before_deadline;
+        CHECK_NAMED(asserted, "suzy.busy_wait.irq-asserted-mid-wait");
+        CHECK_NAMED(splits_held, "suzy.busy_wait.irq-held-at-splits");
+        if (!asserted || !splits_held) continue;
+        const uint64_t first = window.first_held;
+        const uint64_t deadline = window.deadline;
+        const uint64_t final_tick = deadline + 150u;
+        suzy_live_machine reference = bw_make(combo, &spec, count);
+        bool ok = reference.machine != NULL && bw_step(reference.machine, final_tick);
+        CHECK_NAMED(ok && window.landed_at != 0u && window.isr_at != 0u &&
+                    window.landed_at <= window.isr_at &&
+                    reference.machine->ram[0x0401u] == 0xA5u &&
+                    reference.machine->suzy.registers[0x12u] == 0x77u,
+                    "suzy.busy_wait.irq-after-held-store");
+        bool equal = ok;
+        const uint64_t splits[] = {first - 1u, first, deadline - 1u, deadline, deadline + 1u};
+        for (size_t i = 0u; equal && i < sizeof splits / sizeof splits[0]; i++) {
+            suzy_live_machine candidate = bw_make(combo, &spec, count);
+            bool same = candidate.machine != NULL && bw_step(candidate.machine, splits[i]);
+            if (same && (splits[i] == first || splits[i] == deadline - 1u) &&
+                !busy_wait_held_at(candidate.machine, spec.target)) {
+                CHECK_NAMED(false, "suzy.busy_wait.irq-held-at-splits");
+            }
+            same = same && bw_step(candidate.machine, final_tick - splits[i]) &&
+                   bw_same(reference.machine, candidate.machine);
+            if (!same) equal = false;
+            destroy_live_machine(&candidate);
+        }
+        const uint64_t saves[] = {first, first + (deadline - first) / 2u, deadline - 1u};
+        for (size_t i = 0u; equal && i < sizeof saves / sizeof saves[0]; i++) {
+            suzy_live_machine saver = bw_make(combo, &spec, count);
+            suzy_live_machine restored = bw_make(combo, &spec, 0u);
+            bool same = saver.machine != NULL && restored.machine != NULL &&
+                        bw_step(saver.machine, saves[i]);
+            if (same && !busy_wait_held_at(saver.machine, spec.target)) {
+                CHECK_NAMED(false, "suzy.busy_wait.irq-held-at-splits");
+            }
+            size_t size = 0u;
+            uint8_t *blob = same ? save_snapshot_blob(saver.machine, &size) : NULL;
+            same = same && blob != NULL &&
+                   lynx_snapshot_restore(restored.machine, blob, size) == LYNX_OK &&
+                   bw_step(restored.machine, final_tick - saves[i]) &&
+                   bw_same(reference.machine, restored.machine);
+            if (!same) equal = false;
+            free(blob);
+            destroy_live_machine(&saver);
+            destroy_live_machine(&restored);
+        }
+        if (!equal) {
+            fprintf(stderr, "suzy semantic failure: irq-pending run differs (profile %u timing %u)\n",
+                    (unsigned)combo->profile, (unsigned)combo->timing);
+        }
+        CHECK_NAMED(equal, "suzy.busy_wait.irq-pending-equivalence");
+        destroy_live_machine(&reference);
+    }
+    printf("# irq order exercised for lynx1/lynx2 x flat5/video1 (four combinations)\n");
+}
+
+/* OUTPUT back-pressure with the write held. VIDEO_POLICY1, PCM capacity 1, NOP padding
+   so a divide straddles a sample. The padding is searched until a call stops OUTPUT
+   while the write is held; the resumed run equals a plain advance to the same tick. */
+static void busy_wait_av_backpressure(void)
+{
+    static uint8_t pens[LYNX_FRAME_PENS_CAPACITY];
+    static uint8_t palettes[LYNX_FRAME_PALETTE_CAPACITY];
+    static uint64_t line_ticks[LYNX_FRAME_LINE_TICKS_CAPACITY];
+    const bw_combo combo = {LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_VIDEO_POLICY1};
+    bool held_stop = false;
+    bool equal = false;
+    for (uint32_t nops = 30u; nops <= 80u && !held_stop; nops++) {
+        bw_spec spec;
+        memset(&spec, 0, sizeof spec);
+        spec.operation = BW_DIVIDE;
+        spec.divide_by_zero = true;
+        spec.nops = nops;
+        spec.target = 0xFC52u;
+        spec.value = 0x77u;
+        suzy_live_machine capture = bw_make(&combo, &spec, 0u);
+        suzy_live_machine reference = bw_make(&combo, &spec, 0u);
+        if (capture.machine == NULL || reference.machine == NULL) {
+            destroy_live_machine(&capture);
+            destroy_live_machine(&reference);
+            break;
+        }
+        lynx_pcm_frame pcm[1];
+        lynx_audio_event events[LYNX_AV_MIN_EVENT_CAPACITY];
+        lynx_av_buffers buffers;
+        memset(&buffers, 0, sizeof buffers);
+        buffers.struct_size = sizeof buffers;
+        buffers.frame.struct_size = sizeof buffers.frame;
+        buffers.frame.pens = pens;
+        buffers.frame.pens_capacity = sizeof pens;
+        buffers.frame.palettes = palettes;
+        buffers.frame.palettes_capacity = sizeof palettes;
+        buffers.frame.line_ticks = line_ticks;
+        buffers.frame.line_ticks_capacity = sizeof line_ticks / sizeof line_ticks[0];
+        buffers.pcm = pcm;
+        buffers.pcm_capacity = 1u;
+        buffers.events = events;
+        buffers.event_capacity = LYNX_AV_MIN_EVENT_CAPACITY;
+        uint64_t total = 0u;
+        bool ok = true;
+        bool stopped_held = false;
+        for (uint32_t call = 0u; call < 60u && total < 1600u && ok; call++) {
+            lynx_av_result result;
+            memset(&result, 0, sizeof result);
+            result.struct_size = sizeof result;
+            const lynx_status status = lynx_advance_av(capture.machine, 1600u - total, &buffers,
+                                                       &result);
+            if (status != LYNX_OK || result.stop == LYNX_STOP_UNAVAILABLE ||
+                (result.ticks_consumed == 0u && result.stop != LYNX_STOP_OUTPUT)) {
+                ok = false;
+                break;
+            }
+            total += result.ticks_consumed;
+            if (result.stop == LYNX_STOP_OUTPUT &&
+                busy_wait_held_at(capture.machine, spec.target)) {
+                stopped_held = true;
+            }
+        }
+        if (stopped_held) {
+            held_stop = true;
+            equal = ok && total == 1600u && bw_step(reference.machine, total) &&
+                    bw_same(capture.machine, reference.machine);
+            printf("# av output stop while held at nops=%u\n", (unsigned)nops);
+        }
+        destroy_live_machine(&capture);
+        destroy_live_machine(&reference);
+    }
+    CHECK_NAMED(held_stop, "suzy.busy_wait.av-output-stop-mid-wait");
+    CHECK_NAMED(equal, "suzy.busy_wait.av-output-backpressure");
+}
+
+/* Reset and load issued while the write is held equal a fresh reset and a fresh load. */
+static void busy_wait_reset_load(void)
+{
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0x77u;
+    const uint8_t replacement_program[] = {0x4Cu, 0x00u, 0x02u};
+    uint8_t object[32];
+    const size_t object_length = make_program_object(object, sizeof object, replacement_program,
+                                                     sizeof replacement_program, 0x0200u);
+    CHECK(object_length != 0u);
+    for (size_t c = 0u; c < sizeof bw_combos / sizeof bw_combos[0]; c++) {
+        const bw_combo *combo = &bw_combos[c];
+        suzy_live_machine reset_busy = bw_make(combo, &spec, 0u);
+        suzy_live_machine reset_fresh = bw_make(combo, &spec, 0u);
+        suzy_live_machine load_busy = bw_make(combo, &spec, 0u);
+        suzy_live_machine load_fresh = bw_make(combo, &spec, 0u);
+        if (reset_busy.machine != NULL && reset_fresh.machine != NULL &&
+            load_busy.machine != NULL && load_fresh.machine != NULL) {
+            bool reset_held = false;
+            bool load_held = false;
+            for (uint32_t step = 0u; step < BW_STEP_CAP && !(reset_held && load_held); step++) {
+                if (!reset_held) {
+                    CHECK(bw_step(reset_busy.machine, 1u));
+                    reset_held = busy_wait_held_at(reset_busy.machine, spec.target);
+                }
+                if (!load_held) {
+                    CHECK(bw_step(load_busy.machine, 1u));
+                    load_held = busy_wait_held_at(load_busy.machine, spec.target);
+                }
+            }
+            CHECK_NAMED(reset_held && load_held, "suzy.busy_wait.reset-load-issued-mid-wait");
+            CHECK_EQ_U64(lynx_reset(reset_busy.machine), LYNX_OK);
+            CHECK_EQ_U64(lynx_reset(reset_fresh.machine), LYNX_OK);
+            CHECK_EQ_U64(lynx_load_bll(load_busy.machine, object, object_length), LYNX_OK);
+            CHECK_EQ_U64(lynx_load_bll(load_fresh.machine, object, object_length), LYNX_OK);
+            CHECK_NAMED(reset_busy.machine->suzy.operation == 0u &&
+                        memcmp(reset_busy.machine, reset_fresh.machine, sizeof *reset_busy.machine) == 0 &&
+                        load_busy.machine->suzy.operation == 0u &&
+                        memcmp(load_busy.machine, load_fresh.machine, sizeof *load_busy.machine) == 0,
+                        "suzy.busy_wait.reset-load-midwait");
+        }
+        destroy_live_machine(&reset_busy);
+        destroy_live_machine(&reset_fresh);
+        destroy_live_machine(&load_busy);
+        destroy_live_machine(&load_fresh);
+    }
+}
+
+/* SMR-03 idempotency and independence: two sequential fresh runs and two interleaved
+   instances (alternating calls with different slicing) of the same guest agree. Each
+   interleaved instance is observed held, so the comparison spans a real wait. */
+static void busy_wait_interleaved(void)
+{
+    static const uint64_t chunks_a[] = {1u, 1u, 2u};
+    static const uint64_t chunks_b[] = {1u, 3u, 2u};
+    const bw_combo combo = {LYNX_PROFILE_LYNX1, LYNX_TIMING_POLICY_LEGACY_FLAT5};
+    bw_spec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.operation = BW_MULTIPLY;
+    spec.target = 0xFC52u;
+    spec.value = 0x77u;
+    const uint64_t final_tick = 500u;
+    suzy_live_machine first = bw_make(&combo, &spec, 0u);
+    suzy_live_machine second = bw_make(&combo, &spec, 0u);
+    suzy_live_machine left = bw_make(&combo, &spec, 0u);
+    suzy_live_machine right = bw_make(&combo, &spec, 0u);
+    if (first.machine != NULL && second.machine != NULL && left.machine != NULL &&
+        right.machine != NULL) {
+        bool progress = bw_step(first.machine, final_tick);
+        progress = progress && bw_step(second.machine, final_tick);
+        uint64_t done_left = 0u;
+        uint64_t done_right = 0u;
+        bool held_left = false;
+        bool held_right = false;
+        for (size_t i = 0u; progress && (done_left < final_tick || done_right < final_tick) &&
+                            i < 1000u; i++) {
+            uint64_t chunk = chunks_a[i % (sizeof chunks_a / sizeof chunks_a[0])];
+            if (chunk > final_tick - done_left) chunk = final_tick - done_left;
+            if (chunk != 0u) {
+                progress = bw_step(left.machine, chunk);
+                done_left += chunk;
+                held_left = held_left || busy_wait_held_at(left.machine, spec.target);
+            }
+            chunk = chunks_b[i % (sizeof chunks_b / sizeof chunks_b[0])];
+            if (chunk > final_tick - done_right) chunk = final_tick - done_right;
+            if (progress && chunk != 0u) {
+                progress = bw_step(right.machine, chunk);
+                done_right += chunk;
+                held_right = held_right || busy_wait_held_at(right.machine, spec.target);
+            }
+        }
+        CHECK_NAMED(held_left && held_right, "suzy.busy_wait.interleaved-held-observed");
+        CHECK_NAMED(progress && done_left == final_tick && done_right == final_tick &&
+                    bw_same(first.machine, second.machine) &&
+                    bw_same(first.machine, left.machine) && bw_same(first.machine, right.machine),
+                    "suzy.busy_wait.interleaved-instances");
+    }
+    destroy_live_machine(&first);
+    destroy_live_machine(&second);
+    destroy_live_machine(&left);
+    destroy_live_machine(&right);
+}
+
 static int case_busy_wait(void)
 {
     bw_check_predicate_table();
@@ -2083,6 +2636,13 @@ static int case_busy_wait(void)
     bw_check_stale_deadline();
     bw_check_headroom();
     bw_check_input_grant();
+    busy_wait_split_matrix();
+    busy_wait_snapshot_matrix();
+    busy_wait_nop_sweep();
+    busy_wait_irq_order();
+    busy_wait_av_backpressure();
+    busy_wait_reset_load();
+    busy_wait_interleaved();
     return check_failures == 0 ? 0 : 1;
 }
 
