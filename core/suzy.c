@@ -177,6 +177,13 @@ uint8_t lynx__suzy_peek(const lynx__suzy_state *suzy, uint16_t addr)
     return suzy->registers[index];
 }
 
+bool lynx__suzy_math_write_blocked(const lynx__suzy_state *suzy, uint16_t addr)
+{
+    uint8_t index = 0u;
+    return suzy != NULL && suzy->operation != SUZY_OPERATION_IDLE &&
+           register_index(addr, &index) && math_backing_register(index);
+}
+
 bool lynx__suzy_write(lynx__suzy_state *suzy, uint16_t addr, uint8_t value,
                       uint64_t tick)
 {
@@ -184,15 +191,12 @@ bool lynx__suzy_write(lynx__suzy_state *suzy, uint16_t addr, uint8_t value,
     if (suzy == NULL || !register_index(addr, &index)) {
         return false;
     }
-    if (suzy->operation != SUZY_OPERATION_IDLE && math_backing_register(index)) {
+    if (lynx__suzy_math_write_blocked(suzy, addr)) {
         return false;
     }
 
     const bool multiply_command = addr == SUZY_MUL_COMMAND;
     const bool divide_command = addr == SUZY_DIV_COMMAND;
-    if (suzy->operation != SUZY_OPERATION_IDLE && (multiply_command || divide_command)) {
-        return false;
-    }
     const uint64_t duration = multiply_command
         ? (((suzy->mode & (SUZY_SIGNED | SUZY_ACCUMULATE)) != 0u)
                ? SUZY_SIGNED_MULTIPLY_TICKS : SUZY_MULTIPLY_TICKS)

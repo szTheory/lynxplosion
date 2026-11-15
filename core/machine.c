@@ -617,6 +617,15 @@ typedef struct machine_av_capture {
     lynx__audio_event_sink events;
 } machine_av_capture;
 
+/* Mirrors the bus_access Suzy route for the pending CPU request. */
+static bool cpu_math_write_blocked(const struct lynx_machine *m)
+{
+    return (m->cpu.req_flags & LYNX__CF_WRITE) != 0u &&
+           m->content_format != LYNX__CONTENT_TEST_FLAT &&
+           lynx__bus_decode(m->mapctl, m->cpu.req_addr) == LYNX__BUS_ROUTE_SUZY &&
+           lynx__suzy_math_write_blocked(&m->suzy, m->cpu.req_addr);
+}
+
 static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *consumed,
                                    lynx_stop_reason *stop, bool stop_on_frame,
                                    machine_av_capture *capture)
@@ -699,8 +708,8 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
            sample-only prefix below is bounded by next.tick; otherwise that
            arithmetic advance can step past a pending math deadline. */
         uint64_t suzy_tick = 0u;
-        if (lynx__suzy_next(&m->suzy, m->guest_ticks, &suzy_tick) &&
-            suzy_tick < target) {
+        const bool suzy_pending = lynx__suzy_next(&m->suzy, m->guest_ticks, &suzy_tick);
+        if (suzy_pending && suzy_tick < target) {
             const lynx__machine_event suzy_event = {
                 suzy_tick, (uint8_t)LYNX__MACHINE_EVENT_SUZY_PRIORITY,
                 (uint8_t)LYNX__MACHINE_EVENT_SEQUENCE};
@@ -714,6 +723,9 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
                                 m->cpu_ready_at : m->guest_ticks;
         if (m->video.dma_busy_until > cpu_tick) cpu_tick = m->video.dma_busy_until;
         if (m->video.refresh_busy_until > cpu_tick) cpu_tick = m->video.refresh_busy_until;
+        if (suzy_pending && suzy_tick > cpu_tick && cpu_math_write_blocked(m)) {
+            cpu_tick = suzy_tick;
+        }
         if (cpu_available && cpu_tick < target) {
             const lynx__machine_event cpu_event = {
                 cpu_tick, (uint8_t)LYNX__MACHINE_EVENT_CPU_PRIORITY,

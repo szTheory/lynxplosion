@@ -264,6 +264,7 @@ void lynx__suzy_init(lynx__suzy_state *suzy);
 bool lynx__suzy_available(uint16_t addr);
 uint8_t lynx__suzy_peek(const lynx__suzy_state *suzy, uint16_t addr);
 bool lynx__suzy_write(lynx__suzy_state *suzy, uint16_t addr, uint8_t value, uint64_t tick);
+bool lynx__suzy_math_write_blocked(const lynx__suzy_state *suzy, uint16_t addr);
 bool lynx__suzy_next(const lynx__suzy_state *suzy, uint64_t now, uint64_t *tick);
 void lynx__suzy_apply(lynx__suzy_state *suzy, uint64_t tick);
 bool lynx__suzy_valid(const lynx__suzy_state *suzy, uint64_t ticks);

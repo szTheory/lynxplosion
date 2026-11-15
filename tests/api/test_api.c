@@ -5957,7 +5957,10 @@ static void expect_supported_timer1_previous_write(void)
     lynx_machine_deinit(m);
 }
 
-static void expect_busy_suzy_write_refusal(void)
+/* Software scheduling policy (unverified against hardware): a CPU write to a
+   busy math backing register is held until the operation completes, then lands
+   in program order. The run makes progress; it never stops as unavailable. */
+static void expect_busy_suzy_write_wait(void)
 {
     static const uint8_t program[] = {
         0xA9u, 0xFFu, 0x8Du, 0x52u, 0xFCu, /* CD low */
@@ -5965,7 +5968,8 @@ static void expect_busy_suzy_write_refusal(void)
         0xA9u, 0x02u, 0x8Du, 0x54u, 0xFCu, /* AB low */
         0xA9u, 0x0Cu, 0x8Du, 0x55u, 0xFCu, /* AB high triggers */
         0x8Du, 0x92u, 0xFCu,              /* allowed orientation/clear */
-        0x8Du, 0x52u, 0xFCu               /* refused while busy */
+        0x8Du, 0x52u, 0xFCu,              /* held until completion */
+        0x4Cu, 0x1Au, 0x02u               /* JMP to itself ($021A) */
     };
     lynx_config cfg;
     lynx_config_default(&cfg);
@@ -5977,34 +5981,35 @@ static void expect_busy_suzy_write_refusal(void)
     CHECK_EQ_U64(load_bll_at(m, program, sizeof program, 0x0200u), LYNX_OK);
     m->ram[0xFC52u] = 0xE7u;
     uint64_t consumed = UINT64_MAX;
-    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
     CHECK_EQ_U64(lynx_advance(m, 2000u, &consumed, &stop), LYNX_OK);
-    CHECK_EQ_U64(stop, LYNX_STOP_UNAVAILABLE);
-    CHECK_EQ_U64(m->cpu.req_addr, 0xFC52u);
-    CHECK_EQ_HEX(m->cpu.req_data, 0x0Cu);
-    CHECK_EQ_HEX(m->suzy.operation, 1u);
-    CHECK_EQ_HEX(m->suzy.registers[0x12u], 0xFFu);
-    CHECK_EQ_HEX(m->suzy.registers[0x13u], 0x00u);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 2000u);
+    CHECK_EQ_HEX(m->suzy.operation, 0u);
+    CHECK_EQ_HEX(m->suzy.registers[0x12u], 0x0Cu); /* the held write landed */
+    CHECK_EQ_HEX(m->suzy.registers[0x13u], 0x00u); /* even address clears its pair */
+    const uint32_t expected_product = (uint32_t)0x00FFu * (uint32_t)0x0C02u;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        CHECK_EQ_HEX(m->suzy.registers[0x20u + i], (uint8_t)(expected_product >> (8u * i)));
+    }
     CHECK_EQ_HEX(m->video.lefthand, 1u);
-    CHECK_EQ_HEX(m->suzy.unsafe, 0u);
+    CHECK_EQ_HEX(m->suzy.unsafe, 1u); /* completion set it after the SPRSYS clear */
     CHECK_EQ_HEX(m->ram[0xFC52u], 0xE7u);
-
-    memcpy(snap_a, m, MSIZE);
-    const uint64_t before_retry = ticks_of(m);
-    CHECK_EQ_U64(lynx_advance(m, 10u, &consumed, &stop), LYNX_OK);
-    CHECK_EQ_U64(consumed, 0u);
-    CHECK_EQ_U64(stop, LYNX_STOP_UNAVAILABLE);
-    CHECK_UNCHANGED(m, snap_a);
-    CHECK_EQ_U64(ticks_of(m), before_retry);
 
     uint8_t mapped = 0u;
     uint8_t raw = 0u;
     memcpy(snap_a, m, MSIZE);
     CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFC52u, &mapped, 1u), LYNX_OK);
-    CHECK_EQ_HEX(mapped, 0xFFu);
+    CHECK_EQ_HEX(mapped, 0x0Cu);
     CHECK_EQ_U64(lynx_read_memory(m, 0xFC52u, &raw, 1u), LYNX_OK);
     CHECK_EQ_HEX(raw, 0xE7u);
     CHECK_UNCHANGED(m, snap_a);
+
+    const uint64_t before_follow_up = ticks_of(m);
+    CHECK_EQ_U64(lynx_advance(m, 10u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, 10u); /* progress, not a zero-progress retry */
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(ticks_of(m), before_follow_up + 10u);
     lynx_machine_deinit(m);
 }
 
@@ -6117,7 +6122,7 @@ static void case_timer_unavailable(void)
         CHECK(m != NULL);
     }
 
-    expect_busy_suzy_write_refusal();
+    expect_busy_suzy_write_wait();
     cases_run++;
     expect_signed_suzy_supported();
     cases_run++;

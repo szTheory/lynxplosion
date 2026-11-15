@@ -852,6 +852,16 @@ static int case_completion_read_tie(void)
 }
 
 static int case_reset_load(void);
+/* A write to the target is "held" when the CPU's pending request is that write,
+   a math operation is still active and its deadline has not been reached. It is
+   detected from the request and the Suzy record, never from cpu_ready_at, which
+   the wait does not touch. */
+static bool busy_wait_held_at(const lynx_machine *m, uint16_t target)
+{
+    return m->cpu.req_addr == target && (m->cpu.req_flags & LYNX__CF_WRITE) != 0u &&
+           m->suzy.operation != 0u && m->guest_ticks < m->suzy.deadline_tick;
+}
+
 static int case_busy_backing_refusal(void);
 static int case_headroom_refusal(void);
 
@@ -1357,16 +1367,32 @@ static int case_busy_backing_refusal(void)
         live.machine->ram[cpu_targets[i]] = 0x5Au;
         start = 0u;
         (void)start_watched_operation(live.machine, 0xFC55u, &start);
-        uint64_t consumed = UINT64_MAX;
-        lynx_stop_reason stop = LYNX_STOP_BUDGET;
-        CHECK_EQ_U64(lynx_advance(live.machine, 40u, &consumed, &stop), LYNX_OK);
-        CHECK_EQ_U64(stop, LYNX_STOP_UNAVAILABLE);
-        CHECK(consumed < 40u);
-        CHECK(live.machine->guest_ticks < live.machine->suzy.deadline_tick);
+        /* Software scheduling policy: the busy backing write is held until the
+           operation completes, then lands in program order. Every one-tick
+           call must make progress; none may stop as unavailable. */
+        const uint64_t deadline = live.machine->suzy.deadline_tick;
         CHECK(live.machine->suzy.operation == 1u);
+        bool held_seen = false;
+        for (uint32_t step = 0u; step < 200u && live.machine->guest_ticks <= deadline; step++) {
+            uint64_t consumed = UINT64_MAX;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+            CHECK_EQ_U64(consumed, 1u);
+            if (stop != LYNX_STOP_BUDGET || consumed != 1u) break;
+            if (busy_wait_held_at(live.machine, cpu_targets[i])) held_seen = true;
+        }
+        CHECK_EQ_U64(live.machine->guest_ticks, deadline + 1u);
+        const uint32_t product = (uint32_t)live.machine->suzy.registers[0x20u] |
+                                 ((uint32_t)live.machine->suzy.registers[0x21u] << 8) |
+                                 ((uint32_t)live.machine->suzy.registers[0x22u] << 16) |
+                                 ((uint32_t)live.machine->suzy.registers[0x23u] << 24);
+        CHECK_NAMED(held_seen && live.machine->suzy.operation == 0u &&
+                    product == 6u &&
+                    live.machine->suzy.registers[cpu_targets[i] & 0x3Fu] == 0xA5u &&
+                    live.machine->suzy.registers[(cpu_targets[i] & 0x3Fu) + 1u] == 0u,
+                    "suzy.lifecycle.busy-write-held-cpu");
         CHECK_EQ_HEX(live.machine->ram[cpu_targets[i]], 0x5Au);
-        CHECK_EQ_HEX(live.machine->suzy.registers[0x12u], 0x02u);
-        CHECK((read_sprsys(live.machine) & 0x80u) != 0u);
         destroy_live_machine(&live);
     }
     return check_failures == 0 ? 0 : 1;
