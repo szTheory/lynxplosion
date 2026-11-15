@@ -1,5 +1,22 @@
 # Lessons (rolling)
 
+## Milestone v1 close (2026-11-15)
+
+- Close a milestone with an explicit known-gap record and a backlog carry-forward
+  (EVD-02, ROADMAP 999.1), not a waiver and not an indefinitely open milestone.
+  Keep the evidence boundary: no oracle change, exception or tuning without
+  source-supported behavioural evidence.
+- Archive with `--no-archive-phases` while public docs or the exposure record
+  link into `.planning/phases/`; verify external references before moving paths.
+- A judgment-tier verification item can usually be turned into a mechanical
+  wording lint plus a full read of the changed paragraphs; hand the owner only
+  what remains irreducibly subjective.
+- A model-built tie scenario can be impossible on the real scheduler (a multiply
+  guest cannot tie; a divide guest does). Prove ties through the public API and
+  fail the test when the event priority changes.
+- Look for orphaned background test processes at phase start and close; several
+  Phase 7 runs spun near 99% CPU for a day and a half unnoticed.
+
 ## Timer evidence preparation (2026-11-13)
 
 - Remove stale owner questions when their investigation is already authorized

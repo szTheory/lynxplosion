@@ -46,11 +46,18 @@ everything else fails, that link between claim, profile and evidence must hold.
   separate public-API/host/CI timing — Phase6; no core optimization or hardware
   accuracy claim.
 
+- ✓ Software-only Suzy math unit and register mirrors: mapped multiply, signed/accumulate/divide, busy status, snapshot format 8 and digest v4, with pinned `math` and `memio` suites agreeing on both profiles — Phase 7 (SMR-01..04); timing stays an unverified software policy, whole-suite SUZ-02 stays deferred.
+- ✓ A CPU write to a busy Suzy math-backing register waits for the operation deadline, so `lynx_advance` always makes progress — Phase 07.1. This is an unverified software scheduling policy, not a hardware claim; it supersedes the Phase 7 refusal and adds no stop reason, snapshot state or digest change. Earlier-phase docs, header text and the integration record were brought in line, with a `docs.suzy_drift` gate.
+- ✓ Milestone v1 closed 2026-11-15: 57 of 58 requirements, 8 phases, 76 plans; the one gap, EVD-02, is carried forward (not waived).
+
 ### Active
 
 All items are hypotheses until shipped and verified. Formal, numbered
-requirements live in `.planning/REQUIREMENTS.md`.
+requirements live in `.planning/REQUIREMENTS.md` while a milestone is open; closed milestones are archived under `.planning/milestones/` (v1: `milestones/v1-REQUIREMENTS.md`).
 
+- [ ] Strict agreement of the pinned timer suite with its unchanged source
+      expectation at offset 14 (EVD-02, ROADMAP backlog 999.1); needs
+      source-supported evidence, not tuning or an exception
 - [ ] One explicitly named baseline Lynx model/revision and CPU profile, chosen
       from cited evidence (Epyx spec says 65C02; cc65's target table in
       `src/common/target.c` maps lynx to CPU_65SC02 — its Lynx doc page names
@@ -174,6 +181,10 @@ with its own evidence plan.
 - `.planning/config.json` was prepared by the owner before init and refers to
   `.planning/AUTONOMY.md`, which does not exist yet.
 
+### Shipped state (2026-11-15, v1)
+
+Deterministic C17 core behind a public C ABI with CPU profiles (Lynx I/II as data), MAPCTL memory map, timers/IRQ, display/raw video/input, four-channel audio, Suzy math, snapshot format 8 and digest domain v4, a public-API consumer, pinned public suites and a one-command check (`scripts/check.sh`, 275 tests). Open: EVD-02, SUZ-02, SERCTL observations, baseline model, firmware and cartridge decisions, licence and release route.
+
 ## Constraints
 
 - **Rights**: No copyrighted BIOS or commercial game bytes in source control or
@@ -209,6 +220,8 @@ with its own evidence plan.
 | Project licence (O5) and release route | Owner authority; no licence file until decided | — Open (owner); all rights reserved until decided |
 | Clean-room protocol (O6) | Rights boundary for emulator-source exposure | — Draft policy in docs/policy/clean-room.md; owner decision pending |
 | D-10 timer comparison disposition (owner, 2026-11-11) | Preserve unchanged expected 0D versus observed 0C at offset 14 only; all other comparisons and controls required; revisit with Phase 5 startup/bus/video evidence | ✓ Observation slice approved; strict agreement open |
+| Busy Suzy math-write policy (Phase 07.1, 2026-11-15) | Hold the CPU write to the operation deadline, in program order, instead of refusing it, so `lynx_advance` cannot stall without progress; supersedes Phase 7 D-13 refusal | ✓ Software policy, labelled unverified; not a hardware claim |
+| Close v1 with EVD-02 carried forward (owner instruction, 2026-11-15) | Nothing further is possible without new source-supported evidence or hardware; keeping the milestone open blocked the rolling roadmap | ✓ Closed as known gap, not an accuracy waiver; ROADMAP backlog 999.1 |
 | LibFuturo fit | Needs a real core/consumer test | — Open |
 | ComLynx/accessories timing in roadmap | Scope/cost | — Open |
 
@@ -230,4 +243,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-11 after Phase 4*
+*Last updated: 2026-11-15 after v1 milestone*

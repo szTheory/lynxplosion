@@ -1,13 +1,11 @@
 ---
 gsd_state_version: "1.0"
-current_phase: "07.1"
-current_plan: Not started
-status: completed
-stopped_at: Phase 07.1 complete — all phases complete
-last_updated: "2026-11-15T13:22:26.206Z"
+status: Awaiting next milestone
+stopped_at: "Milestone v1 closed 2026-11-15 with EVD-02 carried forward (ROADMAP backlog 999.1)"
+last_updated: "2026-11-15T14:11:13.113Z"
 last_activity: 2026-11-15
-last_activity_desc: Phase 07.1 complete
-state_head: 104ae8955a977831c9fde7554c88673f1835e45c
+last_activity_desc: Milestone v1 completed and archived
+state_head: 889910aeaf4b741fe4b7010866f3572b3092b5ab
 progress:
   total_phases: 8
   completed_phases: 7
@@ -15,6 +13,7 @@ progress:
   completed_plans: 76
   percent: 88
 milestone_status: gaps_found
+current_phase: "07.1"
 ---
 
 # Project State
@@ -28,13 +27,10 @@ See: .planning/PROJECT.md (updated 2026-11-13)
 
 ## Current Position
 
-Phase: 07.1
-Current Plan: Not started
-Total Plans in Phase: 3
-Status: All phases complete
-Last activity: 2026-11-15 — Phase 07.1 complete
-
-Progress: [█████████░] 88%
+Phase: Milestone v1 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-11-15 — Milestone v1 completed and archived
 
 ## Performance Metrics
 
@@ -364,7 +360,7 @@ The milestone audit reconciles53/54 requirements with no orphan, and independent
 integration finds6/6 flows wired. EVD-02 remains open because strict timer row14
 differs from the unchanged source expectation under both recorded timing policies.
 The two page-mode SERCTL observations remain declared missing observations, not
-suite passes. See[v1 audit](v1-MILESTONE-AUDIT.md) and[integration](v1-INTEGRATION.md).
+suite passes. See [v1 audit](milestones/v1-MILESTONE-AUDIT.md) and [integration](milestones/v1-INTEGRATION.md).
 
 The owner approved the focused timer investigation. It found and repaired
 overlapping CPU/video/refresh grants and their snapshot boundary, while strict
@@ -388,3 +384,8 @@ audited owner-only bypass preserving the approved checked-main workflow.
 ### Roadmap Evolution
 
 - Phase 7 added: Suzy Math and Register Mirrors — owner-selected software-only extension on 2026-11-13. No milestone close or timer waiver.
+
+## Operator Next Steps
+
+- Start the next milestone with /gsd-new-milestone. It must start from the carried obligations: EVD-02 (ROADMAP backlog 999.1), SUZ-02, the SERCTL missing observations, and the release gates (O5 licence, O10 release route).
+- Release is pending with the owner; no tag or version was created at close.

@@ -24,6 +24,10 @@ key-decisions:
 requirements-completed: []
 duration: unknown
 completed: 2026-11-13
+audit_acknowledged:
+  milestone: v1
+  at: 2026-11-15
+  status: unknown
 ---
 
 # Timer evidence software preparation
