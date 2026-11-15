@@ -723,6 +723,31 @@ static size_t make_status_poll_program(uint8_t *program, uint16_t load_addr,
     return length;
 }
 
+/* The same status-poll guest with nop_count NOPs between the command write and the poll
+   loop. The padding moves the first status read, and so every later one, across the cycle
+   lattice around the completion deadline. Padding in front of the writes would not: it
+   shifts the command write and its deadline by the same ticks. */
+static size_t make_status_poll_program_padded(uint8_t *program, uint16_t load_addr,
+                                              const suzy_write *writes, size_t write_count,
+                                              uint32_t nop_count)
+{
+    size_t length = 0u;
+    append(program, &length, 0x78u); /* SEI */
+    for (size_t i = 0u; i < write_count; i++) {
+        (void)emit_write(program, &length, writes[i].addr, writes[i].value);
+    }
+    for (uint32_t i = 0u; i < nop_count; i++) {
+        append(program, &length, 0xEAu); /* NOP */
+    }
+    append(program, &length, 0xADu); append(program, &length, 0x92u); append(program, &length, 0xFCu);
+    append(program, &length, 0x30u); append(program, &length, 0xFBu); /* BMI poll */
+    append(program, &length, 0x8Du); append(program, &length, 0x00u); append(program, &length, 0x04u);
+    const uint16_t done_addr = (uint16_t)(load_addr + (uint16_t)length);
+    append(program, &length, 0x4Cu); append(program, &length, (uint8_t)done_addr);
+    append(program, &length, (uint8_t)(done_addr >> 8)); /* JMP self */
+    return length;
+}
+
 static bool start_watched_operation(lynx_machine *machine, uint16_t command,
                                     uint64_t *start_tick)
 {
@@ -791,6 +816,93 @@ static void check_deadline_case(uint32_t profile, const suzy_write *writes,
     destroy_live_machine(&live);
 }
 
+static bool bw_step(lynx_machine *machine, uint64_t ticks);
+static bool bw_same(const lynx_machine *a, const lynx_machine *b);
+
+static bool tie_registers_equal(const lynx_machine *a, const lynx_machine *b)
+{
+    static const uint32_t ids[] = {LYNX_REG_A, LYNX_REG_X, LYNX_REG_Y,
+                                   LYNX_REG_P, LYNX_REG_S, LYNX_REG_PC};
+    for (size_t i = 0u; i < sizeof ids / sizeof ids[0]; i++) {
+        uint32_t value_a = 0u;
+        uint32_t value_b = 1u;
+        if (lynx_read_register(a, ids[i], &value_a) != LYNX_OK ||
+            lynx_read_register(b, ids[i], &value_b) != LYNX_OK || value_a != value_b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* D-14 (W7). The status-poll guest, padded with 0..7 NOPs before its poll loop so the SPRSYS
+   read lands on different cycles around the completion deadline, is run to one fixed tick by a
+   coarse advance, by one-tick advances and by an irregular slice list. All three must agree on
+   the canonical digest, guest ticks, RAM (including the result byte at 0x0400), the CPU
+   registers and every Suzy field. The alignment is observed on the one-tick run: some padding
+   makes the last status read that still sees the operation busy fall within one bus cycle of
+   the deadline. Under the flat5 policy every grant is a multiple of five ticks after the
+   command write while the deadline is 44 ticks after it, so the status read cannot be granted
+   on the deadline tick itself; the forced same-tick case stays in the bus-hold block of
+   case_completion_read_tie. */
+static void completion_read_tie_slicing(uint32_t profile)
+{
+    enum { LOAD_ADDRESS = 0x0200u, FINAL_TICK = 400u, MAX_NOPS = 7u, FLAT5_CYCLE_TICKS = 5u };
+    static const uint64_t irregular[] = {1u, 7u, 29u, 113u, 3u};
+    const suzy_write writes[] = {
+        {0xFC52u, 0x03u}, {0xFC53u, 0x00u},
+        {0xFC54u, 0x02u}, {0xFC55u, 0x00u}
+    };
+    uint32_t aligned = 0u;
+    bool equal = true;
+    for (uint32_t nops = 0u; nops <= MAX_NOPS; nops++) {
+        uint8_t program[256];
+        const size_t length = make_status_poll_program_padded(
+            program, LOAD_ADDRESS, writes, sizeof writes / sizeof writes[0], nops);
+        suzy_live_machine coarse = load_guest_program(profile, program, length);
+        suzy_live_machine stepped = load_guest_program(profile, program, length);
+        suzy_live_machine sliced = load_guest_program(profile, program, length);
+        bool ok = coarse.machine != NULL && stepped.machine != NULL && sliced.machine != NULL;
+        bool near_deadline = false;
+        if (ok) {
+            ok = bw_step(coarse.machine, FINAL_TICK);
+            for (uint64_t tick = 0u; ok && tick < FINAL_TICK; tick++) {
+                ok = bw_step(stepped.machine, 1u);
+                const lynx_machine *m = stepped.machine;
+                if (ok && m->suzy.operation != 0u && m->cpu.req_addr == 0xFC92u &&
+                    m->cpu.req_kind == LYNX__CK_READ &&
+                    m->cpu_ready_at <= m->suzy.deadline_tick &&
+                    m->suzy.deadline_tick - m->cpu_ready_at < FLAT5_CYCLE_TICKS) {
+                    near_deadline = true;
+                }
+            }
+            uint64_t done = 0u;
+            for (size_t i = 0u; ok && done < FINAL_TICK; i++) {
+                uint64_t chunk = irregular[i % (sizeof irregular / sizeof irregular[0])];
+                if (chunk > FINAL_TICK - done) chunk = FINAL_TICK - done;
+                ok = bw_step(sliced.machine, chunk);
+                done += chunk;
+            }
+            ok = ok && bw_same(coarse.machine, stepped.machine) &&
+                 bw_same(coarse.machine, sliced.machine) &&
+                 coarse.machine->ram[0x0400u] == stepped.machine->ram[0x0400u] &&
+                 coarse.machine->ram[0x0400u] == sliced.machine->ram[0x0400u] &&
+                 tie_registers_equal(coarse.machine, stepped.machine) &&
+                 tie_registers_equal(coarse.machine, sliced.machine);
+        }
+        if (!ok) {
+            fprintf(stderr, "suzy semantic failure: completion read tie slicing differs "
+                    "(profile %u nops %u)\n", (unsigned)profile, (unsigned)nops);
+            equal = false;
+        }
+        if (near_deadline) aligned++;
+        destroy_live_machine(&coarse);
+        destroy_live_machine(&stepped);
+        destroy_live_machine(&sliced);
+    }
+    CHECK_NAMED(equal, "suzy.lifecycle.completion-read-tie-slicing");
+    CHECK_NAMED(aligned >= 1u, "suzy.lifecycle.completion-read-tie-aligned");
+}
+
 static int case_completion_read_tie(void)
 {
     enum { LOAD_ADDRESS = 0x0200u };
@@ -848,6 +960,8 @@ static int case_completion_read_tie(void)
                     "suzy.lifecycle.completion-before-status-read");
     }
     destroy_live_machine(&live);
+    completion_read_tie_slicing(LYNX_PROFILE_LYNX1);
+    completion_read_tie_slicing(LYNX_PROFILE_LYNX2);
     return check_failures == 0 ? 0 : 1;
 }
 
