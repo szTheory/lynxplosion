@@ -84,8 +84,9 @@ enum {
      bits 16-23 opcode of the instruction in progress (0 at a boundary)
      bits 24-31 remaining ticks in the currently priced bus cycle (ownership
        hold contributes no extra ticks, and a Suzy math write held until
-       completion contributes none either: only what remains of the cycle
-       before the held write is reported, and 0 after it)
+       completion contributes none either: during the wait only what remains
+       of the cycle before the held write is reported, then 0 until the held
+       write is granted)
    CPU_LATCH packs the CPU's working values:
      bits 0-15  effective-address latch
      bits 16-23 temporary data latch
@@ -217,9 +218,10 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
    docs/suzy-math.md. While guest time is below the limit described below, a
    repeated call across a held write makes progress. The wait adds no
    remaining ticks to LYNX_REG_CPU_STATE, which reports only what is left of
-   the cycle before the held write. An interrupt asserted during the wait is
-   taken after the held store, so its latency is stretched by up to the
-   remaining operation time (at most 400 ticks).
+   the cycle before the held write until that cycle ends, then 0 for the rest
+   of the wait. An interrupt asserted during the wait is taken after the held
+   store, so its latency is stretched by up to the remaining operation time (at
+   most 400 ticks).
 
    One math case is terminal. A multiply or divide command write, including a
    held repeat command performed at the old deadline, whose new operation
