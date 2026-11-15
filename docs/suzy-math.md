@@ -88,11 +88,43 @@ During an operation, valid SPRSYS mode, clear-unsafe and orientation changes
 remain accepted; the pending arithmetic uses its captured mode. Input
 orientation still passes through the existing input writer.
 
-While busy, writes to math backing indices `12..17`, `20..23` and `2C..2F`
-(hex) are refused before mutation through either view, including repeat
-commands. Ordinary SCB backing outside those ranges remains writable. Reads
-and valid SPRSYS writes remain available. Completion sets unsafe; SPRSYS bit
-`04` clears it. Warning is sticky until the explicit `FC6C` write or reset.
+While a math operation is busy, a CPU write to math backing index `12..17`,
+`20..23` or `2C..2F` (hex) through either view, including a repeat `FC55` or
+`FC63` command, does not stop the run and does not disturb the pending
+operation. The machine holds that write's bus cycle until the operation's
+deadline while other guest time continues, then performs the write in program
+order against the idle device. An even low-byte write still clears its paired
+high byte, a command port starts a new operation at that tick, and `FC15` and
+`FC23` remain storage only. Ordinary SCB backing outside those ranges remains
+writable. Reads and valid SPRSYS writes remain available. Completion sets
+unsafe; SPRSYS bit `04` clears it. Warning is sticky until the explicit `FC6C`
+write or reset.
+
+The wait is an unverified software scheduling policy, not a hardware claim. The
+Epyx math chapter says only that the hardware "is not re-entrant", that once
+started a multiply or divide "can not be messed with", and that software
+should poll for completion or wait (54 ticks for a multiply, 400 ticks at most
+for a divide). It is silent on stalling, dropping or corrupting a write made
+while an operation runs. The chapter's Qbert Root sequence, which writes `E`
+right after starting a multiply, and its interrupt-routine save and restore
+hazard are not modelled: here the multiply completes, then the write starts a
+divide. This policy supersedes the refusal chosen in Phase 7 D-13 (item 3 of
+its named policies), under which such a write ended `lynx_advance` with
+`LYNX_STOP_UNAVAILABLE` and then made no further progress.
+
+Four alternatives were rejected. Accepting the write into backing storage would
+force changes to the `lynx__suzy_valid` and snapshot validators, and completion
+would overwrite the guest write. Dropping the write with a flag would need new
+state, snapshot format 9, digest domain v5 and every golden rewritten. A
+non-terminal refusal (`LYNX_STOP_UNAVAILABLE` once) would change the stop-reason
+contract and break host loops. Keeping the refusal and documenting it would
+leave the livelock that this policy closes. The direct `lynx__suzy_write`
+refusal of a busy math backing write remains as defense in depth: it is
+unreachable from the CPU for any reachable state, and a forged state whose
+deadline is stale degrades to it instead of a silent no-op. One refusal stays
+terminal by design: a multiply or divide command whose new operation cannot
+complete within the guest-time headroom is not performed, and the run stops
+`LYNX_STOP_UNAVAILABLE` with no progress on every repeat.
 
 ## Arithmetic and status software policy
 
@@ -117,7 +149,11 @@ correctness.
 The selected guest-time schedule is 44 ticks for plain multiplication and 54
 ticks when signed or accumulation mode is active. Division takes 176 plus 14
 times `clz16(NP)` ticks, with `clz16(0) = 16`. No CPU, video or refresh bus
-ownership is taken. At an advance target equal to the deadline, the operation
+ownership is taken. A held math write is a derived CPU wait, not ownership:
+video, refresh, timers and audio continue, `LYNX_REG_CPU_STATE` shows the held
+cycle as ready, and an interrupt asserted during the wait is taken after the
+held store, stretching its latency by up to the remaining operation time (at
+most 400 ticks). At an advance target equal to the deadline, the operation
 remains busy; the next positive advance applies the pending event before CPU
 work at that tick.
 
@@ -132,11 +168,17 @@ with the first Suzy plan and agree across the core, API and diagnostic readers. 
 requires a reachable operation kind, canonical mode/operand latches, exact
 checked deadline and a current tick between start and deadline. Pending
 results are recomputed from captured inputs rather than trusted from serialized
-outputs. Candidate validation completes before any machine state is applied.
+outputs. Candidate validation completes before any machine state is applied. A
+snapshot taken while a write is held restores into the same wait, because the
+wait is derived from the reposted CPU request and the Suzy deadline and adds no
+serialized state.
 
-The canonical guest-state digest remains domain
-`lynxplosion.guest-state.v4`; the existing skeleton golden is unchanged. Its
-workload does not issue math writes, and Suzy sensitivity continues to cover
+The canonical guest-state digest domain is
+`lynxplosion.guest-state.v4`. The skeleton golden moved from
+`4118959d3b07f1b1786e84dfb8f5f584e8e8e493bb8d955cdd019a3df2250342` to
+`7cd1222c5491855a8e7f50b5bc44dbd42871acd04bfc54ceaf69e2fe48221898` when the
+domain moved from v3 to v4 in Phase 7; its workload issues no math writes, so
+the busy-write wait leaves it as it is. Suzy sensitivity continues to cover
 every serialized operation latch as well as all 48 backing bytes, without
 treating host observations as guest state. `det.suzy_paths` compares coarse,
 one-tick, irregular, interleaved-instance and restored continuations for plain,
@@ -184,6 +226,14 @@ fault controls independently disable the mapped command action, flip one
 product bit, delay completion by one tick and flip the saved active sign while
 keeping the candidate reachable; each mutant fails only its named semantic
 assertion between clean baseline runs.
+
+`suzy.busy_wait` pins the math write wait as a software outcome: the exact 28
+blocked addresses, each held write landing after the deadline, slicing,
+snapshot, interrupt, A/V back-pressure and reset equivalence on both profiles,
+RAM-routed and flat-content controls that do not wait, and the terminal
+headroom stop. A fifth fault control, `suzy.fault.wait`, removes the one wait
+line and fails only its named held-until-completion assertion between clean
+baseline runs.
 
 These checks establish only the stated deterministic software contract. They
 do not establish full Suzy behavior, sprite behavior, general remainder

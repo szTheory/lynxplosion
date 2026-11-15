@@ -41,7 +41,9 @@ enum {
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH
    reports a completed matching CPU write. OUTPUT is bounded caller-span
-   back-pressure; UNAVAILABLE leaves the pending CPU request uncompleted. */
+   back-pressure; UNAVAILABLE leaves the pending CPU request uncompleted, for
+   an unimplemented target or the terminal Suzy math headroom case described
+   at lynx_advance. A busy Suzy math write is not a stop reason: it waits. */
 typedef uint32_t lynx_stop_reason;
 enum {
     LYNX_STOP_BUDGET = 0,   /* the half-open tick budget was used up */
@@ -49,7 +51,7 @@ enum {
     LYNX_STOP_WATCH = 2,    /* a matching CPU write completed */
     LYNX_STOP_HALT = 3,     /* reserved */
     LYNX_STOP_UNDEFINED = 4, /* profile NONE reached an opcode the Lynx profiles disagree on */
-    LYNX_STOP_UNAVAILABLE = 5, /* the pending CPU bus route has no implemented target */
+    LYNX_STOP_UNAVAILABLE = 5, /* the pending CPU bus route has no implemented target, or is a Suzy math command that cannot complete before the guest-time limit */
     LYNX_STOP_OUTPUT = 6 /* a caller-owned A/V span cannot accept the next complete record */
 };
 
@@ -81,7 +83,8 @@ enum {
      bits 8-15  index of the pending cycle inside the instruction (0 at a boundary)
      bits 16-23 opcode of the instruction in progress (0 at a boundary)
      bits 24-31 remaining ticks in the currently priced bus cycle (ownership
-       hold contributes no extra ticks)
+       hold contributes no extra ticks, and a Suzy math write held until
+       completion contributes none either: the held cycle reads as ready)
    CPU_LATCH packs the CPU's working values:
      bits 0-15  effective-address latch
      bits 16-23 temporary data latch
@@ -202,6 +205,32 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
    LYNX_OK/LYNX_STOP_UNAVAILABLE with *consumed 0. This stop takes precedence
    over LYNX_STOP_UNDEFINED for an unavailable opcode fetch. It is a project
    limitation, not a claim about physical readback or bus electrical values.
+
+   A CPU write to a Suzy math backing register, or a repeat multiply or divide
+   command, while a Suzy math operation is busy is not an unavailable target.
+   The math write wait holds that one bus cycle until the operation's
+   completion tick while other guest time continues (timers, audio, video and
+   interrupt assertion), then performs the write in program order against the
+   idle device. It is an unverified software scheduling policy, not a hardware
+   claim, and adds no stop reason, snapshot state or digest change; see
+   docs/suzy-math.md. While guest time is below the limit described below, a
+   repeated call across a held write makes progress. LYNX_REG_CPU_STATE reports
+   the held cycle as ready, and an interrupt asserted during the wait is taken
+   after the held store, so its latency is stretched by up to the remaining
+   operation time (at most 400 ticks).
+
+   One math case is terminal. A multiply or divide command write, including a
+   held repeat command performed at the old deadline, whose new operation
+   could not complete within the guest-time limit is not performed:
+   lynx_advance returns LYNX_OK with LYNX_STOP_UNAVAILABLE and keeps the
+   request, and every repeated call returns LYNX_STOP_UNAVAILABLE with
+   *consumed 0, so this case makes no progress. It happens while guest time is
+   still below the limit, which makes it different from the LYNX_STOP_BUDGET
+   return with *consumed 0 that the next paragraph describes at the limit
+   itself, and a host loop must treat either return as the end of usable guest
+   time. No other math state can stop a run: an active operation whose
+   completion tick has already passed is refused by snapshot restore and
+   cannot arise through the API.
 
    Guest time never wraps: no cycle is started whose end could come within
    65,536 ticks of the 64-bit limit (guest time never exceeds UINT64_MAX -

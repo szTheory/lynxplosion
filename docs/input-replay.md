@@ -97,13 +97,18 @@ and 2 are not logical buttons; this build returns zero for disconnected lines
 under the `input-disconnected-zero-1` software policy. That electrical value
 is unverified. Other unused SWITCHES bits also read zero by policy.
 
-SPRSYS at `$FC92` models only the input-owned Lefthand bit 3. A guest may write
-`$00` or `$08`; reads expose only that bit. Other SPRSYS control bits request
-unsupported sprite or math behavior and stop as unavailable before changing
-the modeled orientation. Other Suzy registers remain unavailable. This is a
-limited software register view, not a claim that the complete SPRSYS state is
+SPRSYS at `$FC92` composes the input-owned Lefthand bit 3 with the Phase 7 math
+controls and status; the math registers are described in [Suzy math](suzy-math.md).
+Sprite-control bits (`$02`, `$10` and `$20`) and unimplemented Suzy addresses
+still stop as unavailable before changing the modeled state. This is a limited
+software register view, not a claim that the complete SPRSYS state is
 implemented. The input API never changes Lefthand automatically: Option 2 and
 Pause remain two independent levels, and guest software controls orientation.
+
+A JOYSTICK or SWITCHES read that follows a held Suzy math write is granted
+after the wait, so it samples the logical input in effect at that later grant
+tick, by the existing grant rule and with no new input rule. The
+`suzy.busy_wait` test pins this ordering.
 
 The direction table follows the Epyx hardware-address appendix's JOYSTICK and
 SPRSYS descriptions, reconciled with the pinned cc65 Lynx aliases. The appendix
