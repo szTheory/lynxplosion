@@ -98,3 +98,17 @@ if(LYNX_TESTS)
   include(cmake/Tests.cmake)
   include(tests/tests.cmake)
 endif()
+
+option(LYNX_LIBRETRO "Build the experimental libretro frontend" OFF)
+if(LYNX_LIBRETRO)
+  add_library(lynxplosion_libretro SHARED frontend/libretro/core.c)
+  target_include_directories(lynxplosion_libretro SYSTEM PUBLIC third_party/libretro)
+  target_link_libraries(lynxplosion_libretro PRIVATE lynx_core_plain)
+  set_target_properties(lynxplosion_libretro PROPERTIES
+    PREFIX "" C_VISIBILITY_PRESET hidden)
+  lynx_warnings(lynxplosion_libretro)
+
+  add_executable(lynx-libretro-smoke frontend/libretro/smoke.c)
+  target_link_libraries(lynx-libretro-smoke PRIVATE lynxplosion_libretro)
+  lynx_warnings(lynx-libretro-smoke)
+endif()

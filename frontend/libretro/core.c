@@ -1,0 +1,294 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "libretro.h"
+#include "lynxplosion.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    MASTER_HZ = 16000000,
+    FRONTEND_FPS = 60,
+    PCM_CAPACITY = LYNX_AUDIO_RATE_NUM / FRONTEND_FPS + 2,
+    EVENT_CAPACITY = 256,
+    MAX_ADVANCES = 1024
+};
+
+static retro_environment_t environment;
+static retro_video_refresh_t video_refresh;
+static retro_input_poll_t input_poll;
+static retro_input_state_t input_state;
+static retro_audio_sample_t audio_sample;
+static retro_audio_sample_batch_t audio_batch;
+static retro_log_printf_t log_message;
+static bool joypad_enabled = true;
+
+static lynx_machine *machine;
+static uint8_t *content;
+static size_t content_size;
+static unsigned clock_remainder;
+static bool guest_stopped;
+
+static uint32_t pixels[LYNX_FRAME_MAX_ROWS][LYNX_FRAME_WIDTH];
+static uint8_t pens[LYNX_FRAME_PENS_CAPACITY], palettes[LYNX_FRAME_PALETTE_CAPACITY];
+static uint64_t line_ticks[LYNX_FRAME_LINE_TICKS_CAPACITY];
+static lynx_pcm_frame pcm[PCM_CAPACITY];
+static lynx_audio_event events[EVENT_CAPACITY];
+static const lynx_av_buffers av = {
+    .struct_size = sizeof(lynx_av_buffers),
+    .frame = {
+        .struct_size = sizeof(lynx_frame_buffers),
+        .pens = pens, .pens_capacity = LYNX_FRAME_PENS_CAPACITY,
+        .palettes = palettes, .palettes_capacity = LYNX_FRAME_PALETTE_CAPACITY,
+        .line_ticks = line_ticks, .line_ticks_capacity = LYNX_FRAME_LINE_TICKS_CAPACITY,
+    },
+    .pcm = pcm, .pcm_capacity = PCM_CAPACITY,
+    .events = events, .event_capacity = EVENT_CAPACITY,
+};
+
+void retro_set_environment(retro_environment_t cb) { environment = cb; }
+void retro_set_video_refresh(retro_video_refresh_t cb) { video_refresh = cb; }
+void retro_set_input_poll(retro_input_poll_t cb) { input_poll = cb; }
+void retro_set_input_state(retro_input_state_t cb) { input_state = cb; }
+void retro_set_audio_sample(retro_audio_sample_t cb) { audio_sample = cb; }
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { audio_batch = cb; }
+
+unsigned retro_api_version(void) { return RETRO_API_VERSION; }
+
+void retro_get_system_info(struct retro_system_info *info)
+{
+    *info = (struct retro_system_info){
+        .library_name = "Lynxplosion",
+        .library_version = "0.1.0-preview",
+        .valid_extensions = "bll",
+    };
+}
+
+void retro_get_system_av_info(struct retro_system_av_info *info)
+{
+    *info = (struct retro_system_av_info){
+        .geometry = {LYNX_FRAME_WIDTH, LYNX_FRAME_MAX_ROWS,
+                     LYNX_FRAME_WIDTH, LYNX_FRAME_MAX_ROWS, 0.0f},
+        .timing = {FRONTEND_FPS, LYNX_AUDIO_RATE_NUM},
+    };
+}
+
+void retro_init(void)
+{
+    struct retro_log_callback log = {0};
+    log_message = (environment && environment(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+        ? log.log : NULL;
+    joypad_enabled = true;
+}
+
+static void clear_presentation(void)
+{
+    clock_remainder = 0;
+    guest_stopped = false;
+    memset(pixels, 0, sizeof pixels);
+}
+
+void retro_unload_game(void)
+{
+    lynx_machine_deinit(machine);
+    free(machine);
+    free(content);
+    machine = NULL;
+    content = NULL;
+    content_size = 0;
+    clear_presentation();
+}
+
+void retro_deinit(void) { retro_unload_game(); }
+
+bool retro_load_game(const struct retro_game_info *game)
+{
+    enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+    if (!game || !game->data || !game->size || game->size > UINT16_MAX ||
+        !environment || !environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
+        return false;
+    }
+
+    const size_t size = lynx_machine_size();
+    const size_t align = lynx_machine_align();
+    const size_t padding = (align - size % align) % align;
+    void *storage = aligned_alloc(align, size + padding);
+    uint8_t *copy = malloc(game->size);
+    if (!storage || !copy) {
+        free(storage);
+        free(copy);
+        return false;
+    }
+    memcpy(copy, game->data, game->size);
+
+    lynx_config config;
+    lynx_machine *loaded = NULL;
+    lynx_config_default(&config);
+    config.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
+    if (lynx_machine_init(storage, size, &config, &loaded) != LYNX_OK ||
+        lynx_load_bll(loaded, copy, game->size) != LYNX_OK) {
+        lynx_machine_deinit(loaded);
+        free(storage);
+        free(copy);
+        return false;
+    }
+    retro_unload_game();
+    machine = loaded;
+    content = copy;
+    content_size = game->size;
+    return true;
+}
+
+void retro_reset(void)
+{
+    if (machine) {
+        clear_presentation();
+        guest_stopped = lynx_reset(machine) != LYNX_OK ||
+                        lynx_load_bll(machine, content, content_size) != LYNX_OK;
+    }
+}
+
+void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+    if (port == 0) {
+        joypad_enabled = (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD;
+    }
+}
+
+static uint32_t read_pad(void)
+{
+    static const struct { unsigned id; uint32_t mask; } buttons[] = {
+        {RETRO_DEVICE_ID_JOYPAD_UP, LYNX_INPUT_UP},
+        {RETRO_DEVICE_ID_JOYPAD_DOWN, LYNX_INPUT_DOWN},
+        {RETRO_DEVICE_ID_JOYPAD_LEFT, LYNX_INPUT_LEFT},
+        {RETRO_DEVICE_ID_JOYPAD_RIGHT, LYNX_INPUT_RIGHT},
+        {RETRO_DEVICE_ID_JOYPAD_A, LYNX_INPUT_A},
+        {RETRO_DEVICE_ID_JOYPAD_B, LYNX_INPUT_B},
+        {RETRO_DEVICE_ID_JOYPAD_L, LYNX_INPUT_OPTION1},
+        {RETRO_DEVICE_ID_JOYPAD_R, LYNX_INPUT_OPTION2},
+        {RETRO_DEVICE_ID_JOYPAD_START, LYNX_INPUT_PAUSE},
+    };
+    uint32_t pressed = 0;
+    if (joypad_enabled && input_state) {
+        for (size_t i = 0; i < sizeof buttons / sizeof buttons[0]; ++i) {
+            if (input_state(0, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+                pressed |= buttons[i].mask;
+            }
+        }
+    }
+    return pressed;
+}
+
+static void present_frame(uint32_t rows)
+{
+    if (rows == 0) {
+        return;
+    }
+    memset(pixels, 0, sizeof pixels);
+    for (size_t y = 0; y < rows; ++y) {
+        const uint8_t *line = pens + y * LYNX_FRAME_ROW_BYTES;
+        const uint8_t *palette = palettes + y * 32;
+        for (size_t x = 0; x < LYNX_FRAME_WIDTH; ++x) {
+            const uint8_t pair = line[x / 2];
+            const unsigned pen = x % 2 ? pair & 15u : pair >> 4;
+            const unsigned br = palette[16 + pen];
+            const uint32_t r = (br & 15u) * 17u;
+            const uint32_t g = (palette[pen] & 15u) * 17u;
+            const uint32_t b = (br >> 4) * 17u;
+            pixels[y][x] = (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
+static void send_pcm(size_t count)
+{
+    if (audio_batch && count) {
+        int16_t stereo[2 * PCM_CAPACITY];
+        for (size_t i = 0; i < count; ++i) {
+            stereo[2 * i] = pcm[i].left;
+            stereo[2 * i + 1] = pcm[i].right;
+        }
+        audio_batch(stereo, count);
+    } else if (audio_sample) {
+        for (size_t i = 0; i < count; ++i) {
+            audio_sample(pcm[i].left, pcm[i].right);
+        }
+    }
+}
+
+static void run_guest(void)
+{
+    if (lynx_set_input(machine, read_pad()) != LYNX_OK) {
+        guest_stopped = true;
+        return;
+    }
+
+    /* Keep presentation at 60 Hz and advance exactly 16 million guest ticks
+       per 60 calls. Guest-generated frames keep their own cadence. */
+    const unsigned tick_numerator = MASTER_HZ + clock_remainder;
+    uint64_t remaining = tick_numerator / FRONTEND_FPS;
+    clock_remainder = tick_numerator % FRONTEND_FPS;
+
+    for (unsigned i = 0; remaining && i < MAX_ADVANCES; ++i) {
+        lynx_av_result result = {.struct_size = sizeof result};
+        if (lynx_advance_av(machine, remaining, &av, &result) != LYNX_OK) {
+            break;
+        }
+        send_pcm(result.pcm_count);
+        remaining -= result.ticks_consumed;
+        switch (result.stop) {
+        case LYNX_STOP_FRAME:
+            present_frame(result.row_count);
+            continue;
+        case LYNX_STOP_OUTPUT:
+            if (result.ticks_consumed || result.event_count || result.pcm_count) {
+                continue;
+            }
+            break;
+        case LYNX_STOP_BUDGET:
+            return;
+        default:
+            break;
+        }
+        break;
+    }
+    if (remaining) {
+        guest_stopped = true;
+        if (log_message) {
+            log_message(RETRO_LOG_WARN, "Lynxplosion: guest stopped before the next frontend frame\n");
+        }
+    }
+}
+
+void retro_run(void)
+{
+    if (input_poll) {
+        input_poll();
+    }
+    if (machine && !guest_stopped) {
+        run_guest();
+    }
+    if (video_refresh) {
+        video_refresh(pixels, LYNX_FRAME_WIDTH, LYNX_FRAME_MAX_ROWS, sizeof pixels[0]);
+    }
+}
+
+unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
+size_t retro_serialize_size(void) { return 0; }
+bool retro_serialize(void *data, size_t len) { (void)data; (void)len; return false; }
+bool retro_unserialize(const void *data, size_t len) { (void)data; (void)len; return false; }
+void retro_cheat_reset(void) {}
+void retro_cheat_set(unsigned index, bool enabled, const char *code)
+{
+    (void)index;
+    (void)enabled;
+    (void)code;
+}
+bool retro_load_game_special(unsigned type, const struct retro_game_info *games, size_t count)
+{
+    (void)type;
+    (void)games;
+    (void)count;
+    return false;
+}
+void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
+size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }

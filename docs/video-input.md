@@ -81,7 +81,7 @@ clock.
 
 The project-authored tier-A fixture is built from pinned ca65/ld65 source and
 configuration. Its manifest binds source, config, tools and generated guest
-bytes and records all rights reserved while O5 is open. No BIOS, commercial
+bytes and records the Apache-2.0 licence. No BIOS, commercial
 ROM, game content or generated binary is included. The tracer proves semantic
 repeatability for this guest, not hardware accuracy. The unchanged page-mode
 recipe and source descriptor remain scheduled for their later evidence plan.

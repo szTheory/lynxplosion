@@ -23,3 +23,15 @@ jobs:
           fetch-depth: 0
           submodules: false
       - run: scripts/check.sh
+      - name: Build and smoke-test the Deck preview
+        if: github.event_name == 'push'
+        run: |
+          mkdir "$RUNNER_TEMP/deck-preview"
+          sh scripts/package-deck-preview.sh "$RUNNER_TEMP/deck-preview"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: deck-preview
+          path: ${{ runner.temp }}/deck-preview/
+          if-no-files-found: error
+          retention-days: 14

@@ -59,12 +59,13 @@ not qualify physical Lynx behavior.
 
 ## Rights
 
-All rights reserved. No project licence has been chosen yet (owner decision O5
-is open). This repository contains no BIOS, firmware or commercial game
-content, and contributions must never add any without documented permission.
+Project-owned work is licensed under [Apache-2.0](LICENSE). Third-party
+material retains its original licences. See the [provenance and notices](docs/provenance.md).
+Contributions require documented permission for any firmware or game content.
 
 ## Documents
 
+- [Steam Deck libretro preview](docs/deck-preview.md)
 - [Memory map, direct-load startup and consumer demo](docs/memory-startup.md)
 - [Clean-room policy](docs/policy/clean-room.md) (draft, pending owner
   decision O6)

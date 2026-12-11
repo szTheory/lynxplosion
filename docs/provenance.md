@@ -1,8 +1,8 @@
 # Provenance and third-party notices
 
 Where code, algorithms and pinned tools in this repository come from, and which
-notices that creates. The project licence is not chosen (owner decision O5 is
-open); this file does not choose one. The check `docs.provenance` fails when a code
+notices that creates. [Apache-2.0](../LICENSE) applies to project-owned work.
+Third-party material keeps its original terms. The check `docs.provenance` fails when a code
 file whose header says it was adapted from the owner's muhtari project is missing
 from the list below.
 
@@ -11,7 +11,7 @@ from the list below.
 muhtari is an owner-authored project, licensed MIT, "Copyright (c) 2026 muhtari
 contributors". The files below were adapted from it at commit `7fd0386`. Each file
 keeps a header line naming the source and the commit. The permission notice of the
-MIT licence applies to the adapted parts.
+MIT licence applies to the adapted parts. [Full MIT notice](licenses/muhtari-MIT.txt).
 
 - `cmake/Tests.cmake`
 - `core/sha256.c`
@@ -27,9 +27,12 @@ MIT licence applies to the adapted parts.
 - `tests/cmake/no_skip.cmake`
 - `tests/cmake/pins.cmake`
 
-Assumption A10 (research): the owner may confirm the notice form for copying MIT
-helpers from one owner project into a repository whose own licence is still open.
-Until then this list is the notice. It is an open question, not a decision.
+## Libretro API header (MIT)
+
+`third_party/libretro/libretro.h` is the ABI header from
+`libretro/libretro-common` at commit `ae22debd425c33fe355ac2e51d9a140d7e8b3fa6`.
+The only local change removes a trailing space. The header carries the RetroArch team’s MIT notice. The preview package carries
+that notice and ships the Lynxplosion core separately from the frontend.
 
 ## Algorithms and public specifications
 
@@ -70,13 +73,10 @@ Until then this list is the notice. It is an open question, not a decision.
   `fixtures/diagnostic/first.hex` are original project test material. The
   source, pinned ca65/ld65 build recipe, complete BS93 object SHA-256, rights
   statement and allowed test use are recorded in
-  `fixtures/manifests/first-diagnostic.manifest`. The fixture is all rights
-  reserved while O5 is open and is used only as original diagnostic test
-  content. It contains no BIOS, firmware or commercial game material. No code
+  `fixtures/manifests/first-diagnostic.manifest`. It is Apache-2.0 project-authored diagnostic content. It contains no BIOS, firmware or commercial game material. No code
   from an emulator implementation was copied into it.
 - The generated BLL's exact bytes identify a complete accepted object,
-  including its header. Its identity is not a licence or permission to
-  redistribute the fixture.
+  including its header.
 - `lynx-consume` derives its P3 snapshot, manifest and placeholder WAV from
   that project-owned fixture. The diagnostic palette is project-authored; the
   WAV contains only zero-valued samples. These files are transient test/demo
@@ -108,18 +108,12 @@ Until then this list is the notice. It is an open question, not a decision.
 ## Phase 4 suite-source boundary
 
 The CPU and timer wrappers, BLL layout and build recipe under `fixtures/suites/`
-are original Lynxplosion test material. They remain all rights reserved while
-project licence decision O5 is open. Phase 4's approved normal commits to this
-public repository cover original repository material only. That authority does
-not choose a project licence, authorize a release, permit importing upstream
-source or binaries, or authorize a new artifact/publication channel. The
-upstream MIT test sources are fetched only at the exact pin above and are
-assembled into temporary outputs accompanied by their notice.
+are Apache-2.0 Lynxplosion test material. The upstream MIT sources are fetched
+at the exact pin above and assembled into temporary outputs with their notice.
 
 Phase 6 adds project-authored audio/audio2 returning wrappers beside the
-existing tier-A suite layout. They remain all rights reserved while O5 is open.
-The unchanged upstream MIT sources are assembled only as local diagnostic
-inputs; the wrappers avoid the TGI CRT main, and no generated audio objects,
+existing tier-A suite layout. The unchanged upstream MIT sources are assembled as local
+diagnostic inputs. The wrappers avoid the TGI CRT main, and no generated audio objects,
 labels or raw source outputs are committed.
 
 No emulator source (Gearlynx, MAME, Holani, Beetle) is copied, linked or vendored;

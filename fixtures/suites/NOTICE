@@ -8,9 +8,7 @@ Lynxplosion-owned files in this directory:
 - math-wrapper.s
 - memio-wrapper.s
 
-These are original project test material and remain all rights reserved while
-the project licence decision O5 is open. This statement does not grant any
-additional permission to copy or distribute them.
+These are original Lynxplosion test sources licensed under Apache-2.0.
 
 The pinned upstream lynx-tests source used as a local assembly input is MIT
 licensed. Generated BLL, object and symbol files are temporary build outputs;
