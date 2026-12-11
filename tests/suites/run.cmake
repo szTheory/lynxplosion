@@ -3535,7 +3535,7 @@ if(MODE STREQUAL "timer_pending_controls" AND FAILURE STREQUAL "")
   timer_descriptor_control("descriptor-video-policy" "\"page_mode_video_enabled\": false" "\"page_mode_video_enabled\": true" "pending descriptor value mismatch")
   timer_descriptor_control("descriptor-dma-policy" "\"refresh_dma_enabled\": false" "\"refresh_dma_enabled\": true" "pending descriptor value mismatch")
   timer_descriptor_control("descriptor-counter-init" "\"counter_initialization\": \"zero\"" "\"counter_initialization\": \"seeded\"" "pending descriptor value mismatch")
-  timer_descriptor_control("descriptor-proof-report-path" "\"proof_report_path\": \".planning/debug/evidence/timer-suite-cascade-count.md\"" "\"proof_report_path\": \"other.md\"" "pending descriptor value mismatch")
+  timer_descriptor_control("descriptor-proof-report-path" "\"proof_report_path\": \"docs/timer-suite-cascade-count.md\"" "\"proof_report_path\": \"other.md\"" "pending descriptor value mismatch")
   timer_descriptor_control("descriptor-proof-report-hash" "\"proof_report_sha256\": \"80c8fbb7fd082ad8f0e5a909e249a243049c2315a9e3a72e8835b4e053f2f2af\"" "\"proof_report_sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\"" "pending descriptor value mismatch")
 
   timer_companion_control("companion-malformed" "" "__MALFORMED__" "suite: pending record malformed JSON")

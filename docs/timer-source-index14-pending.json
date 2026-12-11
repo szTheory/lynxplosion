@@ -27,6 +27,6 @@
   "page_mode_video_enabled": false,
   "refresh_dma_enabled": false,
   "counter_initialization": "zero",
-  "proof_report_path": ".planning/debug/evidence/timer-suite-cascade-count.md",
+  "proof_report_path": "docs/timer-suite-cascade-count.md",
   "proof_report_sha256": "80c8fbb7fd082ad8f0e5a909e249a243049c2315a9e3a72e8835b4e053f2f2af"
 }

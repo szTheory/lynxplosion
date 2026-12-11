@@ -116,7 +116,7 @@ SPRSYS descriptions, reconciled with the pinned cc65 Lynx aliases. The appendix
 does not establish the electrical value of disconnected cartridge lines or
 physical switch polarity. These mappings and disconnected-line value are
 deterministic software policies; they have not been qualified against
-physical hardware. See the [Phase 5 input evidence record](../.planning/phases/05-display-raw-video-and-input/05-INPUT-EVIDENCE-RESEARCH.md)
+physical hardware. See the [Phase 5 input evidence record](https://github.com/szTheory/lynxplosion/blob/a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7/.planning/phases/05-display-raw-video-and-input/05-INPUT-EVIDENCE-RESEARCH.md)
 for source identity and evidence limits.
 
 ## Sampling a recorded edge

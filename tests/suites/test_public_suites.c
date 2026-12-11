@@ -2127,7 +2127,7 @@ static int pending_descriptor_validate(const char *descriptor_path, const char *
     n = snprintf(path, sizeof path, "%s/scripts/generate-suite-oracle.sh", LYNX_PROJECT_ROOT);
     if (n < 0 || (size_t)n >= sizeof path || file_sha256(path, generator_sha) != 0) return 1;
     n = snprintf(path, sizeof path, "%s/%s", LYNX_PROJECT_ROOT,
-                 ".planning/debug/evidence/timer-suite-cascade-count.md");
+                 "docs/timer-suite-cascade-count.md");
     if (n < 0 || (size_t)n >= sizeof path || file_sha256(path, report_sha) != 0) return 1;
 #define PENDING_STRING(key, wanted) \
     do { if (!json_string_is(&descriptor, (key), (wanted))) return fail("pending descriptor value mismatch"); } while (0)
@@ -2161,7 +2161,7 @@ static int pending_descriptor_validate(const char *descriptor_path, const char *
     if (!json_boolean_is(&descriptor, "page_mode_video_enabled", 0u) ||
         !json_boolean_is(&descriptor, "refresh_dma_enabled", 0u)) return fail("pending descriptor value mismatch");
     PENDING_STRING("counter_initialization", "zero");
-    PENDING_STRING("proof_report_path", ".planning/debug/evidence/timer-suite-cascade-count.md");
+    PENDING_STRING("proof_report_path", "docs/timer-suite-cascade-count.md");
     PENDING_HASH("proof_report_sha256", report_sha);
 #undef PENDING_STRING
 #undef PENDING_NUMBER

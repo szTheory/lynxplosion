@@ -21,4 +21,5 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          submodules: false
       - run: scripts/check.sh

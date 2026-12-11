@@ -172,7 +172,7 @@ qualification.
 Each profile agrees with 15 of the 16 unchanged timer-source expectations.
 Index 14 is the single owner-approved D-10 pending comparison: source expects
 `0d`, both observations contain `0c`. Strict timer comparison still exits 1
-with the mismatch diagnostic. The [qualification ledger](../.planning/phases/04-timers-interrupts-and-first-public-suites/04-QUALIFICATION.md)
+with the mismatch diagnostic. The [qualification ledger](https://github.com/szTheory/lynxplosion/blob/a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7/.planning/phases/04-timers-interrupts-and-first-public-suites/04-QUALIFICATION.md)
 records every row, the bound descriptor/record/proof identities, and the
 targeted control results. The independent 64-phase software proof predicts 12
 acknowledgements and the last poll at offset 13,990 for every first-edge

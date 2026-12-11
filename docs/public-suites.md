@@ -169,7 +169,7 @@ The timer wrapper executes its own A1/A2 model probe. The observed records prese
 | `lynx2` | 359,916 | `00` / `a2` | `8` / `a5` | `08 7f 00 08 00 01 08 00 04 08 00 37 00 01 0c 08` | Complete bounded software observation; 15/16 source rows agree; D-10 row 14 pending |
 
 The full 16-row per-profile comparison and pinned source/tool/build/proof
-identities are recorded in the [Phase 4 qualification ledger](../.planning/phases/04-timers-interrupts-and-first-public-suites/04-QUALIFICATION.md).
+identities are recorded in the [Phase 4 qualification ledger](https://github.com/szTheory/lynxplosion/blob/a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7/.planning/phases/04-timers-interrupts-and-first-public-suites/04-QUALIFICATION.md).
 
 `observe timers-video PROFILE BUILDDIR ORACLE` runs the same pinned timer guest
 without a pending descriptor under the explicitly frozen VIDEO_POLICY1 setup

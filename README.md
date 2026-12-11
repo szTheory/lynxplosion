@@ -89,6 +89,8 @@ without the claim being regenerated.
 
 ## Running the checks
 
+OpenGSD contributors can mount the optional [private planning checkout](docs/private-planning.md).
+
 ```sh
 sh scripts/check.sh
 ```
@@ -99,7 +101,7 @@ warnings as errors and sanitizers, test), and reports each step's wall time.
 
 The reviewed audio/playable software checkpoint passed the canonical command
 on native macOS, the existing self-contained GNU/Linux clone and hosted CI.
-[Qualification evidence](.planning/phases/06-audio-and-playable-checkpoint/06-QUALIFICATION.md)
+[Qualification evidence](https://github.com/szTheory/lynxplosion/blob/a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7/.planning/phases/06-audio-and-playable-checkpoint/06-QUALIFICATION.md)
 records the exact source and environments. The strict timer disagreements and
 two missing page-mode observations above remain unresolved; these checks do
 not qualify hardware behavior.

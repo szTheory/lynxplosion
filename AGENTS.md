@@ -8,9 +8,23 @@ requirements. The name is not trademark clearance.
 ## Owner direction and workflow
 
 - Use Codex for OpenGSD until the owner requests another runtime switch
-  (2026-11-10). The owner switches between Codex and Claude; preserve each
-  runtime's model mappings in `.planning/config.json`. Resolve the configured
-  model and effort together when dispatching GSD agents.
+  (2026-12-11). Preserve both runtime model mappings in `.planning/config.json`.
+  On a switch, update `runtime` and the shared `effort.routing_tier_defaults`
+  for the selected runtime. Resolve the configured model and effort together
+  when dispatching GSD agents.
+
+  | Runtime | Light | Standard | Heavy |
+  | --- | --- | --- | --- |
+  | Codex | `gpt-6-luna` / `high` | `gpt-6-luna` / `xhigh` | `gpt-6.2-sol` / `high` |
+  | Claude | `claude-haiku-5-5` / `xhigh` | `claude-sonnet-5-5` / `high` | `claude-opus-5-5` / `high` |
+- OpenGSD uses an optional private checkout at `.planning/`. Run it from
+  the Lynxplosion root. Root GSD metadata commits are disabled. When a
+  workflow would commit planning changes, use `sh scripts/planning.sh save`.
+  Use `sh scripts/planning.sh sync` when handing off or finishing authorized
+  planning work. Commit code and deliberately publishable evidence from the
+  public root. Keep owner-specific library inventories, per-machine paths,
+  private test output and raw logs in the ignored root `.local/` or outside
+  either checkout. See [Private planning](docs/private-planning.md).
 - Aim for a high-quality, accurate and useful Atari Lynx emulator. A narrow
   first delivery is sequencing, not a permanent ceiling on the goal.
 - The owner values broad console coverage, autonomous OpenGSD progress and
@@ -94,7 +108,7 @@ requirements. The name is not trademark clearance.
 
 ## Bootstrap boundary
 
-Read `.planning/bootstrap/START-HERE.md`, `PROJECT-SEED.md` and
+From the mounted planning checkout, read `.planning/bootstrap/START-HERE.md`, `PROJECT-SEED.md` and
 `EMULATOR-DNA.md` before project initialization. GSD should create the formal
 project, requirements, roadmap and state. Do not create those generated files
 or start phase planning as part of bootstrap setup.

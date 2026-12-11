@@ -437,12 +437,13 @@ run_artifacts() {
   sh scripts/scan-binaries.sh --artifacts build --cmake-binary-dir build/check
 }
 
-# The commit history carries no home path, non-noreply identity or credential.
-# A single-commit history is skipped, visibly.
+# Scan the public checkout's history, including the commits that preceded the
+# private planning split. Local archival refs are outside the checked history.
 run_history() {
+  sh scripts/check-public-tree.sh --history HEAD || return 1
   history_count=$(git rev-list --count HEAD)
   if [ "$history_count" -gt 1 ]; then
-    sh scripts/hygiene.sh --history
+    sh scripts/hygiene.sh --history HEAD
   else
     printf 'history: single commit, skipped (visible)\n'
   fi
@@ -454,6 +455,7 @@ run_junit() {
 }
 
 step identities identities
+step public-index sh scripts/check-public-tree.sh --index
 
 # --- insertion point: nothing else goes between pins/cc65/probe and shellcheck ---
 step pins run_pins
