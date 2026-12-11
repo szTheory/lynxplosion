@@ -22,13 +22,15 @@ planning_git() {
 }
 
 require_checkout() {
-  [ ! -L .planning ] && [ -d .planning/.git ] && [ ! -L .planning/.git ] ||
+  if [ -L .planning ] || [ ! -d .planning/.git ] || [ -L .planning/.git ]; then
     die 'run sh scripts/planning.sh mount to create the private checkout'
+  fi
   [ "$(planning_git rev-parse --show-toplevel)" = "$(pwd -P)/.planning" ] ||
     die 'Git did not resolve the private planning checkout'
-  [ "$(planning_git remote get-url origin)" = "$url" ] &&
-    [ "$(planning_git remote get-url --push --all origin)" = "$url" ] ||
+  if [ "$(planning_git remote get-url origin)" != "$url" ] ||
+    [ "$(planning_git remote get-url --push --all origin)" != "$url" ]; then
     die 'the planning checkout origin differs from the configured private repository'
+  fi
   [ "$(planning_git symbolic-ref -q HEAD)" = refs/heads/main ] ||
     die 'switch the planning checkout to main first'
 }
