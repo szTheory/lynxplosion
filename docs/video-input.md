@@ -21,9 +21,10 @@ guest latch, but raw output is not flipped or rotated in the core. The normal
 display address is aligned down to a four-byte boundary when the backup
 transfers at blank ordinal 2; DMA then walks forward through the 16-bit RAM
 address space, including underlying RAM where the CPU sees a device overlay.
-`DISPCTL` currently accepts only bit 0 (DMA enable); flip, two-bit and
-monochrome mode writes are refused without changing the selected mode. This
-limited mode does not implement the manual's bottom-up flip traversal.
+`DISPCTL` bit 0 controls DMA. VIDEO_POLICY2 also permits the explicit
+nonflipped four-bit color settings `$0C` and `$0D`. Flip, two-bit and
+monochrome writes return an unavailable bus stop without applying a new
+display setting.
 Interrupted rows are omitted from `row_count`, their unused slot is cleared,
 and the frame is flagged `LYNX_FRAME_PARTIAL`; DMA grants and guest time
 already consumed are not rolled back.

@@ -71,10 +71,12 @@ enum { LYNX_RAM_POLICY_ZERO = 0, LYNX_RAM_POLICY_SPLITMIX64 = 1 };
 
 /* The default legacy policy preserves flat five-tick CPU timing and performs
    no video or refresh grants. VIDEO_POLICY1 enables the bounded, unverified
-   software video/refresh grant cadence described by the frame API below. */
+   single-byte video grants. VIDEO_POLICY2 selects grouped video DMA and the
+   wider CPU instruction-byte stream described by the frame API. */
 enum {
     LYNX_TIMING_POLICY_LEGACY_FLAT5 = 0,
-    LYNX_TIMING_POLICY_VIDEO_POLICY1 = 1
+    LYNX_TIMING_POLICY_VIDEO_POLICY1 = 1,
+    LYNX_TIMING_POLICY_VIDEO_POLICY2 = 2
 };
 
 /* Register ids for lynx_read_register. P reads with bits 4 and 5 set.
@@ -368,14 +370,13 @@ typedef struct lynx_frame_result {
     uint32_t flags;
 } lynx_frame_result;
 
-/* Advances until one Timer 2 frame event or the half-open budget ends. The
-   VIDEO_POLICY1 config must be selected; legacy flat5/no-DMA instances return
-   LYNX_ERR_UNAVAILABLE without changing the instance or outputs. Same-tick
-   timer work precedes video DMA, then refresh, then CPU grants. Video DMA
-   serves one underlying-RAM byte per five guest ticks; refresh takes one
-   five-tick grant at ticks 256, 512, ... . These are versioned software
-   policy values, not measured Lynx cadence or accuracy claims. CPU cycle price
-   and grant ownership remain separate.
+/* Advances until one Timer 2 frame event or the half-open budget ends.
+   Select VIDEO_POLICY1 or VIDEO_POLICY2. Legacy flat5 returns
+   LYNX_ERR_UNAVAILABLE and preserves the instance and outputs. Timer work
+   precedes video DMA, refresh and CPU grants. VIDEO_POLICY1 grants a byte
+   for five guest ticks. VIDEO_POLICY2 grants an eight-byte group for 40
+   guest ticks. Both use the 256-tick refresh schedule with five-tick grants.
+   CPU cycle pricing and bus ownership are separate software policies.
 
    Both descriptors must have exact struct_size values; buffers.reserved must
    be zero. All three buffers are required with capacities of at least the
@@ -467,10 +468,9 @@ typedef struct lynx_av_result {
 
 /* Advances on the shared guest clock and returns at most one completed raw
    frame plus fixed-rate PCM and ordered channel events in caller-owned spans.
-   VIDEO_POLICY1 is required. Audio output is a digital software policy, not a
-   hardware sample-rate or stereo qualification. The exact lattice is
-   40,000/1 frames per second: ordinal 0 is sampled at tick 400, then every
-   400 ticks. Timer/audio/video/refresh device work precedes sampling, which
+   Select VIDEO_POLICY1 or VIDEO_POLICY2. The digital software audio
+   lattice samples ordinal 0 at tick 400 and then every 400 ticks, for
+   40,000/1 frames per second. Timer/audio/video/refresh device work precedes sampling, which
    precedes the CPU grant; work at the half-open target remains pending.
 
    Both descriptors require exact sizes and zero reserved fields. All frame,
@@ -543,13 +543,12 @@ lynx_status lynx_watch_get(const lynx_machine *m, lynx_watch_event *out);
 lynx_status lynx_read_register(const lynx_machine *m, uint32_t reg, uint32_t *value);
 lynx_status lynx_read_memory(const lynx_machine *m, uint32_t addr, uint8_t *out, size_t len);
 
-/* Side-effect-free CPU-mapped RAM peek. The entire address range, output
-   ownership and every mapped route are checked before any byte is copied.
-   NULL pointers or zero length return ARGUMENT; an out-of-range request returns
-   RANGE; if any byte maps to an unimplemented device, absent ROM/vector target
-   or MAPCTL read, the whole request returns UNAVAILABLE. A refusal leaves the
-   entire output range, machine and guest time unchanged. A successful request
-   can read only mapped RAM and never performs a CPU bus cycle. */
+/* Side-effect-free CPU-mapped peek. The entire range and output ownership
+   are checked before any byte is copied. NULL pointers or a zero length
+   return ARGUMENT. An out-of-range request returns RANGE. Routes without a
+   CPU-view peek return UNAVAILABLE. A refusal preserves the full output
+   range, machine state and guest time. Successful peeks do not complete a
+   CPU bus cycle. */
 lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *out,
                                  size_t len);
 

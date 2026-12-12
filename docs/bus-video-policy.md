@@ -6,10 +6,10 @@ describe calibrated Lynx hardware timing.
 
 ## Policy identities
 
-`LEGACY_FLAT5` remains the default. It has no display or refresh grants and
-keeps the historical flat-five CPU timing identity. Enabling the video model
-requires the explicit `VIDEO_POLICY1` timing policy; it does not rewrite the
-legacy cost table or reinterpret results recorded under `LEGACY_FLAT5`.
+The default `LEGACY_FLAT5` policy uses five-tick CPU cycles and leaves the
+bus available to the CPU and Suzy without video or refresh grants. Select
+`VIDEO_POLICY1` for single-byte DMA or `VIDEO_POLICY2` for display groups and
+a wider CPU instruction stream. Each selection has its own timing identity.
 
 `VIDEO_POLICY1` is a deterministic software schedule:
 
@@ -50,7 +50,7 @@ and completed byte grants are not rolled back.
 
 ## CPU page-mode subset
 
-Only `VIDEO_POLICY1` considers page mode. MAPCTL bit 7 must be clear, the request
+`VIDEO_POLICY1` uses a same-page opcode mode. MAPCTL bit 7 must be clear, the request
 must be an opcode fetch to CPU-mapped RAM in address page `$00`–`$FE`, and the
 last successful CPU RAM access must have been in that same 256-byte page. Any
 CPU RAM access records its page, including operands, data reads and writes; a
@@ -67,9 +67,49 @@ ticks. Every video or refresh grant clears the saved page continuation before
 the CPU is reconsidered; the next CPU RAM access establishes a new page.
 
 The one-byte snapshot slot at payload offset 15 stores zero for no page or
-`page + 1` for the prior page, preserving the format-5 payload size. Legacy
+`page + 1` for the prior page, in the format-8 payload. Legacy
 flat5 and MAPCTL-disabled snapshots require zero there. Exact build identity
 continues to govern snapshot compatibility.
+
+## VIDEO_POLICY2
+
+Video DMA reads ten eight-byte groups for each visible line. Group zero starts
+at the first visible Timer 0 borrow. On later lines, the previous line can
+prefetch group zero. The first regular group starts at the line borrow plus
+`max(line_period - 1920, 0) + 10` guest ticks. Subsequent nominal requests are
+192 ticks apart, including the following line's group zero. Actual grants
+wait for the bus. Each group reads eight bytes and holds the bus for 40 ticks.
+A new Timer 0 line cuts off any unfinished row. The frame reports partial
+capture and keeps the fixed-size output tails zero.
+
+The 192-tick cadence and initial prefetch follow the pinned MIT timing guide.
+The 10-tick start offset is a fixed point inside the guide's observed 8–12
+tick range. The 40-tick hold is a software choice of eight five-tick RAM
+cycles. Refresh shares the existing phase grid and five-tick hold. With this
+policy, DISPCTL supports the ordinary nonflipped four-bit color form, using
+`$0C` for DMA off and `$0D` for DMA on.
+
+A granted opcode or encoded operand fetch to CPU-mapped RAM can open the
+instruction stream when MAPCTL bit 7 is clear. An open stream prices the
+next qualifying fetch at four ticks except at addresses ending in `0`.
+Data, pointer, stack and vector cycles close it. Direct absolute jumps,
+untaken branches and taken zero-displacement branches preserve it. A
+nonzero taken branch closes it after the displacement. The scheduler clears
+the stream on each video or refresh grant. Lynx I MAPCTL reads return the
+written latch under this policy. Lynx II reads return
+`(written | $70) ^ $80`. Both reads use full data cycles.
+
+Format 9 and guest digest v5 identify VIDEO_POLICY2 with UART selected
+independently. The 32-byte video extension stores the CPU stream flag,
+Timer 0 history, prefetch state and target ordinal, line period, most recent
+Timer 0 borrow and reserved zero bytes. The established video record holds
+the nominal request deadline, actual bus release, group cursor and captured
+bytes. Both records are validated together before restore.
+
+Sources for the group schedule, instruction stream and normal color mode.
+[Pinned MIT video timing guide](https://github.com/drhelius/lynx-tests/blob/b583dc43d532d3c41563a6fa35420614fbcead89/lynx-video-timing.md),
+[pinned MIT page-mode guide](https://github.com/drhelius/lynx-tests/blob/b583dc43d532d3c41563a6fa35420614fbcead89/lynx-page-mode.md),
+[Epyx display chapter](https://www.monlynx.de/lynx/lynx5.html).
 
 ## Evidence boundary
 
@@ -80,11 +120,10 @@ period, or all ownership transition edges. Those numeric schedules above are
 therefore explicit software policy, not hardware measurements. They must not
 be tuned to match the pinned page-mode or timer-suite oracle.
 
-The source also says page mode applies only to opcode fetches, normal data
-reads and writes use full cycles, MAPCTL bit 7 disables page mode, and other
-opcode/system conditions may exclude an otherwise same-page fetch. The exact
-software eligibility subset and the conservative stream-close rule are
-specified in the CPU page-mode section above.
+The Epyx CPU chapter describes opcode-directed timing and full cycles
+for data access. VIDEO_POLICY2 uses the pinned guide's observations for
+encoded operand bytes and interruptions to the instruction stream.
+[Pinned MIT page-mode guide](https://github.com/drhelius/lynx-tests/blob/b583dc43d532d3c41563a6fa35420614fbcead89/lynx-page-mode.md).
 
 Primary references: Epyx, *Handy Hardware Specification*, [CPU/ROM chapter,
 "RAM Page Mode" and "CPU Cycle Tick Summary"](https://www.monlynx.de/lynx/lynx4.html),

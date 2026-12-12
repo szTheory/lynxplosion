@@ -3696,8 +3696,11 @@ static void uart_snapshot_tracer(void)
     }
 }
 
+static void check_timing_snapshot_matrix(void);
+
 static void case_snapshot_roundtrip(void)
 {
+    check_timing_snapshot_matrix();
     case_av_lattice();
     lynx_machine *m = snap_instance(machine_buf, SNAP_SEED, churn_loop, sizeof churn_loop, 0x0200u);
     if (m == NULL) {
@@ -4215,6 +4218,90 @@ static void uart_snapshot_refusal(void)
     CHECK_EQ_U64(target->uart.control, 0xD5u);
     free(mutant);
     free(valid);
+}
+
+static void check_timing_snapshot_matrix(void)
+{
+    enum { MODES = 4, WIRE_SIZE = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN };
+    static const uint8_t program[] = {0x03u, 0xA2u, 0x11u, 0x4Cu, 0x00u, 0x02u};
+    const size_t extension = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_FEATURE_OFFSET;
+    const size_t uart_offset = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_UART_OFFSET;
+    const size_t video_offset = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET;
+    unsigned char (*wire)[WIRE_SIZE] = malloc(MODES * sizeof *wire);
+    unsigned char *mutant = malloc(WIRE_SIZE);
+    size_t written[MODES] = {0u};
+    uint8_t digest[MODES][32];
+    lynx_config config;
+    lynx_machine_options options = {sizeof options, 0u};
+    if (wire == NULL || mutant == NULL) {
+        CHECK(0 && "timing snapshot matrix allocation failed");
+        goto done;
+    }
+
+    lynx_config_default(&config);
+    config.profile = LYNX_PROFILE_LYNX2;
+    for (unsigned mode = 0u; mode < MODES; mode++) {
+        lynx_machine *machine = NULL;
+        const int page_mode = (mode & LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2) != 0u;
+        const int uart = (mode & LYNX__SNAPSHOT_FEATURE_UART) != 0u;
+        options.flags = uart ? LYNX_MACHINE_UART : 0u;
+        config.timing_policy = page_mode ? LYNX_TIMING_POLICY_VIDEO_POLICY2 : LYNX_TIMING_POLICY_LEGACY_FLAT5;
+        CHECK_EQ_U64(lynx_machine_init_ex(machine_buf, MSIZE, &config, &options, &machine), LYNX_OK);
+        if (machine == NULL) goto done;
+        CHECK_EQ_U64(load_bll_at(machine, program, sizeof program, 0x0200u), LYNX_OK);
+        advance_ticks(machine, 1u); /* first opcode granted, next byte pending */
+        CHECK_EQ_U64(machine->cpu_page_stream_open, page_mode ? 1u : 0u);
+        CHECK_EQ_U64(lynx_snapshot_save(machine, wire[mode], WIRE_SIZE, &written[mode]), LYNX_OK);
+        CHECK_EQ_U64(written[mode], mode == 0u ? SNAP_TOTAL : WIRE_SIZE);
+        CHECK_EQ_U64(get_le(wire[mode] + 8u, 4u), mode == 0u ? 8u : 9u);
+        CHECK_EQ_U64(lynx_state_digest(machine, digest[mode]), LYNX_OK);
+        for (unsigned before = 0u; before < mode; before++) {
+            CHECK(memcmp(digest[before], digest[mode], sizeof digest[mode]) != 0);
+        }
+        if (mode != 0u) {
+            CHECK_EQ_U64(get_le(wire[mode] + extension, LYNX__SNAPSHOT_FEATURE_MASK_LEN), mode);
+            CHECK_EQ_U64(wire[mode][video_offset], page_mode ? 1u : 0u);
+            if (!uart) CHECK(all_bytes_equal(wire[mode] + uart_offset, LYNX__UART_SNAPSHOT_LEN, 0u));
+            if (!page_mode) CHECK(all_bytes_equal(wire[mode] + video_offset, LYNX__VIDEO_POLICY2_SNAPSHOT_LEN, 0u));
+        }
+    }
+
+    for (unsigned mode = 0u; mode < MODES; mode++) {
+        lynx_machine *machine = NULL;
+        uint8_t restored_digest[32];
+        const int page_mode = (mode & LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2) != 0u;
+        const int uart = (mode & LYNX__SNAPSHOT_FEATURE_UART) != 0u;
+        options.flags = uart ? LYNX_MACHINE_UART : 0u;
+        config.timing_policy = page_mode ? LYNX_TIMING_POLICY_VIDEO_POLICY2 : LYNX_TIMING_POLICY_LEGACY_FLAT5;
+        CHECK_EQ_U64(lynx_machine_init_ex(buf_b, MSIZE, &config, &options, &machine), LYNX_OK);
+        if (machine == NULL) goto done;
+        CHECK_EQ_U64(load_bll_at(machine, program, sizeof program, 0x0200u), LYNX_OK);
+        CHECK_EQ_U64(lynx_snapshot_restore(machine, wire[mode], written[mode]), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(machine, restored_digest), LYNX_OK);
+        CHECK(memcmp(restored_digest, digest[mode], sizeof restored_digest) == 0);
+        memcpy(snap_b, machine, MSIZE);
+        for (unsigned other = 0u; other < MODES; other++) {
+            if (other != mode) {
+                CHECK(lynx_snapshot_restore(machine, wire[other], written[other]) != LYNX_OK);
+                CHECK_UNCHANGED(machine, snap_b);
+            }
+        }
+        if (mode != 0u) {
+            memcpy(mutant, wire[mode], written[mode]);
+            mutant[video_offset] = page_mode ? 2u : 1u;
+            rehash_payload_len(mutant, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+            RESTORE_EXPECT(machine, mutant, written[mode], LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+        }
+        if (page_mode && !uart) {
+            memcpy(mutant, wire[mode], written[mode]);
+            mutant[uart_offset] = 4u;
+            rehash_payload_len(mutant, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+            RESTORE_EXPECT(machine, mutant, written[mode], LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+        }
+    }
+done:
+    free(mutant);
+    free(wire);
 }
 
 static void case_snapshot_refusal(void)
@@ -5195,8 +5282,68 @@ static uint64_t cost_run(uint32_t model, unsigned char *regs_ram)
 static unsigned char cost_flat[28u + LYNX_ADDRESS_SPACE];
 static unsigned char cost_skew[28u + LYNX_ADDRESS_SPACE];
 
+static void check_page_stream_pricing(void)
+{
+    static const uint8_t program[] = {
+        0x03, 0xA2, 0x22, 0x03, 0xAD, 0x00, 0x21, 0x03, 0x4C, 0x1B, 0x02,
+        0x03, 0x03, 0x03,
+        0xB0, 0x02, 0x90, 0x00, 0x90, 0x02,
+        0x03, 0x03, 0x03,
+        0xA9, 0x8C, 0x8D, 0xF9, 0xFF, 0xAD, 0xF9, 0xFF, 0x85, 0x20
+    };
+    /* Start closed at $020D. The LDX operand participates and the $0210
+       boundary reopens RAM. LDA's data access closes it, while absolute JMP
+       preserves it. BCS falls through, BCC +0 preserves, and BCC +2 closes. */
+    static const uint8_t expected_cost[] = {
+        5u, 4u, 4u, 5u, 4u, 4u, 4u, 5u, 5u, 4u, 4u, 4u,
+        4u, 4u, 4u, 4u, 5u, 4u, 5u, 5u, 5u
+    };
+    uint8_t bll[10u + sizeof program];
+    make_bll_header(bll, sizeof bll, 0x020Du);
+    memcpy(bll + 10u, program, sizeof program);
+    for (uint32_t profile = LYNX_PROFILE_LYNX1; profile <= LYNX_PROFILE_LYNX2; profile++) {
+        lynx_config config;
+        lynx_machine *machine = NULL;
+        lynx_config_default(&config);
+        config.profile = profile;
+        config.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY2;
+        CHECK_EQ_U64(lynx_machine_init(machine_buf, sizeof machine_buf, &config, &machine), LYNX_OK);
+        if (machine == NULL) continue;
+        CHECK_EQ_U64(lynx_load_bll(machine, bll, sizeof bll), LYNX_OK);
+        for (size_t i = 0u; i < sizeof expected_cost; i++) {
+            const uint64_t grant = machine->cpu_ready_at;
+            advance_ticks(machine, grant - machine->guest_ticks + 1u);
+            CHECK_EQ_U64(machine->cpu_ready_at - grant, expected_cost[i]);
+        }
+
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_BUDGET;
+        uint8_t peek = 0u;
+        const uint8_t expected_readback = profile == LYNX_PROFILE_LYNX1 ? 0x8Cu : 0x7Cu;
+        CHECK_EQ_U64(lynx_watch_configure(machine, 0x20u, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_advance(machine, 100u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+        CHECK_EQ_HEX(machine->mapctl, 0x8Cu);
+        CHECK_EQ_HEX(machine->ram[0x20u], expected_readback);
+        CHECK_EQ_U64(lynx_read_cpu_memory(machine, 0xFFF9u, &peek, 1u), LYNX_OK);
+        CHECK_EQ_HEX(peek, expected_readback);
+        CHECK_EQ_U64(machine->cpu_page_latch, 0u);
+        CHECK_EQ_U64(machine->cpu_page_stream_open, 0u);
+
+        CHECK_EQ_U64(lynx_load_bll(machine, bll, sizeof bll), LYNX_OK);
+        advance_ticks(machine, 1u);
+        CHECK_EQ_U64(machine->cpu_page_stream_open, 1u);
+        CHECK_EQ_U64(lynx_load_bll(machine, bll, sizeof bll), LYNX_OK);
+        CHECK_EQ_U64(machine->cpu_page_stream_open, 0u);
+        advance_ticks(machine, 1u);
+        CHECK_EQ_U64(machine->cpu_ready_at, 5u);
+        lynx_machine_deinit(machine);
+    }
+}
+
 static void case_cost_model(void)
 {
+    check_page_stream_pricing();
     /* The seam over the same bytes: cycle kinds, the price sums and the writes. */
     const seam_totals tot = seam_run(sum_trap, sizeof sum_trap, 100000u);
     CHECK_EQ_U64(tot.cycles, 105u);                 /* RESEARCH 7.1: 105 cycles */
@@ -9331,7 +9478,7 @@ static void case_video_page_mode(void)
     /* An invalid timing-policy id is rejected before touching caller storage. */
     lynx_config invalid;
     lynx_config_default(&invalid);
-    invalid.timing_policy = 2u;
+    invalid.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY2 + 1u;
     memset(machine_buf, 0xA5, MSIZE);
     memcpy(snap_a, machine_buf, MSIZE);
     lynx_machine *invalid_out = NULL;
@@ -9462,9 +9609,137 @@ static void case_video_cadence(void)
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+static void check_video_policy2_mid_group_restore(uint32_t features)
+{
+    static const uint8_t spin[] = {0x03u, 0x4Cu, 0x00u, 0x02u};
+    const size_t capacity = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN;
+    uint8_t *wire = malloc(capacity);
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = features == 0u ? LYNX_PROFILE_LYNX1 : LYNX_PROFILE_LYNX2;
+    cfg.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY2;
+    lynx_machine *source = init_ex_in(machine_buf, &cfg, features);
+    lynx_machine *restored = init_ex_in(buf_b, &cfg, features);
+    if (wire == NULL || source == NULL || restored == NULL) {
+        CHECK(0 && "VIDEO_POLICY2 snapshot fixture initialization");
+        free(wire);
+        return;
+    }
+    const uint8_t *program = features == 0u ? spin : uart_tx_stream_tracer;
+    const size_t program_size = features == 0u ? sizeof spin : sizeof uart_tx_stream_tracer;
+    CHECK_EQ_U64(load_bll_at(source, program, program_size, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(load_bll_at(restored, program, program_size, 0x0200u), LYNX_OK);
+    CHECK(timer_write_required(&source->timer_bank, 0xFD00u, 0x9Eu));
+    CHECK(timer_write_required(&source->timer_bank, 0xFD02u, 0u));
+    CHECK(timer_write_required(&source->timer_bank, 0xFD01u, 0x18u));
+    CHECK(timer_write_required(&source->timer_bank, 0xFD08u, 0x68u));
+    CHECK(timer_write_required(&source->timer_bank, 0xFD0Au, 0u));
+    CHECK(timer_write_required(&source->timer_bank, 0xFD09u, 0x1Fu));
+    CHECK(lynx__video_write(&source->video, 0xFD95u, 0x20u));
+    CHECK(lynx__video_write(&source->video, 0xFD92u, 0x0Du));
+    for (size_t i = 0u; i < LYNX__VIDEO_CAPTURE_PENS; i++) {
+        source->ram[0x2000u + i] = (uint8_t)(i % 251u);
+    }
+
+    enum { FIRST_GROUP = 1u, PENDING_PREFETCH = 2u, READY_PREFETCH = 4u, ALL = 7u };
+    unsigned observed = 0u;
+    for (uint64_t tick = 0u; tick < 22000u && observed != ALL; tick++) {
+        advance_ticks(source, 1u);
+        const lynx__video_state *video = &source->video;
+        unsigned state = 0u;
+        if (video->row_active != 0u && video->capture_rows == 0u &&
+            video->dma_cursor == LYNX__VIDEO_POLICY2_GROUP_BYTES &&
+            video->dma_busy_until > source->guest_ticks) state = FIRST_GROUP;
+        if (video->row_active == 0u && video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_PENDING) {
+            state = PENDING_PREFETCH;
+        }
+        if (video->row_active == 0u && video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_READY) {
+            state = READY_PREFETCH;
+        }
+        if ((state & ~observed) == 0u) continue;
+        observed |= state;
+        size_t written = 0u;
+        uint8_t a[32], b[32];
+        CHECK_EQ_U64(lynx_snapshot_save(source, wire, capacity, &written), LYNX_OK);
+        CHECK_EQ_U64(written, capacity);
+        CHECK_EQ_U64(lynx_snapshot_restore(restored, wire, written), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(source, a), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(restored, b), LYNX_OK);
+        CHECK(memcmp(a, b, sizeof a) == 0);
+        CHECK_EQ_U64(restored->video.dma_next_tick, video->dma_next_tick);
+        CHECK_EQ_U64(restored->video.dma_busy_until, video->dma_busy_until);
+        if (state == PENDING_PREFETCH) {
+            /* Shorten the next line while G0 is pending to force the real
+               scheduler through the active-row, late-prefetch wire shape. */
+            CHECK(timer_write_required(&restored->timer_bank, 0xFD02u, 0u));
+            /* Apply the next Timer 0 borrow at the exact boundary a frame
+               stop can expose, before a one-tick advance clears its marker. */
+            const uint64_t line_tick = (restored->guest_ticks / 16u + 1u) * 16u;
+            advance_ticks(restored, line_tick - restored->guest_ticks);
+            uint8_t borrow_mask = 0u;
+            CHECK_EQ_U64(lynx__timer_audio_apply(&restored->timer_bank, &restored->audio,
+                         line_tick, line_tick, true, false, NULL, &borrow_mask), LYNX__WORK_OK);
+            CHECK((borrow_mask & 1u) != 0u);
+            lynx__uart_apply_timer_borrows(restored, line_tick, borrow_mask);
+            (void)lynx__video_timer_apply(&restored->video, borrow_mask, line_tick);
+            CHECK_EQ_U64(restored->video.row_active, 1u);
+            CHECK_EQ_U64(restored->video.policy2_prefetch_state, LYNX__VIDEO_POLICY2_PREFETCH_PENDING);
+            CHECK(restored->video.dma_next_tick > restored->guest_ticks);
+            CHECK_EQ_U64(lynx_snapshot_save(restored, wire, capacity, &written), LYNX_OK);
+            CHECK_EQ_U64(lynx_snapshot_restore(restored, wire, written), LYNX_OK);
+            memcpy(snap_b, restored, MSIZE);
+            const size_t applied = LYNX__SNAPSHOT_HEADER_LEN + PAY_TIMER_EVENT_APPLIED;
+            CHECK_EQ_U64(wire[applied], 1u);
+            wire[applied] = 0u;
+            rehash_payload_len(wire, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+            RESTORE_EXPECT(restored, wire, written, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+            wire[applied] = 1u;
+            put_le(wire + LYNX__SNAPSHOT_HEADER_LEN + PAY_VIDEO + VIDEO_DMA_NEXT,
+                   restored->guest_ticks + 10000u, 8u);
+            rehash_payload_len(wire, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+            RESTORE_EXPECT(restored, wire, written, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+        }
+        if (state == READY_PREFETCH) {
+            const size_t ext = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET;
+            memcpy(snap_b, restored, MSIZE);
+            wire[ext + 3u] = 3u; /* First visible group cannot be a next-line prefetch. */
+            rehash_payload_len(wire, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+            RESTORE_EXPECT(restored, wire, written, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+        }
+    }
+    CHECK_EQ_U64(observed, ALL);
+    if (observed == ALL) {
+        uint8_t a[32], b[32];
+        lynx_uart_tx_row expected_tx[LYNX_UART_TX_CAPACITY], observed_tx[LYNX_UART_TX_CAPACITY];
+        size_t expected_count = 0u, observed_count = 0u;
+        if (features != 0u) {
+            CHECK_EQ_U64(lynx_uart_drain_tx(source, expected_tx, LYNX_UART_TX_CAPACITY, &expected_count), LYNX_OK);
+            CHECK(expected_count != 0u);
+        }
+        advance_ticks(source, 8193u);
+        for (size_t i = 0u; i < 31u; i++) advance_ticks(restored, 256u);
+        advance_ticks(restored, 257u);
+        CHECK_EQ_U64(lynx_state_digest(source, a), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(restored, b), LYNX_OK);
+        CHECK(memcmp(a, b, sizeof a) == 0);
+        if (features != 0u) {
+            CHECK_EQ_U64(lynx_uart_drain_tx(source, expected_tx, LYNX_UART_TX_CAPACITY, &expected_count), LYNX_OK);
+            CHECK_EQ_U64(lynx_uart_drain_tx(restored, observed_tx, LYNX_UART_TX_CAPACITY, &observed_count), LYNX_OK);
+            CHECK(expected_count != 0u);
+            CHECK_EQ_U64(expected_count, observed_count);
+            CHECK(memcmp(expected_tx, observed_tx, expected_count * sizeof expected_tx[0]) == 0);
+        }
+    }
+    lynx_machine_deinit(source);
+    lynx_machine_deinit(restored);
+    free(wire);
+}
+
 static void case_frame_edges(void)
 {
     const int failures_before = check_failures;
+    check_video_policy2_mid_group_restore(0u);
+    check_video_policy2_mid_group_restore(LYNX_MACHINE_UART);
     lynx_config cfg;
     lynx_config_default(&cfg);
     cfg.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;

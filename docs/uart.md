@@ -155,9 +155,10 @@ break-active state; byte 15 is the current-tick host-row guard; byte 16 is the
 active RX byte; byte 17 contains active RX flags; bytes 18–25 hold its start
 tick as little-endian u64. Bytes 26–63 are reserved zero. The TX and RX frame
 phases encode idle as zero and active stages as 1–12 and 1–11 respectively.
-Dividers are 0–7. Booleans are 0 or 1. Break progress is 0–24. The format-9
-Video Policy 2 record is reserved and zero until that timing policy owns its
-state.
+Dividers are 0–7. Booleans are 0 or 1. Break progress is 0–24. The
+format-9 video record is zero unless Video Policy 2 is selected. That policy
+uses the slot for page-stream and display-group continuation.
+[Video timing policies](bus-video-policy.md)
 
 For TX, format-9 phase is zero while idle. It is one or two during the idle
 start delay. Phase two through twelve represents an active frame when the

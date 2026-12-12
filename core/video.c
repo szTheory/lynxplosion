@@ -15,9 +15,25 @@ enum {
     DISPADDR_HI = 0xFD95u,
     VIDEO_DMA_TICKS = LYNX__VIDEO_DMA_TICKS,
     REFRESH_PERIOD = LYNX__VIDEO_REFRESH_PERIOD,
+    POLICY2_GROUP_BYTES = LYNX__VIDEO_POLICY2_GROUP_BYTES,
+    POLICY2_GROUP_PERIOD = LYNX__VIDEO_POLICY2_GROUP_PERIOD_TICKS,
+    POLICY2_GROUP_OFFSET = LYNX__VIDEO_POLICY2_GROUP_OFFSET_TICKS,
+    POLICY2_GROUP_HOLD = LYNX__VIDEO_POLICY2_GROUP_HOLD_TICKS,
+    POLICY2_ACTIVE_TICKS = LYNX__VIDEO_POLICY2_ACTIVE_TICKS,
     VISIBLE_FIRST_ORDINAL = 3u,
     VISIBLE_LAST_ORDINAL = 104u
 };
+
+_Static_assert(LYNX_FRAME_ROW_BYTES ==
+                   LYNX__VIDEO_POLICY2_GROUP_BYTES * LYNX__VIDEO_POLICY2_GROUPS_PER_LINE,
+               "VIDEO_POLICY2 groups exactly cover one 80-byte row");
+_Static_assert(LYNX__VIDEO_POLICY2_ACTIVE_TICKS == 1920u,
+               "VIDEO_POLICY2 active transfer has ten 192-tick groups");
+_Static_assert(LYNX__VIDEO_POLICY2_GROUP_OFFSET_TICKS >= 8u &&
+                   LYNX__VIDEO_POLICY2_GROUP_OFFSET_TICKS <= 12u,
+               "VIDEO_POLICY2 phase point stays within the observed range");
+_Static_assert(LYNX__VIDEO_POLICY2_GROUP_HOLD_TICKS == 40u,
+               "VIDEO_POLICY2 group hold is eight five-tick RAM cycles");
 
 static void clear_capture(lynx__video_state *video)
 {
@@ -26,6 +42,8 @@ static void clear_capture(lynx__video_state *video)
     video->dma_cursor = 0u;
     video->capture_partial = 0u;
     video->dma_next_tick = 0u;
+    video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_NONE;
+    video->policy2_prefetch_ordinal = 0u;
     memset(video->pens, 0, sizeof video->pens);
     memset(video->palettes, 0, sizeof video->palettes);
     memset(video->line_ticks, 0, sizeof video->line_ticks);
@@ -56,9 +74,23 @@ void lynx__video_init(lynx__video_state *video, uint32_t timing_policy)
     }
     memset(video, 0, sizeof *video);
     video->timing_policy = (uint8_t)timing_policy;
-    if (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1) {
+    if (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
+        timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
         video->refresh_next_tick = REFRESH_PERIOD;
     }
+}
+
+bool lynx__video_dispctl_valid(uint32_t timing_policy, uint8_t value)
+{
+    return value <= 1u ||
+           (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2 &&
+            (value == 0x0Cu || value == 0x0Du));
+}
+
+uint64_t lynx__video_policy2_active_offset(uint64_t line_period_ticks)
+{
+    return line_period_ticks > POLICY2_ACTIVE_TICKS ?
+               line_period_ticks - POLICY2_ACTIVE_TICKS : 0u;
 }
 
 bool lynx__video_available(uint16_t addr)
@@ -88,12 +120,28 @@ bool lynx__video_write(lynx__video_state *video, uint16_t addr, uint8_t value)
         return false;
     }
     if (addr == DISPCTL) {
-        /* Only display-DMA enable is implemented; all other mode bits refuse. */
-        if ((value & 0xFEu) != 0u) return false;
-        if ((value & 1u) == 0u && video->row_active != 0u) {
+        if (!lynx__video_dispctl_valid(video->timing_policy, value)) return false;
+        if ((value & 1u) == 0u &&
+            (video->row_active != 0u ||
+             video->policy2_prefetch_state != LYNX__VIDEO_POLICY2_PREFETCH_NONE)) {
             /* A disabled mid-row stream is abandoned. A later enable waits
                for the next Timer 0 row edge instead of replaying stale work. */
-            discard_incomplete_row(video);
+            if (video->row_active != 0u) {
+                discard_incomplete_row(video);
+            } else {
+                video->capture_partial = 1u;
+                if (video->capture_rows < LYNX_FRAME_MAX_ROWS) {
+                    const size_t row = (size_t)video->capture_rows;
+                    memset(video->pens + row * LYNX_FRAME_ROW_BYTES, 0,
+                           POLICY2_GROUP_BYTES);
+                    memset(video->palettes + row * 32u, 0, 32u);
+                    video->line_ticks[row] = 0u;
+                }
+                video->dma_cursor = 0u;
+                video->dma_next_tick = 0u;
+            }
+            video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_NONE;
+            video->policy2_prefetch_ordinal = 0u;
         }
         video->dispctl = value;
         return true;
@@ -126,10 +174,23 @@ bool lynx__video_write(lynx__video_state *video, uint16_t addr, uint8_t value)
 
 bool lynx__video_next_dma(const lynx__video_state *video, uint64_t now, uint64_t *tick)
 {
-    if (video == NULL || tick == NULL ||
-        video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
-        (video->dispctl & 1u) == 0u ||
-        video->row_active == 0u || video->dma_cursor >= LYNX_FRAME_ROW_BYTES) {
+    if (video == NULL || tick == NULL || (video->dispctl & 1u) == 0u) return false;
+    if (video->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1) {
+        if (video->row_active == 0u || video->dma_cursor >= LYNX_FRAME_ROW_BYTES) return false;
+    } else if (video->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+        const bool row_group = video->row_active != 0u && video->dma_cursor < LYNX_FRAME_ROW_BYTES;
+        const bool prefetch_pending =
+            video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_PENDING;
+        const bool target_valid =
+            video->policy2_prefetch_ordinal >= VISIBLE_FIRST_ORDINAL &&
+            video->policy2_prefetch_ordinal <= VISIBLE_LAST_ORDINAL;
+        if (video->policy2_prefetch_state > LYNX__VIDEO_POLICY2_PREFETCH_READY ||
+            (video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_READY &&
+             video->row_active != 0u) || (prefetch_pending && !target_valid) ||
+            (!row_group && !prefetch_pending) || video->dma_next_tick == 0u ||
+            video->dma_cursor % POLICY2_GROUP_BYTES != 0u ||
+            (prefetch_pending && video->dma_cursor != 0u)) return false;
+    } else {
         return false;
     }
     uint64_t grant = video->dma_next_tick;
@@ -143,7 +204,8 @@ bool lynx__video_next_dma(const lynx__video_state *video, uint64_t now, uint64_t
 bool lynx__video_next_refresh(const lynx__video_state *video, uint64_t now, uint64_t *tick)
 {
     if (video == NULL || tick == NULL ||
-        video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
+        (video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 &&
+         video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY2) ||
         video->refresh_next_tick == 0u) {
         return false;
     }
@@ -155,8 +217,83 @@ bool lynx__video_next_refresh(const lynx__video_state *video, uint64_t now, uint
     return true;
 }
 
+static void policy2_schedule_group1(lynx__video_state *video, size_t row);
+
 void lynx__video_dma_apply(lynx__video_state *video, const uint8_t *ram, uint64_t tick)
 {
+    if (video != NULL && video->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+        if (ram == NULL || (video->dispctl & 1u) == 0u ||
+            video->capture_rows >= LYNX_FRAME_MAX_ROWS ||
+            video->policy2_prefetch_state > LYNX__VIDEO_POLICY2_PREFETCH_READY ||
+            (video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_READY &&
+             video->row_active != 0u) ||
+            (video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_PENDING &&
+             (video->policy2_prefetch_ordinal < VISIBLE_FIRST_ORDINAL ||
+              video->policy2_prefetch_ordinal > VISIBLE_LAST_ORDINAL)) ||
+            (video->row_active == 0u &&
+             video->policy2_prefetch_state != LYNX__VIDEO_POLICY2_PREFETCH_PENDING) ||
+            (video->row_active != 0u && video->dma_cursor >= LYNX_FRAME_ROW_BYTES) ||
+            video->dma_cursor % POLICY2_GROUP_BYTES != 0u ||
+            (video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_PENDING &&
+             video->dma_cursor != 0u) ||
+            tick < video->dma_next_tick || tick < video->dma_busy_until ||
+            tick < video->refresh_busy_until || tick > UINT64_MAX - POLICY2_GROUP_HOLD) {
+            return;
+        }
+        const size_t row = (size_t)video->capture_rows;
+        const uint8_t cursor = video->dma_cursor;
+        for (uint32_t byte = 0u; byte < POLICY2_GROUP_BYTES; byte++) {
+            video->pens[row * LYNX_FRAME_ROW_BYTES + cursor + byte] = ram[video->dispaddr];
+            video->dispaddr++;
+        }
+        const uint64_t scheduled_tick = video->dma_next_tick;
+        video->dma_busy_until = tick + POLICY2_GROUP_HOLD;
+
+        if (video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_PENDING) {
+            if (video->row_active == 0u) {
+                /* A next-line G0 may be in Mikey before its line metadata is
+                   known. The frame slot remains private until Timer 0 starts
+                   that line. */
+                video->dma_cursor = (uint8_t)POLICY2_GROUP_BYTES;
+                video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_READY;
+                video->dma_next_tick = 0u;
+                return;
+            }
+            video->dma_cursor = (uint8_t)POLICY2_GROUP_BYTES;
+            video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_NONE;
+            video->policy2_prefetch_ordinal = 0u;
+            policy2_schedule_group1(video, row);
+            return;
+        }
+
+        if (video->dma_cursor == 0u) {
+            /* The first visible line has one special G0 at the Timer 0 borrow. */
+            video->dma_cursor = (uint8_t)POLICY2_GROUP_BYTES;
+            policy2_schedule_group1(video, row);
+            return;
+        }
+
+        video->dma_cursor = (uint8_t)(video->dma_cursor + POLICY2_GROUP_BYTES);
+        if (video->dma_cursor == LYNX_FRAME_ROW_BYTES) {
+            video->row_active = 0u;
+            video->dma_cursor = 0u;
+            video->dma_next_tick = 0u;
+            video->capture_rows++;
+            if (video->line_ordinal < VISIBLE_LAST_ORDINAL &&
+                video->capture_rows < LYNX_FRAME_MAX_ROWS &&
+                scheduled_tick <= UINT64_MAX - POLICY2_GROUP_PERIOD) {
+                video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_PENDING;
+                video->policy2_prefetch_ordinal = (uint8_t)(video->line_ordinal + 1u);
+                video->dma_next_tick = scheduled_tick + POLICY2_GROUP_PERIOD;
+            }
+        } else if (scheduled_tick <= UINT64_MAX - POLICY2_GROUP_PERIOD) {
+            video->dma_next_tick = scheduled_tick + POLICY2_GROUP_PERIOD;
+        } else {
+            video->dma_next_tick = 0u;
+            video->capture_partial = 1u;
+        }
+        return;
+    }
     if (video == NULL || ram == NULL ||
         video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 || video->row_active == 0u ||
         (video->dispctl & 1u) == 0u || video->capture_rows >= LYNX_FRAME_MAX_ROWS ||
@@ -213,16 +350,129 @@ static void begin_visible_row(lynx__video_state *video, uint64_t tick)
                                tick + VIDEO_DMA_TICKS : UINT64_MAX;
 }
 
+static void policy2_clear_prefetch(lynx__video_state *video, bool clear_ready_bytes)
+{
+    if (clear_ready_bytes &&
+        video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_READY &&
+        video->capture_rows < LYNX_FRAME_MAX_ROWS) {
+        const size_t row = (size_t)video->capture_rows;
+        memset(video->pens + row * LYNX_FRAME_ROW_BYTES, 0, POLICY2_GROUP_BYTES);
+    }
+    video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_NONE;
+    video->policy2_prefetch_ordinal = 0u;
+}
+
+static void policy2_schedule_group1(lynx__video_state *video, size_t row)
+{
+    if (video->policy2_line_period_ticks == 0u) {
+        discard_incomplete_row(video);
+        return;
+    }
+    const uint64_t active_offset =
+        lynx__video_policy2_active_offset(video->policy2_line_period_ticks);
+    const uint64_t line_start = video->line_ticks[row];
+    if (active_offset <= UINT64_MAX - POLICY2_GROUP_OFFSET &&
+        line_start <= UINT64_MAX - active_offset - POLICY2_GROUP_OFFSET) {
+        video->dma_next_tick = line_start + active_offset + POLICY2_GROUP_OFFSET;
+    } else {
+        discard_incomplete_row(video);
+    }
+}
+
+static void policy2_start_row_metadata(lynx__video_state *video, uint64_t tick)
+{
+    const size_t row = (size_t)video->capture_rows;
+    memcpy(video->palettes + row * 32u, video->palette, 32u);
+    video->line_ticks[row] = tick;
+    video->row_active = 1u;
+}
+
+static void begin_visible_row_policy2(lynx__video_state *video, uint64_t tick)
+{
+    if ((video->dispctl & 1u) == 0u || video->capture_rows >= LYNX_FRAME_MAX_ROWS) return;
+
+    if (video->policy2_prefetch_state != LYNX__VIDEO_POLICY2_PREFETCH_NONE &&
+        video->policy2_prefetch_ordinal == video->line_ordinal) {
+        /* A restored late-G0 row already owns its line timestamp and original
+           grant deadline. Keep that canonical shape when the line edge is
+           replayed instead of replacing the older pending G0 event. */
+        if (video->row_active != 0u &&
+            video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_PENDING) {
+            return;
+        }
+        const size_t row = (size_t)video->capture_rows;
+        if (video->row_active != 0u) discard_incomplete_row(video);
+        policy2_start_row_metadata(video, tick);
+        if (video->policy2_prefetch_state == LYNX__VIDEO_POLICY2_PREFETCH_READY) {
+            video->dma_cursor = (uint8_t)POLICY2_GROUP_BYTES;
+            video->policy2_prefetch_state = LYNX__VIDEO_POLICY2_PREFETCH_NONE;
+            video->policy2_prefetch_ordinal = 0u;
+            policy2_schedule_group1(video, row);
+        } else {
+            /* The scheduled G0 can arrive late, but its original deadline and
+               the G1 phase remain anchored to this line's Timer 0 borrow. */
+            video->dma_cursor = 0u;
+        }
+        return;
+    }
+
+    if (video->row_active != 0u) discard_incomplete_row(video);
+    if (video->policy2_prefetch_state != LYNX__VIDEO_POLICY2_PREFETCH_NONE) {
+        policy2_clear_prefetch(video, true);
+        video->capture_partial = 1u;
+        video->dma_cursor = 0u;
+        video->dma_next_tick = 0u;
+    }
+
+    const size_t row = (size_t)video->capture_rows;
+    policy2_start_row_metadata(video, tick);
+    if (video->line_ordinal == VISIBLE_FIRST_ORDINAL) {
+        /* This one-off first-visible-line G0 starts on the Timer 0 borrow. */
+        video->dma_cursor = 0u;
+        video->dma_next_tick = tick;
+    } else {
+        /* If the prior line did not prefetch G0, keep its pixels zero and
+           continue at G1. The incomplete observation remains visible. */
+        video->capture_partial = 1u;
+        video->dma_cursor = (uint8_t)POLICY2_GROUP_BYTES;
+        policy2_schedule_group1(video, row);
+    }
+}
+
+static void policy2_note_timer0(lynx__video_state *video, uint64_t tick)
+{
+    if (video->policy2_timer0_seen == 0u) {
+        video->policy2_timer0_seen = 1u;
+        video->policy2_last_timer0_tick = tick;
+        return;
+    }
+    if (tick > video->policy2_last_timer0_tick) {
+        video->policy2_line_period_ticks = tick - video->policy2_last_timer0_tick;
+        video->policy2_last_timer0_tick = tick;
+    } else if (tick < video->policy2_last_timer0_tick) {
+        video->policy2_line_period_ticks = 0u;
+        video->policy2_last_timer0_tick = tick;
+    }
+}
+
 bool lynx__video_timer_apply(lynx__video_state *video, uint8_t borrow_mask, uint64_t tick)
 {
-    if (video == NULL || video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1) {
+    if (video == NULL ||
+        (video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 &&
+         video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY2)) {
         return false;
     }
     const bool timer2_underflow = (borrow_mask & (1u << 2)) != 0u;
     const bool timer0_underflow = (borrow_mask & (1u << 0)) != 0u;
+    if (timer0_underflow && video->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+        policy2_note_timer0(video, tick);
+    }
     if (timer2_underflow) {
         if (video->row_active != 0u) {
             discard_incomplete_row(video);
+        }
+        if (video->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+            policy2_clear_prefetch(video, true);
         }
         video->frame_end_tick = tick;
         if (video->frame_synced != 0u) {
@@ -245,7 +495,11 @@ bool lynx__video_timer_apply(lynx__video_state *video, uint8_t borrow_mask, uint
         }
         if (video->line_ordinal >= VISIBLE_FIRST_ORDINAL &&
             video->line_ordinal <= VISIBLE_LAST_ORDINAL) {
-            begin_visible_row(video, tick);
+            if (video->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+                begin_visible_row_policy2(video, tick);
+            } else {
+                begin_visible_row(video, tick);
+            }
         }
     }
     return timer2_underflow;

@@ -140,6 +140,7 @@ void lynx__power_on(lynx_machine *m)
     lynx__cpu_init(&m->cpu, m->cfg.profile);
     m->cost_model = (uint8_t)LYNX__COST_FLAT5;
     m->cpu_page_latch = 0u;
+    m->cpu_page_stream_open = 0u;
     m->has_content = 0u;
     m->content_addr = 0u;
     m->content_len = 0u;
@@ -189,7 +190,8 @@ static bool config_valid(const lynx_config *cfg)
         (cfg->ram_policy == LYNX_RAM_POLICY_ZERO ||
          cfg->ram_policy == LYNX_RAM_POLICY_SPLITMIX64) &&
         (cfg->timing_policy == LYNX_TIMING_POLICY_LEGACY_FLAT5 ||
-         cfg->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1) && cfg->reserved == 0u;
+         cfg->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
+         cfg->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) && cfg->reserved == 0u;
 }
 
 static lynx_status machine_init_common(void *mem, size_t size, const lynx_config *cfg,
@@ -451,6 +453,20 @@ static bool suzy_system_write(struct lynx_machine *m, uint8_t value)
     return true;
 }
 
+/* MAPCTL readback differs between the two named profiles. The earlier
+   timing policies retain their write-only bus route. */
+static bool mapctl_read_available(const lynx_machine *m)
+{
+    return m->cfg.timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2 &&
+           m->cfg.profile != LYNX_PROFILE_NONE;
+}
+
+static uint8_t mapctl_peek(const lynx_machine *m)
+{
+    return m->cfg.profile == LYNX_PROFILE_LYNX2 ?
+           (uint8_t)((m->mapctl | 0x70u) ^ 0x80u) : m->mapctl;
+}
+
 /* Side-effect-free CPU-visible byte for the opcode gate and page candidate.
    It follows the same mapping as bus_access but does not complete a request.
    Private vector tests intentionally keep their separate flat RAM bus. */
@@ -503,6 +519,9 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         }
         return false;
     case LYNX__BUS_ROUTE_MAPCTL:
+        if (!mapctl_read_available(m)) return false;
+        *result = mapctl_peek(m);
+        return true;
     case LYNX__BUS_ROUTE_ROM:
     case LYNX__BUS_ROUTE_VECTOR:
         return false;
@@ -528,7 +547,8 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
     if (route == LYNX__BUS_ROUTE_SUZY) {
         return lynx__input_available(addr) || lynx__suzy_available(addr);
     }
-    return route == LYNX__BUS_ROUTE_MAPCTL && (flags & LYNX__CF_WRITE) != 0u;
+    return route == LYNX__BUS_ROUTE_MAPCTL &&
+           ((flags & LYNX__CF_WRITE) != 0u || mapctl_read_available(m));
 }
 
 /* Performs one granted CPU bus cycle through the same MAPCTL decoder used by
@@ -561,7 +581,9 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_MAPCTL:
         if (!write) {
-            return false;
+            if (!mapctl_read_available(m)) return false;
+            *result = mapctl_peek(m);
+            return true;
         }
         /* Provisional policy: retain all eight written bits. */
         m->mapctl = data;
@@ -890,12 +912,14 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
         if (next.priority == (uint8_t)LYNX__MACHINE_EVENT_VIDEO_PRIORITY) {
             machine_set_guest_tick(m, next.tick);
             m->cpu_page_latch = 0u;
+            m->cpu_page_stream_open = 0u;
             lynx__video_dma_apply(&m->video, m->ram, next.tick);
             continue;
         }
         if (next.priority == (uint8_t)LYNX__MACHINE_EVENT_REFRESH_PRIORITY) {
             machine_set_guest_tick(m, next.tick);
             m->cpu_page_latch = 0u;
+            m->cpu_page_stream_open = 0u;
             lynx__video_refresh_apply(&m->video, next.tick);
             continue;
         }
@@ -941,7 +965,18 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             }
         }
         lynx__bus_timing price;
-        if (m->cfg.timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1) {
+        const uint8_t request_kind = m->cpu.req_kind;
+        const bool page_stream_policy = m->cfg.timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2;
+        bool instruction_byte = false;
+        bool mapped_instruction = false;
+        if (page_stream_policy) {
+            instruction_byte = request_kind == LYNX__CK_OPCODE || request_kind == LYNX__CK_OPERAND;
+            mapped_instruction = instruction_byte && (m->mapctl & 0x80u) == 0u &&
+                lynx__bus_decode(m->mapctl, addr) == LYNX__BUS_ROUTE_RAM;
+            price.ticks = mapped_instruction && m->cpu_page_stream_open != 0u &&
+                (addr & 0x000Fu) != 0u ? 4u : 5u;
+            price.sample = 0u;
+        } else if (m->cfg.timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1) {
             price.ticks = 5u;
             price.sample = 0u;
             uint8_t opcode = 0u;
@@ -992,7 +1027,21 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
         const uint8_t lines =
             (m->timer_bank.pending != 0u || lynx__uart_irq_pending(m) != 0u) ?
                 (uint8_t)LYNX__LINE_IRQ : 0u;
+        const uint8_t mode = page_stream_policy && request_kind == LYNX__CK_OPERAND ?
+                                 table[m->cpu.opcode].mode : LYNX__M_IMPL;
         lynx__cpu_complete(&m->cpu, table, data, lines);
+        if (page_stream_policy) {
+            if (instruction_byte) {
+                /* The low-nibble boundary costs a full cycle and still opens RAM. */
+                const bool branch_redirect = (mode == LYNX__M_REL || mode == LYNX__M_ZPREL) &&
+                    data != 0u && m->cpu.req_kind == LYNX__CK_DUMMY_STREAM;
+                m->cpu_page_stream_open = mapped_instruction && !branch_redirect ? 1u : 0u;
+            } else if (request_kind != LYNX__CK_DUMMY && request_kind != LYNX__CK_DUMMY_STREAM) {
+                /* Internal cycles cost a full cycle without fetching a new byte.
+                   Data, stack, indirect pointer and vector traffic replace RAM. */
+                m->cpu_page_stream_open = 0u;
+            }
+        }
         m->cpu_ready_at = grant + price.ticks;
         const uint32_t watched_addr = (uint32_t)addr;
         if ((flags & LYNX__CF_WRITE) != 0u && m->host_observation.watch_armed != 0u &&
@@ -1074,7 +1123,7 @@ lynx_status lynx_advance_frame(lynx_machine *m, uint64_t budget,
 {
     if (m == NULL || buffers == NULL || result == NULL) return LYNX_ERR_ARGUMENT;
     if (!machine_valid(m) || m->has_content == 0u) return LYNX_ERR_STATE;
-    if (m->cfg.timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1) return LYNX_ERR_UNAVAILABLE;
+    if (m->cfg.timing_policy == LYNX_TIMING_POLICY_LEGACY_FLAT5) return LYNX_ERR_UNAVAILABLE;
     if (!span_valid(buffers, sizeof *buffers) || !span_valid(result, sizeof *result) ||
         span_overlap(m, sizeof *m, buffers, sizeof *buffers) ||
         span_overlap(m, sizeof *m, result, sizeof *result) ||
@@ -1145,7 +1194,7 @@ lynx_status lynx_advance_av(lynx_machine *m, uint64_t budget,
 {
     if (m == NULL || buffers == NULL || result == NULL) return LYNX_ERR_ARGUMENT;
     if (!machine_valid(m) || m->has_content == 0u) return LYNX_ERR_STATE;
-    if (m->cfg.timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1) return LYNX_ERR_UNAVAILABLE;
+    if (m->cfg.timing_policy == LYNX_TIMING_POLICY_LEGACY_FLAT5) return LYNX_ERR_UNAVAILABLE;
     if (!span_valid(buffers, sizeof *buffers) || !span_valid(result, sizeof *result) ||
         span_overlap(m, sizeof *m, buffers, sizeof *buffers) ||
         span_overlap(m, sizeof *m, result, sizeof *result) ||
@@ -1306,16 +1355,20 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
                (lynx__timer_available(current) || lynx__video_available(current) ||
                 lynx__audio_available(current) || lynx__uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
-               (lynx__input_available(current) || lynx__suzy_available(current))))) {
+               (lynx__input_available(current) || lynx__suzy_available(current))) ||
+              (route == LYNX__BUS_ROUTE_MAPCTL && mapctl_read_available(m)))) {
             return LYNX_ERR_UNAVAILABLE;
         }
     }
     /* Second pass: peek device state without catching it up or doing bus I/O. */
     for (size_t i = 0u; i < len; i++) {
         const uint16_t current = (uint16_t)(addr + (uint32_t)i);
-        if (lynx__bus_decode(m->mapctl, current) == LYNX__BUS_ROUTE_RAM) {
+        const lynx__bus_route route = lynx__bus_decode(m->mapctl, current);
+        if (route == LYNX__BUS_ROUTE_RAM) {
             out[i] = m->ram[current];
-        } else if (lynx__bus_decode(m->mapctl, current) == LYNX__BUS_ROUTE_SUZY) {
+        } else if (route == LYNX__BUS_ROUTE_MAPCTL) {
+            out[i] = mapctl_peek(m);
+        } else if (route == LYNX__BUS_ROUTE_SUZY) {
             if (current == SUZY_SPRSYS) {
                 out[i] = suzy_system_peek(m);
             } else if (lynx__input_available(current)) {

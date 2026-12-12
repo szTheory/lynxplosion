@@ -29,6 +29,17 @@
 #define LYNX__VIDEO_CAPTURE_TICKS 102u
 #define LYNX__VIDEO_DMA_TICKS 5u
 #define LYNX__VIDEO_REFRESH_PERIOD 256u
+#define LYNX__VIDEO_POLICY2_GROUP_BYTES 8u
+#define LYNX__VIDEO_POLICY2_GROUPS_PER_LINE 10u
+#define LYNX__VIDEO_POLICY2_GROUP_PERIOD_TICKS 192u
+#define LYNX__VIDEO_POLICY2_GROUP_OFFSET_TICKS 10u
+#define LYNX__VIDEO_POLICY2_GROUP_HOLD_TICKS \
+    (LYNX__VIDEO_POLICY2_GROUP_BYTES * LYNX__VIDEO_DMA_TICKS)
+#define LYNX__VIDEO_POLICY2_ACTIVE_TICKS \
+    (LYNX__VIDEO_POLICY2_GROUPS_PER_LINE * LYNX__VIDEO_POLICY2_GROUP_PERIOD_TICKS)
+#define LYNX__VIDEO_POLICY2_PREFETCH_NONE 0u
+#define LYNX__VIDEO_POLICY2_PREFETCH_PENDING 1u
+#define LYNX__VIDEO_POLICY2_PREFETCH_READY 2u
 #define LYNX__VIDEO_SNAPSHOT_HEADER 72u
 #define LYNX__VIDEO_SNAPSHOT_LEN (LYNX__VIDEO_SNAPSHOT_HEADER + 32u + LYNX__VIDEO_CAPTURE_PENS + LYNX__VIDEO_CAPTURE_PALETTES + 8u * LYNX__VIDEO_CAPTURE_TICKS)
 #define LYNX__AUDIO_CHANNEL_COUNT 4u
@@ -55,7 +66,6 @@
     (LYNX__SNAPSHOT_UART_OFFSET + LYNX__UART_SNAPSHOT_LEN)
 
 /* Reserved internally until the later plan adds the public timing policy. */
-#define LYNX__TIMING_POLICY_VIDEO_POLICY2 2u
 
 /* The payload layout belongs to the format number: a layout change without a
    format bump stops the build. */
@@ -164,6 +174,8 @@ typedef struct lynx__video_state {
     uint8_t row_active, capture_rows, dma_cursor, capture_partial;
     uint16_t dispaddr, backup_addr, input_mask;
     uint8_t lefthand, timing_policy;
+    uint8_t policy2_timer0_seen, policy2_prefetch_state, policy2_prefetch_ordinal;
+    uint64_t policy2_line_period_ticks, policy2_last_timer0_tick;
     uint64_t dma_next_tick, dma_busy_until;
     uint64_t refresh_next_tick, refresh_busy_until;
     uint64_t frame_start_tick, frame_end_tick, frame_sequence;
@@ -235,6 +247,7 @@ struct lynx_machine {
     uint8_t content_sha256[32]; /* SHA-256 of the accepted image bytes; zero before a load */
     uint8_t mapctl; /* provisional byte latch; all written bits are retained */
     uint8_t cpu_page_latch; /* zero invalid; page+1 for the latest eligible RAM access */
+    uint8_t cpu_page_stream_open; /* VIDEO_POLICY2 mapped instruction fetch stream */
     uint8_t bus_hold; /* private deterministic grant gate; no public sleep claim */
     uint8_t wake_pending; /* pending IRQ requests wake independently of CPU I */
     uint64_t guest_ticks;       /* the only clock */
@@ -308,6 +321,8 @@ uint64_t lynx__audio_advance_sample_phase_before(lynx__audio_state *audio,
                                                  uint64_t before_tick);
 bool lynx__machine_event_before(lynx__machine_event a, lynx__machine_event b);
 void lynx__video_init(lynx__video_state *video, uint32_t timing_policy);
+bool lynx__video_dispctl_valid(uint32_t timing_policy, uint8_t value);
+uint64_t lynx__video_policy2_active_offset(uint64_t line_period_ticks);
 bool lynx__video_available(uint16_t addr);
 uint8_t lynx__video_peek(const lynx__video_state *video, uint16_t addr);
 bool lynx__video_write(lynx__video_state *video, uint16_t addr, uint8_t value);

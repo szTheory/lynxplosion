@@ -40,18 +40,17 @@ Mikey at `0xFD00–0xFDFF`, ROM at `0xFE00–0xFFF7`, and vectors at
 byte is retained, while only its low nibble affects routing. Raw RAM reads and
 CPU-mapped peeks remain separate observations.
 
-The decoder is source-backed; unsupported target behavior is a separate
-provisional policy. This build has no ROM or device contents, so CPU requests
-to unimplemented Suzy or Mikey addresses, absent ROM or vector content and
-MAPCTL reads stop as unavailable before CPU completion and do not fall through
-to hidden RAM. The implemented Suzy math registers, SPRSYS and input registers
-are reachable as described in [Suzy math](suzy-math.md) and
-[input replay](input-replay.md), and the implemented Mikey timer registers in
-[timer and interrupt behavior](timers-interrupts.md). Of the MAPCTL address,
-only guest writes to the latch are implemented. Host observation can read the
-latch, but that does not establish guest MAPCTL readback, device register
-values, or hidden-RAM write-through on hardware. Named controls exercise these
-refusals and RAM-selected counterparts through real CPU requests.
+The decoder stops a CPU request before completion on an unimplemented
+device address or absent ROM/vector content. The implemented Suzy math,
+SPRSYS and input routes are described in [Suzy math](suzy-math.md) and
+[input replay](input-replay.md). The Mikey timer routes are described in
+[timer and interrupt behavior](timers-interrupts.md).
+
+Guest writes store the full MAPCTL byte. Under VIDEO_POLICY2, a Lynx I read
+returns that byte and a Lynx II read returns `(written | $70) ^ $80`. Reads
+under the earlier timing policies or profile `none` stop as unavailable.
+The register view reports the written latch. The CPU-view peek follows the
+selected guest readback rule. [CPU bus policy](bus-video-policy.md)
 
 The current core starts MAPCTL at zero on init, reset and successful load as a
 deterministic project policy. That is not a claim about hardware reset state.

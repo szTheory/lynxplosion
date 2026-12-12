@@ -19,36 +19,16 @@ elseif(FAULT_ID STREQUAL "dma_request_omitted")
   set(API_CASE "video_dma_request_fault")
   set(API_TAP_CASE "video_dma_request_fault")
   set(MUTANT_SOURCE "core/video.c")
-  set(anchor [=[bool lynx__video_next_dma(const lynx__video_state *video, uint64_t now, uint64_t *tick)
-{
-    if (video == NULL || tick == NULL ||
-        video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
-        (video->dispctl & 1u) == 0u ||
-        video->row_active == 0u || video->dma_cursor >= LYNX_FRAME_ROW_BYTES) {
-        return false;
-    }
-    uint64_t grant = video->dma_next_tick;
-    if (grant < video->dma_busy_until) grant = video->dma_busy_until;
-    if (grant < video->refresh_busy_until) grant = video->refresh_busy_until;
-    if (grant < now) grant = now;
-    *tick = grant;
+  set(anchor [=[    *tick = grant;
     return true;
-}]=])
-  set(replacement [=[bool lynx__video_next_dma(const lynx__video_state *video, uint64_t now, uint64_t *tick)
-{
-    if (video == NULL || tick == NULL ||
-        video->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
-        (video->dispctl & 1u) == 0u ||
-        video->row_active == 0u || video->dma_cursor >= LYNX_FRAME_ROW_BYTES) {
-        return false;
-    }
-    uint64_t grant = video->dma_next_tick;
-    if (grant < video->dma_busy_until) grant = video->dma_busy_until;
-    if (grant < video->refresh_busy_until) grant = video->refresh_busy_until;
-    if (grant < now) grant = now;
-    *tick = grant;
+}
+
+bool lynx__video_next_refresh(]=])
+  set(replacement [=[    *tick = grant;
     return false;
-}]=])
+}
+
+bool lynx__video_next_refresh(]=])
   set(assertion_id "video.fault.active-row-receives-video-ram-grant")
   set(assertion_pattern "video\\.fault\\.active-row-receives-video-ram-grant")
 elseif(FAULT_ID STREQUAL "palette_boundary")
