@@ -168,7 +168,7 @@ static uint8_t uart_ninth_bit(const lynx__uart_state *uart, uint8_t byte)
     if ((uart->control & 0x10u) == 0u) return (uint8_t)(uart->control & 0x01u);
     uint8_t parity = 0u;
     for (uint8_t bit = 0u; bit < 8u; bit++) {
-        parity ^= (uint8_t)((byte >> bit) & 0x01u);
+        parity ^= (uint8_t)(((uint32_t)byte >> bit) & 0x01u);
     }
     return (uint8_t)(parity ^ ((uart->control & 0x01u) == 0u ? 1u : 0u));
 }
