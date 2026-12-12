@@ -18,18 +18,18 @@ usage() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --suite)
-      [ "$#" -ge 2 ] && [ -z "$SUITE" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$SUITE" ]; then usage; fi
       SUITE=$2
       shift 2
       ;;
     --out)
-      [ "$#" -ge 2 ] && [ -z "$MODE" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$MODE" ]; then usage; fi
       OUT_ARG=$2
       MODE=build
       shift 2
       ;;
     --verify)
-      [ "$#" -ge 2 ] && [ -z "$MODE" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$MODE" ]; then usage; fi
       OUT_ARG=$2
       MODE=verify
       shift 2
@@ -37,7 +37,7 @@ while [ "$#" -gt 0 ]; do
     *) usage ;;
   esac
 done
-[ -n "$MODE" ] && [ -n "$OUT_ARG" ] || usage
+if [ -z "$MODE" ] || [ -z "$OUT_ARG" ]; then usage; fi
 if [ "$MODE" = build ]; then
   case "$SUITE" in uart|uart2|uart3|timers2) ;; *) usage ;; esac
 elif [ -n "$SUITE" ]; then
@@ -55,10 +55,10 @@ case "$OUT_ARG" in
 esac
 OUT_PARENT=$(dirname -- "$OUT_PATH")
 OUT_BASE=$(basename -- "$OUT_PATH")
-[ -n "$OUT_BASE" ] && [ "$OUT_BASE" != . ] && [ "$OUT_BASE" != .. ] || {
+if [ -z "$OUT_BASE" ] || [ "$OUT_BASE" = . ] || [ "$OUT_BASE" = .. ]; then
   printf 'serial build: invalid output directory\n' >&2
   exit 1
-}
+fi
 [ -d "$OUT_PARENT" ] || { printf 'serial build: output parent must already exist\n' >&2; exit 1; }
 [ ! -L "$OUT_PARENT" ] || { printf 'serial build: refusing symlink output parent\n' >&2; exit 1; }
 PARENT_REAL=$(CDPATH='' cd -P -- "$OUT_PARENT" && pwd -P)
@@ -186,10 +186,10 @@ validate_artifacts() {
     timers2) result_bytes=10; return_offset=42 ;;
     *) return 1 ;;
   esac
-  [ -s "$directory/$suite.bll" ] && [ -s "$directory/$suite.lbl" ] || {
+  if [ ! -s "$directory/$suite.bll" ] || [ ! -s "$directory/$suite.lbl" ]; then
     printf 'serial build: missing linked guest or label file\n' >&2
     return 1
-  }
+  fi
   object_bytes=$(wc -c < "$directory/$suite.bll" | tr -d ' ')
   header=$(od -An -t x1 -N10 "$directory/$suite.bll" | tr -d ' \n')
   size_hex=$(printf '%04x' "$object_bytes")
@@ -247,18 +247,18 @@ CC65_PIN=$(pin_value cc65)
 LYNX_URL=$(pin_url lynx-tests)
 CC65_URL=$(pin_url cc65)
 LYNX_REVISION=$(printf '%s\n' "$LYNX_URL" | sed 's#.*/archive/##; s/\.tar\.gz$//')
-[ -f "$SUITES_DIR/.lynx-pin" ] && [ "$(cat "$SUITES_DIR/.lynx-pin")" = "$LYNX_PIN" ] || {
+if [ ! -f "$SUITES_DIR/.lynx-pin" ] || [ "$(cat "$SUITES_DIR/.lynx-pin")" != "$LYNX_PIN" ]; then
   printf 'serial build: lynx-tests pin marker mismatch\n' >&2
   exit 1
-}
-[ -f "$CC65_DIR/.lynx-pin" ] && [ "$(cat "$CC65_DIR/.lynx-pin")" = "$CC65_PIN" ] || {
+fi
+if [ ! -f "$CC65_DIR/.lynx-pin" ] || [ "$(cat "$CC65_DIR/.lynx-pin")" != "$CC65_PIN" ]; then
   printf 'serial build: cc65 pin marker mismatch\n' >&2
   exit 1
-}
-[ -f "$CC65_DIR/.lynx-build" ] && [ -f "$CC65_DIR/.lynx-build-files" ] || {
+fi
+if [ ! -f "$CC65_DIR/.lynx-build" ] || [ ! -f "$CC65_DIR/.lynx-build-files" ]; then
   printf 'serial build: verified cc65 build records are missing\n' >&2
   exit 1
-}
+fi
 if ! awk -v pin="$CC65_PIN" '
   $1 == "pin_sha256" && $2 == "=" { pin_seen++; pin_value = $3 }
   $1 == "recipe" && $2 == "=" { recipe_seen++; recipe_value = $3 }
@@ -287,16 +287,16 @@ suite_id() {
 }
 if [ "$MODE" = verify ]; then
   [ -f "$OUT/build-record.txt" ] || { printf 'serial build: build record missing\n' >&2; exit 1; }
-  [ -f "$OUT/NOTICE" ] && [ ! -L "$OUT/NOTICE" ] || { printf 'serial build: source notice missing or aliased\n' >&2; exit 1; }
+  if [ ! -f "$OUT/NOTICE" ] || [ -L "$OUT/NOTICE" ]; then printf 'serial build: source notice missing or aliased\n' >&2; exit 1; fi
   cmp "$SUITES_DIR/LICENSE" "$OUT/NOTICE" || { printf 'serial build: copied source notice mismatch\n' >&2; exit 1; }
   suite=$(record_value suite) || { printf 'serial build: suite missing from build record\n' >&2; exit 1; }
   case "$suite" in uart|uart2|uart3|timers2) ;; *) printf 'serial build: unknown suite in build record\n' >&2; exit 1 ;; esac
   IRQ_BRIDGE_SHA=$(irq_bridge_sha "$suite")
   for relative in "$suite.bll" "$suite.lbl" serial-tests.oracle serial-tests.manifest; do
-    [ -f "$OUT/$relative" ] && [ ! -L "$OUT/$relative" ] || {
+    if [ ! -f "$OUT/$relative" ] || [ -L "$OUT/$relative" ]; then
       printf 'serial build: output artifact missing or aliased: %s\n' "$relative" >&2
       exit 1
-    }
+    fi
   done
   validate_artifacts "$suite" "$OUT"
   cmp "$ROOT/fixtures/manifests/serial-tests.manifest" "$OUT/serial-tests.manifest" || {
@@ -335,10 +335,10 @@ else
   for relative in build-record.txt NOTICE serial-tests.manifest serial-tests.oracle \
     uart.bll uart.lbl uart2.bll uart2.lbl uart3.bll uart3.lbl timers2.bll timers2.lbl \
     uart.o uart2.o uart3.o timers2.o serial-irq-bridge.s serial-irq-bridge.o; do
-    [ ! -e "$OUT/$relative" ] && [ ! -L "$OUT/$relative" ] || {
+    if [ -e "$OUT/$relative" ] || [ -L "$OUT/$relative" ]; then
       printf 'serial build: refusing to overwrite existing output: %s\n' "$relative" >&2
       exit 1
-    }
+    fi
   done
   mkdir -p -- "$OUT"
   id=$(suite_id "$SUITE")
@@ -376,20 +376,20 @@ else
       "$CC65_DIR/bin/ld65" -C "$ROOT/fixtures/suites/bll.cfg" \
       -Ln "$OUT/$SUITE.lbl" -o "$OUT/$SUITE.bll" "$OUT/$SUITE.o"
   fi
-  [ -s "$OUT/$SUITE.bll" ] && [ -s "$OUT/$SUITE.lbl" ] || {
+  if [ ! -s "$OUT/$SUITE.bll" ] || [ ! -s "$OUT/$SUITE.lbl" ]; then
     printf 'serial build: missing linked guest or labels\n' >&2
     exit 1
-  }
+  fi
   validate_artifacts "$SUITE" "$OUT"
   rm -f -- "$OUT/$SUITE.o"
   sh "$ROOT/scripts/generate-serial-oracle.sh" --suite "$SUITE" --out "$OUT/serial-tests.oracle"
   sh "$ROOT/scripts/generate-serial-oracle.sh" --suite "$SUITE" --verify "$OUT/serial-tests.oracle"
   MAIN_AFTER=$(verify_pinned_file "$SUITE/main.c")
   ASM_AFTER=$(verify_pinned_file "$SUITE/tests.s")
-  [ "$MAIN_BEFORE" = "$MAIN_AFTER" ] && [ "$ASM_BEFORE" = "$ASM_AFTER" ] || {
+  if [ "$MAIN_BEFORE" != "$MAIN_AFTER" ] || [ "$ASM_BEFORE" != "$ASM_AFTER" ]; then
     printf 'serial build: pinned source changed during assembly\n' >&2
     exit 1
-  }
+  fi
   {
     printf 'format=1\n'
     printf 'suite=%s\n' "$SUITE"

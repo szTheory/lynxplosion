@@ -18,22 +18,22 @@ usage() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --suite)
-      [ "$#" -ge 2 ] && [ -z "$SUITE" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$SUITE" ]; then usage; fi
       SUITE=$2
       shift 2
       ;;
     --source)
-      [ "$#" -ge 2 ] && [ -z "$SOURCE_ARG" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$SOURCE_ARG" ]; then usage; fi
       SOURCE_ARG=$2
       shift 2
       ;;
     --out)
-      [ "$#" -ge 2 ] && [ -z "$OUT_ARG" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$OUT_ARG" ]; then usage; fi
       OUT_ARG=$2
       shift 2
       ;;
     --verify)
-      [ "$#" -ge 2 ] && [ -z "$VERIFY_ARG" ] || usage
+      if [ "$#" -lt 2 ] || [ -n "$VERIFY_ARG" ]; then usage; fi
       VERIFY_ARG=$2
       shift 2
       ;;
@@ -42,7 +42,11 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$SUITE" in uart|uart2|uart3|timers2) ;; *) usage ;; esac
-[ -n "$OUT_ARG" ] && [ -z "$VERIFY_ARG" ] || { [ -z "$OUT_ARG" ] && [ -n "$VERIFY_ARG" ]; } || usage
+if [ -n "$OUT_ARG" ]; then
+  [ -z "$VERIFY_ARG" ] || usage
+else
+  [ -n "$VERIFY_ARG" ] || usage
+fi
 
 SOURCE_ARG=${SOURCE_ARG:-$ROOT/build/pins/lynx-tests}
 case "$SOURCE_ARG" in
@@ -69,10 +73,10 @@ case "${OUT_ARG:-$VERIFY_ARG}" in
 esac
 OUT_PARENT=$(dirname -- "$OUTPUT_ARG")
 OUT_BASE=$(basename -- "$OUTPUT_ARG")
-[ -n "$OUT_BASE" ] && [ "$OUT_BASE" != . ] && [ "$OUT_BASE" != .. ] || {
+if [ -z "$OUT_BASE" ] || [ "$OUT_BASE" = . ] || [ "$OUT_BASE" = .. ]; then
   printf 'serial oracle: invalid output file\n' >&2
   exit 1
-}
+fi
 [ -d "$OUT_PARENT" ] || { printf 'serial oracle: output parent must already exist\n' >&2; exit 1; }
 [ ! -L "$OUT_PARENT" ] || { printf 'serial oracle: refusing symlink output parent\n' >&2; exit 1; }
 PARENT_REAL=$(CDPATH='' cd -P -- "$OUT_PARENT" && pwd -P)
@@ -121,10 +125,10 @@ verify_pinned_file() {
 
 PIN=$(pin_value lynx-tests)
 REVISION=$(pin_url lynx-tests | sed 's#.*/archive/##; s/\.tar\.gz$//')
-[ -f "$SOURCE/.lynx-pin" ] && [ "$(cat "$SOURCE/.lynx-pin")" = "$PIN" ] || {
+if [ ! -f "$SOURCE/.lynx-pin" ] || [ "$(cat "$SOURCE/.lynx-pin")" != "$PIN" ]; then
   printf 'serial oracle: source pin marker mismatch\n' >&2
   exit 1
-}
+fi
 [ -f "$SOURCE/.lynx-pin-files" ] || { printf 'serial oracle: source file manifest missing\n' >&2; exit 1; }
 MAIN_BEFORE=$(verify_pinned_file "$SUITE/main.c")
 ASM_BEFORE=$(verify_pinned_file "$SUITE/tests.s")
@@ -388,7 +392,7 @@ umask 077
 TEMP=$(mktemp "$OUT_PARENT/.serial-oracle.XXXXXXXX")
 cleanup_temp() { if [ -n "${TEMP:-}" ]; then rm -f -- "$TEMP"; fi; }
 trap 'cleanup_temp' EXIT HUP INT TERM
-[ -f "$TEMP" ] && [ ! -L "$TEMP" ] || { printf 'serial oracle: invalid temporary file\n' >&2; exit 1; }
+if [ ! -f "$TEMP" ] || [ -L "$TEMP" ]; then printf 'serial oracle: invalid temporary file\n' >&2; exit 1; fi
 chmod 600 "$TEMP"
 
 {
@@ -405,10 +409,10 @@ chmod 600 "$TEMP"
 MAIN_AFTER=$(verify_pinned_file "$SUITE/main.c")
 ASM_AFTER=$(verify_pinned_file "$SUITE/tests.s")
 LICENSE_AFTER=$(verify_pinned_file LICENSE)
-[ "$MAIN_BEFORE" = "$MAIN_AFTER" ] && [ "$ASM_BEFORE" = "$ASM_AFTER" ] && [ "$LICENSE_BEFORE" = "$LICENSE_AFTER" ] || {
+if [ "$MAIN_BEFORE" != "$MAIN_AFTER" ] || [ "$ASM_BEFORE" != "$ASM_AFTER" ] || [ "$LICENSE_BEFORE" != "$LICENSE_AFTER" ]; then
   printf 'serial oracle: pinned source changed while generating oracle\n' >&2
   exit 1
-}
+fi
 [ -s "$TEMP" ] || { printf 'serial oracle: generated oracle is empty\n' >&2; exit 1; }
 if ! awk -F '\t' '
   NR == 1 && $0 != "LYNX-SERIAL-ORACLE\t1" { exit 1 }
@@ -435,6 +439,6 @@ else
   mv -f -- "$TEMP" "$OUT"
   TEMP=
   trap - EXIT HUP INT TERM
-  [ -f "$OUT" ] && [ ! -L "$OUT" ] || { printf 'serial oracle: published output is not a regular file\n' >&2; exit 1; }
+  if [ ! -f "$OUT" ] || [ -L "$OUT" ]; then printf 'serial oracle: published output is not a regular file\n' >&2; exit 1; fi
   printf 'serial oracle generated: %s\n' "$OUT"
 fi
