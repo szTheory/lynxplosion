@@ -180,10 +180,10 @@ validate_artifacts() {
   suite=$1
   directory=$2
   case "$suite" in
-    uart) result_bytes=27; return_offset=45 ;;
-    uart2) result_bytes=27; return_offset=24 ;;
-    uart3) result_bytes=27; return_offset=33 ;;
-    timers2) result_bytes=10; return_offset=42 ;;
+    uart) result_bytes=27; return_offset=44 ;;
+    uart2) result_bytes=27; return_offset=23 ;;
+    uart3) result_bytes=27; return_offset=32 ;;
+    timers2) result_bytes=10; return_offset=41 ;;
     *) return 1 ;;
   esac
   if [ ! -s "$directory/$suite.bll" ] || [ ! -s "$directory/$suite.lbl" ]; then
@@ -198,7 +198,7 @@ validate_artifacts() {
     printf 'serial build: BLL header or direct-load address is malformed\n' >&2
     return 1
   fi
-  awk -v suite="$suite" -v bytes="$result_bytes" -v ret="$return_offset" '
+  witness=$(awk -v suite="$suite" -v bytes="$result_bytes" -v ret="$return_offset" -v object_size="$object_bytes" '
     function hex(text, i, ch, n, value) {
       if (text !~ /^[0-9A-Fa-f]+$/) return -1
       value = 0
@@ -227,19 +227,32 @@ validate_artifacts() {
             address["suite_debug_end"] - address["suite_debug_begin"] != 10) bad = 1
       } else if (count["suite_debug_begin"] || count["suite_debug_end"]) bad = 1
       if (address["suite_entry"] != 512 || address["suite_test_entry"] <= address["suite_entry"] ||
-          address["suite_after_tests"] <= address["suite_entry"] ||
+          address["suite_after_tests"] < address["suite_entry"] + 3 ||
+          address["suite_after_tests"] >= address["suite_test_entry"] ||
           address["suite_test_return"] != address["_run_tests"] + ret ||
           address["suite_test_entry"] != address["_run_tests"] ||
           address["suite_result_end"] - address["suite_result_begin"] != bytes ||
           address["suite_result_begin"] < 32768 || address["suite_progress"] < address["suite_result_end"] ||
           address["suite_model"] <= address["suite_progress"] || address["suite_done"] <= address["suite_model"] ||
-          address["suite_end"] <= address["suite_test_return"] || address["suite_end"] >= 32768) bad = 1
+          address["suite_end"] <= address["suite_test_return"] || address["suite_end"] >= 32768 ||
+          address["suite_end"] - 502 != object_size) bad = 1
       if (bad) {
         print "serial build: linked labels do not prove the expected direct-load entry, result extents, and return witness" > "/dev/stderr"
         exit 1
       }
+      print address["suite_test_entry"], address["suite_test_return"], address["suite_after_tests"]
     }
-  ' "$directory/$suite.lbl"
+  ' "$directory/$suite.lbl") || return 1
+  read -r entry_addr return_addr caller_addr <<EOF_WITNESS
+$witness
+EOF_WITNESS
+  rts=$(od -An -tx1 -j "$((return_addr - 502))" -N1 "$directory/$suite.bll" | tr -d ' \n')
+  jsr=$(od -An -tx1 -j "$((caller_addr - 502 - 3))" -N3 "$directory/$suite.bll" | tr -d ' \n')
+  expected_jsr=$(printf '20%02x%02x' "$((entry_addr % 256))" "$((entry_addr / 256))")
+  if [ "$rts" != 60 ] || [ "$jsr" != "$expected_jsr" ]; then
+    printf 'serial build: guest bytes do not contain the declared JSR and RTS\n' >&2
+    return 1
+  fi
 }
 
 LYNX_PIN=$(pin_value lynx-tests)

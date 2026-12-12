@@ -37,23 +37,23 @@ suite_result_begin = _g_results
   suite_debug_begin = _g_debug_results
   suite_debug_end = _g_debug_results + 10
   suite_result_end = _g_results + 10
-  suite_test_return = _run_tests + 42
+  suite_test_return = _run_tests + 41
   suite_first_test = TestOrder36
   suite_first_mapped = DisableNoise
 .elseif SERIAL_SUITE = 1
   suite_result_end = _g_results + 27
-  ; Six tests are separated by five calls to the original VBlank wait.
-  suite_test_return = _run_tests + 45
+  ; The runner waits for vertical blank before each of its six tests.
+  suite_test_return = _run_tests + 44
   suite_first_test = Test1
   suite_first_mapped = ResetTimers
 .elseif SERIAL_SUITE = 2
   suite_result_end = _g_results + 27
-  suite_test_return = _run_tests + 24
+  suite_test_return = _run_tests + 23
   suite_first_test = Test1
   suite_first_mapped = ResetTimers
 .else
   suite_result_end = _g_results + 27
-  suite_test_return = _run_tests + 33
+  suite_test_return = _run_tests + 32
   suite_first_test = Test1
   suite_first_mapped = ResetTimers
 .endif
@@ -110,6 +110,22 @@ suite_entry:
         sta INTVECTL
         lda #>suite_default_irq
         sta INTVECTH
+
+.if SERIAL_SUITE = 1
+        ; Direct load bypasses the display initialization normally provided by
+        ; the C runner. Give WaitVBlank the usual Timer 0 to Timer 2 cascade
+        ; while leaving display DMA and interrupt enables off.
+        lda #$9E
+        sta TIM0BKUP
+        sta TIM0CNT
+        lda #$68
+        sta TIM2BKUP
+        sta TIM2CNT
+        lda #$18
+        sta TIM0CTLA
+        lda #$1F
+        sta TIM2CTLA
+.endif
 
         lda #$01
         sta suite_progress
