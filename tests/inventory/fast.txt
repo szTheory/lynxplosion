@@ -249,6 +249,14 @@ suite.timers.result_controls	suite
 suite.timers.strict_comparison_controls	suite
 suite.timers.video_revisit	suite
 suite.timers.video_revisit_controls	suite
+suite.timers2.observation.lynx1	suite
+suite.timers2.observation.lynx2	suite
+suite.uart.observation.lynx1	suite
+suite.uart.observation.lynx2	suite
+suite.uart2.observation.lynx1	suite
+suite.uart2.observation.lynx2	suite
+suite.uart3.observation.lynx1	suite
+suite.uart3.observation.lynx2	suite
 suzy.arithmetic	suzy
 suzy.busy_wait	suzy
 suzy.coarse_deadline	suzy

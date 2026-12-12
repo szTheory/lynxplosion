@@ -42,6 +42,9 @@ enum {
     SERIAL_GROUPS_MAX = 6,
     SERIAL_STATUS_MAX = 10,
     SERIAL_TIMING_SAMPLES = 6,
+    SERIAL_DEBUG_WRITES_MAX = 64,
+    SERIAL_TX_ROWS_MAX = 65536,
+    SERIAL_TICK_MAX = 10000000,
     SERIAL_LABEL_MAX = 32,
     SERIAL_FIELD_MAX = 16,
     SOURCE_TICK_MIN = 256,
@@ -65,8 +68,8 @@ enum {
 };
 
 typedef struct suite_symbols {
-    uint32_t value[15];
-    uint8_t found[15];
+    uint32_t value[17];
+    uint8_t found[17];
 } suite_symbols;
 
 typedef struct suite_oracle {
@@ -157,6 +160,11 @@ typedef struct suite_serial_oracle {
     uint8_t timing_sample_value[SERIAL_TIMING_SAMPLES];
 } suite_serial_oracle;
 
+typedef struct suite_serial_debug_write {
+    uint64_t tick;
+    uint8_t value;
+} suite_serial_debug_write;
+
 typedef struct page_mode_oracle {
     char revision[41];
     char main_sha256[65];
@@ -224,11 +232,12 @@ typedef struct atomic_output {
     char final_path[4096];
 } atomic_output;
 
-static const char *const symbol_names[15] = {
+static const char *const symbol_names[17] = {
     "suite_entry", "suite_test_entry", "_g_results", "suite_result_end",
     "suite_progress", "suite_model", "suite_done", "suite_end",
     "_run_tests", "suite_first_test", "suite_first_mapped", "suite_probe_result",
-    "suite_test_return", "suite_after_tests", "suite_idle"
+    "suite_test_return", "suite_after_tests", "suite_idle",
+    "suite_debug_begin", "suite_debug_end"
 };
 
 static int fail(const char *reason)
@@ -1463,7 +1472,9 @@ static int symbol_target(const char *name)
 {
     size_t i;
     if (name[0] == '.') name++;
-    for (i = 0u; i < 15u; i++) if (strcmp(name, symbol_names[i]) == 0) return (int)i;
+    for (i = 0u; i < sizeof symbol_names / sizeof symbol_names[0]; i++) {
+        if (strcmp(name, symbol_names[i]) == 0) return (int)i;
+    }
     return -1;
 }
 
@@ -2026,6 +2037,56 @@ static int verify_serial_oracle_sources(const suite_serial_oracle *oracle)
             file_sha256(path, actual) != 0 || strcmp(actual, hashes[i]) != 0) {
             return fail("serial oracle: fixture recipe mismatch");
         }
+    }
+    return 0;
+}
+
+static int verify_serial_build_identity(const char *directory, const char *oracle_path,
+                                        const suite_serial_oracle *oracle,
+                                        char bll_sha[65], char labels_sha[65], char oracle_sha[65])
+{
+    char path[4096];
+    char expected[128];
+    char actual[65];
+    char filename[32];
+    if (snprintf(filename, sizeof filename, "%s.bll", oracle->suite) >= (int)sizeof filename ||
+        checked_join(path, sizeof path, directory, filename) != 0 || file_sha256(path, bll_sha) != 0 ||
+        checked_join(path, sizeof path, directory, "build-record.txt") != 0) {
+        return fail("serial build identity is incomplete");
+    }
+    if (record_value(path, "suite", expected, sizeof expected) != 0 || strcmp(expected, oracle->suite) != 0 ||
+        record_value(path, "lynx_tests_revision", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->revision) != 0 ||
+        record_value(path, "lynx_tests_pin", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->archive) != 0 ||
+        record_value(path, "lynx_main_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->main_sha256) != 0 ||
+        record_value(path, "lynx_assembly_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->assembly_sha256) != 0 ||
+        record_value(path, "license_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->license_sha256) != 0 ||
+        record_value(path, "manifest_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->manifest_sha256) != 0 ||
+        record_value(path, "wrapper_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->wrapper_sha256) != 0 ||
+        record_value(path, "linker_layout_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, oracle->layout_sha256) != 0 ||
+        record_value(path, "object_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, bll_sha) != 0 ||
+        record_value(path, "oracle_sha256", expected, sizeof expected) != 0 ||
+        file_sha256(oracle_path, oracle_sha) != 0 || strcmp(expected, oracle_sha) != 0) {
+        return fail("serial build record does not bind the pinned suite and oracle");
+    }
+    if (snprintf(filename, sizeof filename, "%s.lbl", oracle->suite) >= (int)sizeof filename ||
+        checked_join(path, sizeof path, directory, filename) != 0 || file_sha256(path, labels_sha) != 0 ||
+        checked_join(path, sizeof path, directory, "build-record.txt") != 0 ||
+        record_value(path, "labels_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, labels_sha) != 0 ||
+        checked_join(path, sizeof path, directory, "serial-tests.manifest") != 0 ||
+        file_sha256(path, actual) != 0 || strcmp(actual, oracle->manifest_sha256) != 0 ||
+        checked_join(path, sizeof path, directory, "NOTICE") != 0 ||
+        file_sha256(path, actual) != 0 || strcmp(actual, oracle->license_sha256) != 0) {
+        return fail("serial build artifacts do not match the source identity");
     }
     return 0;
 }
@@ -3482,6 +3543,7 @@ static const char *stop_name(lynx_stop_reason stop)
         case LYNX_STOP_UNAVAILABLE: return "unavailable";
         case LYNX_STOP_UNDEFINED: return "undefined";
         case LYNX_STOP_HALT: return "halt";
+        case LYNX_STOP_OUTPUT: return "output";
         default: return "unknown";
     }
 }
@@ -4692,8 +4754,8 @@ static int run_math_memio(const char *suite_name, const char *profile,
         goto done;
     }
     initial_cpu = instance.machine->cpu;
-    while (total_consumed < SOURCE_TICK_MAX) {
-        uint64_t budget = SOURCE_TICK_MAX - total_consumed;
+    while (total_consumed < SERIAL_TICK_MAX) {
+        uint64_t budget = SERIAL_TICK_MAX - total_consumed;
         uint64_t used = 0u, before = 0u, after = 0u;
         if (budget > 10000u) budget = 10000u;
         if (lynx_guest_ticks(instance.machine, &before) != LYNX_OK ||
@@ -6558,6 +6620,615 @@ done:
     return result;
 }
 
+static int serial_symbol_layout(const char *labels, size_t labels_length,
+                                const uint8_t *bll, size_t bll_length,
+                                const suite_serial_oracle *oracle, suite_symbols *symbols)
+{
+    const uint32_t extent = oracle->result_count != 0u ? oracle->result_count : oracle->status_count;
+    uint32_t return_offset;
+    uint32_t after_offset;
+    uint32_t idle_offset;
+    if (parse_symbols(labels, labels_length, symbols) != 0 || ranges_valid(symbols, extent) != 0 ||
+        symbols->found[12] == 0u || symbols->found[13] == 0u ||
+        symbols->value[1] != symbols->value[8] || symbols->value[12] < 0x01F7u ||
+        symbols->value[13] < symbols->value[0] + 3u || symbols->value[13] >= symbols->value[7] ||
+        symbols->value[7] < BLL_HEADER_SIZE ||
+        symbols->value[7] - 0x01F6u != bll_length) {
+        return fail("serial symbols or result extent are invalid");
+    }
+    /* The pinned wrapper does not export suite_idle. Its ten-byte post-return
+       gate ends at the address derived from suite_after_tests, which is also
+       the guest PC after the sentinel store completes. */
+    symbols->value[14] = symbols->value[13] + 10u;
+    symbols->found[14] = 1u;
+    if (symbols->value[14] >= symbols->value[7]) return fail("serial return idle address is outside the BLL");
+    if (strcmp(oracle->suite, "timers2") == 0) {
+        const uint32_t debug_begin = symbols->value[15];
+        const uint32_t debug_end = symbols->value[16];
+        if (symbols->found[15] == 0u || symbols->found[16] == 0u ||
+            debug_begin < SUITE_BSS_START || debug_end - debug_begin != SERIAL_STATUS_MAX ||
+            debug_end > SUITE_BSS_END || debug_begin < symbols->value[3] ||
+            symbols->value[4] < debug_end || symbols->value[5] <= symbols->value[4] ||
+            symbols->value[6] <= symbols->value[5]) {
+            return fail("timers2 debug or completion symbols are invalid");
+        }
+    } else if (symbols->found[15] != 0u || symbols->found[16] != 0u) {
+        return fail("UART build unexpectedly exports timers2 debug symbols");
+    }
+    return_offset = symbols->value[12] - 0x01F6u;
+    after_offset = symbols->value[13] - 0x01F6u;
+    idle_offset = symbols->value[14] - 0x01F6u;
+    if (return_offset >= bll_length || after_offset < 3u || after_offset + 9u >= bll_length ||
+        idle_offset + 2u >= bll_length || bll[return_offset] != 0x60u ||
+        bll[after_offset - 3u] != 0x20u ||
+        bll[after_offset - 2u] != (uint8_t)symbols->value[8] ||
+        bll[after_offset - 1u] != (uint8_t)(symbols->value[8] >> 8) ||
+        bll[after_offset] != 0xA9u || bll[after_offset + 1u] != 0x08u ||
+        bll[after_offset + 2u] != 0x8Du ||
+        bll[after_offset + 3u] != (uint8_t)symbols->value[4] ||
+        bll[after_offset + 4u] != (uint8_t)(symbols->value[4] >> 8) ||
+        bll[after_offset + 5u] != 0xA9u || bll[after_offset + 6u] != 0xA5u ||
+        bll[after_offset + 7u] != 0x8Du ||
+        bll[after_offset + 8u] != (uint8_t)symbols->value[6] ||
+        bll[after_offset + 9u] != (uint8_t)(symbols->value[6] >> 8) ||
+        bll[idle_offset] != 0x4Cu || bll[idle_offset + 1u] != (uint8_t)symbols->value[14] ||
+        bll[idle_offset + 2u] != (uint8_t)(symbols->value[14] >> 8)) {
+        return fail("serial suite return witness differs from its linked wrapper");
+    }
+    return 0;
+}
+
+static int serial_drain_tx(lynx_machine *machine, lynx_uart_tx_row *rows,
+                           size_t *total, uint64_t guest_ticks)
+{
+    static const uint8_t zero_reserved[sizeof rows[0].reserved] = {0u};
+    const size_t remaining = SERIAL_TX_ROWS_MAX - *total;
+    const size_t capacity = remaining < LYNX_UART_TX_CAPACITY ? remaining : LYNX_UART_TX_CAPACITY;
+    size_t count = 0u;
+    if (lynx_uart_drain_tx(machine, rows + *total, capacity, &count) != LYNX_OK ||
+        count > capacity) {
+        return fail("serial TX observation could not be drained within its bound");
+    }
+    for (size_t i = *total; i < *total + count; i++) {
+        const lynx_uart_tx_row *row = &rows[i];
+        if (row->tick == 0u || row->tick > guest_ticks ||
+            (i != 0u && row->tick <= rows[i - 1u].tick) ||
+            (row->flags & (uint8_t)~(LYNX_UART_TX_FLAG_NINTH | LYNX_UART_TX_FLAG_BREAK)) != 0u ||
+            ((row->flags & LYNX_UART_TX_FLAG_BREAK) != 0u &&
+             (row->flags != LYNX_UART_TX_FLAG_BREAK || row->byte != 0u)) ||
+            memcmp(row->reserved, zero_reserved, sizeof row->reserved) != 0) {
+            return fail("serial TX observation has a malformed row or tick order");
+        }
+    }
+    *total += count;
+    return 0;
+}
+
+static int write_serial_raw(const char *path, const suite_serial_oracle *oracle,
+                            const char *profile, const char *timing_policy,
+                            const char *command_mode,
+                            const char *observation,
+                            int first_serctl_seen, int first_serctl_mapped,
+                            int first_wrapper_state_valid, uint8_t first_serctl_value,
+                            uint64_t first_serctl_tick, int guest_return,
+                            uint64_t guest_ticks, uint8_t progress, uint8_t done,
+                            const uint8_t *results, const uint8_t *debug,
+                            const suite_serial_debug_write *debug_writes,
+                            uint32_t debug_write_count,
+                            const lynx_uart_tx_row *tx_rows, size_t tx_count)
+{
+    atomic_output output = {0};
+    FILE *file;
+    size_t i;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "schema\tlynx-serial-suite-raw-v1\nsuite\t%s\nmachine_profile\t%s\nprofile_input\t%s\n"
+        "timing_policy\t%s\ncommand_mode\t%s\nobservation\t%s\nfirst_mapped_serctl\t%s\n"
+        "first_serctl_mapctl\t%s\nfirst_wrapper_state\t%s\n"
+        "first_serctl_value\t%02x\nfirst_serctl_tick\t%" PRIu64 "\nguest_return\t%s\n"
+        "guest_ticks\t%" PRIu64 "\ntick_min\t%u\ntick_max\t%u\n"
+        "progress\t%u\ndone\t%02x\n",
+        oracle->suite, profile, profile, timing_policy, command_mode, observation,
+        first_serctl_seen != 0 ? "observed" : "missing",
+        first_serctl_mapped != 0 ? "0c" : "invalid",
+        first_wrapper_state_valid != 0 ? "valid" : "invalid",
+        first_serctl_value, first_serctl_tick,
+        guest_return != 0 ? "observed" : "not-observed", guest_ticks,
+        SOURCE_TICK_MIN, SERIAL_TICK_MAX, (unsigned)progress, (unsigned)done);
+    if (oracle->result_count != 0u) {
+        (void)fprintf(file, "result_count\t%u\n", (unsigned)oracle->result_count);
+        for (i = 0u; i < oracle->result_count; i++) {
+            (void)fprintf(file, "result\t%zu\t%s\t%02x\n", i,
+                          serial_result_kind_name(oracle->result_kind[i]), results[i]);
+        }
+    } else {
+        (void)fprintf(file, "status_count\t%u\ndebug_count\t%u\n",
+                      (unsigned)oracle->status_count, (unsigned)oracle->debug_count);
+        for (i = 0u; i < oracle->status_count; i++) {
+            (void)fprintf(file, "status\t%zu\t%s\t%02x\n", i,
+                          oracle->status_name[i], results[i]);
+            (void)fprintf(file, "debug\t%zu\t%s\t%02x\n", i,
+                          oracle->debug_name[i], debug[i]);
+        }
+        (void)fprintf(file, "debug_write_count\t%" PRIu32 "\n", debug_write_count);
+        for (i = 0u; i < debug_write_count; i++) {
+            (void)fprintf(file, "debug_write\t%zu\t%" PRIu64 "\t%02x\n",
+                          i, debug_writes[i].tick, debug_writes[i].value);
+        }
+    }
+    (void)fprintf(file, "tx_count\t%zu\n", tx_count);
+    for (i = 0u; i < tx_count; i++) {
+        (void)fprintf(file,
+            "tx\t%zu\t%" PRIu64 "\t%02x\t%02x\t%02x%02x%02x%02x%02x%02x\n",
+            i, tx_rows[i].tick, tx_rows[i].byte, tx_rows[i].flags,
+            tx_rows[i].reserved[0], tx_rows[i].reserved[1], tx_rows[i].reserved[2],
+            tx_rows[i].reserved[3], tx_rows[i].reserved[4], tx_rows[i].reserved[5]);
+    }
+    if (atomic_output_commit(&output) != 0) return fail("cannot close serial raw observation");
+    return 0;
+}
+
+static int serial_expected_matches(const suite_serial_oracle *oracle, size_t row,
+                                   uint8_t value)
+{
+    size_t i;
+    for (i = 0u; i < oracle->result_value_count[row]; i++) {
+        if (oracle->result_values[row][i] == value) return 1;
+    }
+    return 0;
+}
+
+static int write_serial_comparison(const char *path, const suite_serial_oracle *oracle,
+                                   const char *observation, const uint8_t *results,
+                                   const suite_serial_debug_write *debug_writes,
+                                   uint32_t debug_write_count, uint32_t *agreements,
+                                   uint32_t *strict_mismatches)
+{
+    atomic_output output = {0};
+    FILE *file;
+    uint32_t accepted_rows = 0u;
+    uint32_t mismatch_rows = 0u;
+    const int complete = strcmp(observation, "complete") == 0;
+    size_t i;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "schema\tlynx-serial-source-comparison-v1\nsuite\t%s\nobservation\t%s\n",
+        oracle->suite, observation);
+    if (oracle->result_count != 0u) {
+        for (i = 0u; i < oracle->result_count; i++) {
+            const uint8_t kind = oracle->result_kind[i];
+            const int checked = kind == SERIAL_RESULT_CHECKED;
+            const int accepted = checked != 0 && complete != 0 &&
+                                 serial_expected_matches(oracle, i, results[i]);
+            const char *status = complete == 0 ? "not-compared-incomplete" :
+                                 checked == 0 ? "unscoped" :
+                                 accepted != 0 ? "source-accepted" : "source-mismatch";
+            (void)fprintf(file, "result\t%zu\t%02x\t%s\t%s\tEXPECT(", i,
+                          results[i], serial_result_kind_name(kind),
+                          oracle->result_group_name[i][0] != '\0' &&
+                          strcmp(oracle->result_group_name[i], "-") != 0 ?
+                              oracle->result_group_name[i] : "-");
+            for (size_t j = 0u; j < oracle->result_value_count[i]; j++) {
+                if (j != 0u) (void)fputc(',', file);
+                (void)fprintf(file, "%02x", oracle->result_values[i][j]);
+            }
+            (void)fprintf(file, ")\t%s\n", status);
+            if (checked != 0 && complete != 0) {
+                if (accepted != 0) accepted_rows++;
+                else {
+                    mismatch_rows++;
+                    (void)fprintf(file, "strict-mismatch\t%zu\t%02x\n", i, results[i]);
+                }
+            }
+        }
+    } else {
+        for (i = 0u; i < oracle->status_count; i++) {
+            const int accepted = complete != 0 && results[i] == oracle->status_value[i];
+            const char *status = complete == 0 ? "not-compared-incomplete" :
+                                 accepted != 0 ? "source-accepted" : "source-mismatch";
+            (void)fprintf(file, "status\t%zu\t%s\t%02x\t%02x\t%s\n", i,
+                          oracle->status_name[i], results[i], oracle->status_value[i], status);
+            if (complete != 0) {
+                if (accepted != 0) accepted_rows++;
+                else {
+                    mismatch_rows++;
+                    (void)fprintf(file, "strict-mismatch-status\t%zu\t%02x\n", i, results[i]);
+                }
+            }
+        }
+        for (i = 0u; i < oracle->timing_sample_count; i++) {
+            const int present = i < debug_write_count;
+            const uint8_t value = present != 0 ? debug_writes[i].value : 0u;
+            char observed[3];
+            const int accepted = present != 0 && complete != 0 &&
+                                 (value == oracle->timing_sample_control[0] ||
+                                  value == oracle->timing_sample_control[1]);
+            const char *status = complete == 0 ? "not-compared-incomplete" :
+                                 present == 0 ? "missing" :
+                                 accepted != 0 ? "source-accepted" : "source-mismatch";
+            if (present != 0) (void)snprintf(observed, sizeof observed, "%02x", value);
+            else (void)snprintf(observed, sizeof observed, "--");
+            (void)fprintf(file,
+                "timing_sample\t%zu\t%s\t%s\t%s\tEXPECT(%02x,%02x)\t%s\n",
+                i, oracle->timing_sample_register[i],
+                oracle->timing_sample_operation[i] == 1u ? "read" : "write",
+                observed, oracle->timing_sample_control[0], oracle->timing_sample_control[1], status);
+            if (complete != 0) {
+                if (accepted != 0) accepted_rows++;
+                else {
+                    mismatch_rows++;
+                    (void)fprintf(file, "strict-mismatch-timing\t%zu\t%02x\n", i, value);
+                }
+            }
+        }
+        if (complete != 0 && debug_write_count != oracle->timing_sample_count) {
+            mismatch_rows++;
+            (void)fprintf(file, "strict-mismatch-timing-write-count\t%" PRIu32
+                          "\texpected\t%u\n", debug_write_count,
+                          (unsigned)oracle->timing_sample_count);
+        }
+        for (i = oracle->timing_sample_count; i < debug_write_count; i++) {
+            (void)fprintf(file, "timing_extra\t%zu\t%02x\t%s\n", i,
+                          debug_writes[i].value,
+                          complete != 0 ? "strict-mismatch" : "not-compared-incomplete");
+            if (complete != 0) mismatch_rows++;
+        }
+    }
+    (void)fprintf(file, "source_agreements\t%" PRIu32 "\nstrict_mismatch_count\t%" PRIu32 "\n"
+                       "comparison\t%s\n",
+                  accepted_rows, mismatch_rows,
+                  complete == 0 ? "not-run" : mismatch_rows == 0u ? "strict-match" : "strict-mismatch");
+    if (atomic_output_commit(&output) != 0) return fail("cannot close serial source comparison");
+    *agreements = accepted_rows;
+    *strict_mismatches = mismatch_rows;
+    return 0;
+}
+
+static int write_serial_run_record(const char *path, const suite_serial_oracle *oracle,
+                                   const char *profile, const char *timing_policy,
+                                   const char *command_mode,
+                                   const char *observation,
+                                   const char *stop, int first_serctl_seen,
+                                   int first_serctl_mapped, int first_wrapper_state_valid,
+                                   uint8_t first_serctl_value, uint64_t first_serctl_tick,
+                                   int guest_return, uint64_t guest_ticks, uint8_t progress,
+                                   uint8_t done, uint8_t model, uint8_t probe,
+                                   uint32_t runtime_pc, uint32_t runtime_stack,
+                                   size_t tx_count, uint32_t debug_write_count,
+                                   uint32_t agreements, uint32_t strict_mismatches,
+                                   const char *bll_sha, const char *labels_sha,
+                                   const char *oracle_sha, const char *raw_sha,
+                                   const char *comparison_sha)
+{
+    atomic_output output = {0};
+    FILE *file;
+    const int detected_model = probe_model(probe, model);
+    const uint32_t result_extent = oracle->result_count != 0u ?
+                                       oracle->result_count : oracle->status_count;
+    const uint32_t meaningful_count = oracle->result_count != 0u ?
+                                          oracle->meaningful : oracle->status_count;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "schema=lynx-serial-suite-run-v1\nsuite=%s\nmachine_profile=%s\nprofile_input=%s\n"
+        "timing_policy=%s\nuart_feature=enabled\ncommand_mode=%s\nobservation=%s\nstop=%s\n"
+        "first_mapped_serctl=%s\nfirst_serctl_mapctl=%s\nfirst_wrapper_state=%s\n"
+        "first_serctl_value=%02x\nfirst_serctl_tick=%" PRIu64 "\n"
+        "guest_return=%s\nticks_observed=%" PRIu64 "\ntick_min=%u\ntick_max=%u\n"
+        "guest_progress=%u\ncompletion_sentinel=%02x\nmodel_marker=%02x\nprobe_byte=%02x\n"
+        "detected_model=%s\nruntime_pc=%04x\nruntime_stack=%02x\n"
+        "source_main_sha256=%s\nsource_assembly_sha256=%s\nlicense_sha256=%s\n"
+        "manifest_sha256=%s\nwrapper_sha256=%s\nlayout_sha256=%s\n"
+        "bll_sha256=%s\nlabels_sha256=%s\noracle_sha256=%s\nraw_results_sha256=%s\n"
+        "comparison_sha256=%s\nresult_extent=%" PRIu32 "\nmeaningful_count=%" PRIu32 "\n"
+        "tx_rows=%zu\ndebug8_writes=%" PRIu32 "\nsource_agreements=%" PRIu32 "\n"
+        "strict_mismatch_count=%" PRIu32 "\nstrict_comparison=%s\n"
+        "hardware_accuracy=unverified\nprofile_qualification=unresolved\n",
+        oracle->suite, profile, profile, timing_policy, command_mode, observation, stop,
+        first_serctl_seen != 0 ? "observed" : "missing",
+        first_serctl_mapped != 0 ? "0c" : "invalid",
+        first_wrapper_state_valid != 0 ? "valid" : "invalid", first_serctl_value,
+        first_serctl_tick, guest_return != 0 ? "observed" : "not-observed", guest_ticks,
+        SOURCE_TICK_MIN, SERIAL_TICK_MAX, (unsigned)progress, (unsigned)done,
+        (unsigned)model, (unsigned)probe,
+        detected_model < 0 ? "unknown" : profile_label((unsigned)detected_model),
+        runtime_pc, runtime_stack, oracle->main_sha256, oracle->assembly_sha256,
+        oracle->license_sha256, oracle->manifest_sha256, oracle->wrapper_sha256,
+        oracle->layout_sha256, bll_sha, labels_sha, oracle_sha, raw_sha, comparison_sha,
+        result_extent, meaningful_count, tx_count, debug_write_count, agreements,
+        strict_mismatches,
+        strcmp(observation, "complete") != 0 ? "not-run" :
+            strict_mismatches == 0u ? "match" : "mismatch");
+    if (atomic_output_commit(&output) != 0) return fail("cannot close serial run record");
+    return 0;
+}
+
+static int run_serial_observation(const char *suite_name, const char *profile,
+                                 const char *directory, int strict_mode)
+{
+    char oracle_path[4096], bll_path[4096], labels_path[4096];
+    char raw_path[4096], comparison_path[4096], record_path[4096];
+    char filename[96], output_key[96];
+    char bll_sha[65], labels_sha[65], oracle_sha[65], raw_sha[65], comparison_sha[65];
+    uint8_t *bll = NULL;
+    char *labels = NULL;
+    size_t bll_length = 0u, labels_length = 0u;
+    size_t tx_count = 0u;
+    unsigned profile_number;
+    uint32_t machine_profile;
+    uint32_t timing_policy;
+    const char *timing_policy_name;
+    const char *command_mode = strict_mode != 0 ? "strict" : "observe";
+    uint64_t total_consumed = 0u, guest_ticks = 0u;
+    uint64_t first_serctl_tick = 0u;
+    uint8_t first_serctl_value = 0u;
+    uint8_t results[SERIAL_RESULTS_MAX] = {0u};
+    uint8_t debug[SERIAL_STATUS_MAX] = {0u};
+    suite_serial_debug_write debug_writes[SERIAL_DEBUG_WRITES_MAX];
+    uint32_t debug_write_count = 0u;
+    uint32_t agreements = 0u, strict_mismatches = 0u;
+    uint8_t progress = 0u, done = 0u, model = 0u, probe = 0u;
+    uint32_t runtime_pc = 0u, runtime_stack = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    lynx_watch_event event;
+    lynx_identity identity;
+    suite_serial_oracle oracle;
+    suite_symbols symbols;
+    machine_instance instance = {0};
+    lynx_uart_tx_row *tx_rows = NULL;
+    uint32_t result_extent;
+    uint32_t serial_debug_address = 0u;
+    uint32_t completion_address;
+    size_t watch_address = 0u, watch_length = 0u;
+    int first_serctl_seen = 0;
+    int first_serctl_mapped = 0;
+    int first_wrapper_state_valid = 0;
+    int complete = 0;
+    int unexpected_stop = 0;
+    int completion_witness_valid = 0;
+    int result = 1;
+
+    if (profile_index(profile, &profile_number) != 0 ||
+        validate_owned_output_directory(directory) != 0 ||
+        checked_join(oracle_path, sizeof oracle_path, directory, "serial-tests.oracle") != 0 ||
+        parse_serial_oracle(oracle_path, &oracle) != 0 ||
+        strcmp(oracle.suite, suite_name) != 0 ||
+        verify_serial_oracle_sources(&oracle) != 0 ||
+        verify_serial_build_identity(directory, oracle_path, &oracle,
+                                     bll_sha, labels_sha, oracle_sha) != 0) {
+        return fail("serial observation source/build identity or suite selection is invalid");
+    }
+    machine_profile = profile_number == 0u ? LYNX_PROFILE_LYNX1 : LYNX_PROFILE_LYNX2;
+    timing_policy = strcmp(oracle.suite, "timers2") == 0 ?
+                        LYNX_TIMING_POLICY_VIDEO_POLICY2 : LYNX_TIMING_POLICY_LEGACY_FLAT5;
+    timing_policy_name = timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2 ?
+                             "video-policy2" : "legacy-flat5";
+    result_extent = oracle.result_count != 0u ? oracle.result_count : oracle.status_count;
+    if (snprintf(filename, sizeof filename, "%s.bll", suite_name) >= (int)sizeof filename ||
+        checked_join(bll_path, sizeof bll_path, directory, filename) != 0 ||
+        snprintf(filename, sizeof filename, "%s.lbl", suite_name) >= (int)sizeof filename ||
+        checked_join(labels_path, sizeof labels_path, directory, filename) != 0 ||
+        snprintf(output_key, sizeof output_key, "serial-%s-%s", suite_name, profile) >= (int)sizeof output_key ||
+        snprintf(filename, sizeof filename, "raw-results-%s.tsv", output_key) >= (int)sizeof filename ||
+        checked_join(raw_path, sizeof raw_path, directory, filename) != 0 ||
+        snprintf(filename, sizeof filename, "comparison-%s.tsv", output_key) >= (int)sizeof filename ||
+        checked_join(comparison_path, sizeof comparison_path, directory, filename) != 0 ||
+        snprintf(filename, sizeof filename, "run-record-%s.txt", output_key) >= (int)sizeof filename ||
+        checked_join(record_path, sizeof record_path, directory, filename) != 0 ||
+        read_file(bll_path, &bll, &bll_length, 65536u) != 0 ||
+        read_text(labels_path, &labels, &labels_length, 16384u) != 0 ||
+        serial_symbol_layout(labels, labels_length, bll, bll_length, &oracle, &symbols) != 0 ||
+        clear_old_outputs(directory, output_key) != 0) {
+        (void)fail("serial linked guest or output path validation failed");
+        goto done;
+    }
+    if (machine_create_selected(&instance, bll, bll_length, machine_profile,
+                                timing_policy, LYNX_MACHINE_UART) != 0 ||
+        lynx_get_identity(instance.machine, &identity) != LYNX_OK ||
+        identity.has_content != 1u || identity.content_format != LYNX_CONTENT_BS93 ||
+        identity.startup_tier != LYNX_STARTUP_A || identity.entry_addr != symbols.value[0] ||
+        identity.object_len != bll_length || identity.timing_policy != timing_policy ||
+        instance.machine->cfg.profile != machine_profile ||
+        instance.machine->cfg.timing_policy != timing_policy ||
+        instance.machine->feature_flags != LYNX_MACHINE_UART || instance.machine->guest_ticks != 0u) {
+        (void)fail("serial observation did not initialize a fresh UART-enabled machine with its suite policy");
+        goto done;
+    }
+    {
+        lynx__sha256 sha;
+        uint8_t digest[32];
+        char actual[65];
+        lynx__sha256_init(&sha);
+        lynx__sha256_update(&sha, bll, bll_length);
+        lynx__sha256_final(&sha, digest);
+        lynx__sha256_hex(digest, actual);
+        if (strcmp(actual, bll_sha) != 0 ||
+            memcmp(identity.content_sha256, digest, sizeof digest) != 0) {
+            (void)fail("serial public BLL content identity does not match its verified artifact");
+            goto done;
+        }
+    }
+    completion_address = symbols.value[6];
+    if (strcmp(oracle.suite, "timers2") == 0) {
+        serial_debug_address = symbols.value[15] + 8u;
+        if (serial_debug_address >= completion_address ||
+            completion_address >= LYNX_ADDRESS_SPACE) {
+            (void)fail("timers2 debug byte 8 does not precede the completion sentinel");
+            goto done;
+        }
+        watch_address = serial_debug_address;
+        watch_length = (size_t)(completion_address - serial_debug_address) + 1u;
+    } else {
+        watch_address = completion_address;
+        watch_length = 1u;
+    }
+    tx_rows = malloc((size_t)SERIAL_TX_ROWS_MAX * sizeof *tx_rows);
+    if (tx_rows == NULL || lynx_watch_configure(instance.machine, 0xFD8Cu, 1u) != LYNX_OK) {
+        (void)fail("serial runner could not allocate bounded TX storage or arm the SERCTL watch");
+        goto done;
+    }
+    while (total_consumed < SERIAL_TICK_MAX) {
+        uint64_t budget = SERIAL_TICK_MAX - total_consumed;
+        uint64_t used = 0u, before = 0u, after = 0u;
+        size_t tx_before = tx_count;
+        if (budget > 10000u) budget = 10000u;
+        if (lynx_guest_ticks(instance.machine, &before) != LYNX_OK ||
+            lynx_advance(instance.machine, budget, &used, &stop) != LYNX_OK || used > budget ||
+            lynx_guest_ticks(instance.machine, &after) != LYNX_OK || after < before ||
+            after - before != used || after > SERIAL_TICK_MAX) {
+            (void)fail("serial bounded guest advance or tick accounting failed");
+            goto done;
+        }
+        total_consumed += used;
+        guest_ticks = after;
+        if (serial_drain_tx(instance.machine, tx_rows, &tx_count, guest_ticks) != 0) goto done;
+        if (stop == LYNX_STOP_WATCH) {
+            if (lynx_watch_get(instance.machine, &event) != LYNX_OK || event.hit != 1u ||
+                event.return_tick != after || event.return_tick != event.hit_tick + 1u) {
+                (void)fail("serial write watch did not match a committed guest write");
+                goto done;
+            }
+            if (first_serctl_seen == 0) {
+                uint8_t initial_progress = 0u;
+                uint8_t initial_done = 0u;
+                if (event.address != 0xFD8Cu ||
+                    lynx_read_memory(instance.machine, symbols.value[4], &initial_progress, 1u) != LYNX_OK ||
+                    lynx_read_memory(instance.machine, symbols.value[6], &initial_done, 1u) != LYNX_OK) {
+                    (void)fail("serial runner did not observe its first mapped SERCTL write");
+                    goto done;
+                }
+                first_serctl_seen = 1;
+                first_serctl_value = (uint8_t)event.value;
+                first_serctl_tick = event.hit_tick;
+                first_serctl_mapped = instance.machine->mapctl == 0x0Cu;
+                first_wrapper_state_valid = initial_progress == 1u && initial_done == 0u;
+                if (lynx_watch_configure(instance.machine, (uint32_t)watch_address,
+                                         watch_length) != LYNX_OK) {
+                    (void)fail("serial runner could not arm its completion/debug write range");
+                    goto done;
+                }
+                continue;
+            }
+            if (strcmp(oracle.suite, "timers2") == 0 &&
+                event.address == serial_debug_address) {
+                if (debug_write_count >= SERIAL_DEBUG_WRITES_MAX) {
+                    (void)fail("timers2 debug byte 8 exceeded the bounded write observation count");
+                    goto done;
+                }
+                debug_writes[debug_write_count].tick = event.hit_tick;
+                debug_writes[debug_write_count].value = (uint8_t)event.value;
+                debug_write_count++;
+            }
+            if (event.address == completion_address) {
+                if (event.value != 0xA5u) {
+                    (void)fail("serial completion sentinel write has an unexpected value");
+                    goto done;
+                }
+                complete = 1;
+                break;
+            }
+            if (lynx_watch_configure(instance.machine, (uint32_t)watch_address,
+                                     watch_length) != LYNX_OK) {
+                (void)fail("serial write watch could not be rearmed");
+                goto done;
+            }
+            continue;
+        }
+        if (stop == LYNX_STOP_OUTPUT) {
+            if (tx_count == tx_before) {
+                (void)fail("serial OUTPUT stop did not expose a drainable TX record");
+                goto done;
+            }
+            continue;
+        }
+        if (stop != LYNX_STOP_BUDGET) {
+            unexpected_stop = 1;
+            break;
+        }
+        if (used == 0u || after <= before) {
+            (void)fail("serial guest made no bounded progress toward completion");
+            goto done;
+        }
+    }
+    if (lynx_read_memory(instance.machine, symbols.value[4], &progress, 1u) != LYNX_OK ||
+        lynx_read_memory(instance.machine, symbols.value[5], &model, 1u) != LYNX_OK ||
+        lynx_read_memory(instance.machine, symbols.value[6], &done, 1u) != LYNX_OK ||
+        lynx_read_memory(instance.machine, symbols.value[11], &probe, 1u) != LYNX_OK ||
+        lynx_read_memory(instance.machine, symbols.value[2], results, result_extent) != LYNX_OK ||
+        (strcmp(oracle.suite, "timers2") == 0 &&
+         lynx_read_memory(instance.machine, symbols.value[15], debug, SERIAL_STATUS_MAX) != LYNX_OK) ||
+        lynx_read_register(instance.machine, LYNX_REG_PC, &runtime_pc) != LYNX_OK ||
+        lynx_read_register(instance.machine, LYNX_REG_S, &runtime_stack) != LYNX_OK) {
+        (void)fail("serial guest result, debug, or return-state read failed");
+        goto done;
+    }
+    completion_witness_valid = complete != 0 && done == 0xA5u && progress == 8u &&
+                               guest_ticks >= SOURCE_TICK_MIN &&
+                               runtime_pc == symbols.value[14] && runtime_stack == 0xFFu;
+    {
+        const char *observation = completion_witness_valid != 0 ? "complete" :
+                                  complete != 0 ? "completion-invalid" :
+                                  unexpected_stop != 0 ? "unexpected-stop" : "bounded-incomplete";
+        if (write_serial_raw(raw_path, &oracle, profile, timing_policy_name,
+                             command_mode, observation,
+                             first_serctl_seen, first_serctl_mapped, first_wrapper_state_valid,
+                             first_serctl_value, first_serctl_tick,
+                             completion_witness_valid, guest_ticks, progress, done, results, debug,
+                             debug_writes, debug_write_count, tx_rows, tx_count) != 0 ||
+            write_serial_comparison(comparison_path, &oracle, observation, results,
+                                    debug_writes, debug_write_count,
+                                    &agreements, &strict_mismatches) != 0 ||
+            file_sha256(raw_path, raw_sha) != 0 || file_sha256(comparison_path, comparison_sha) != 0 ||
+            write_serial_run_record(record_path, &oracle, profile, timing_policy_name, command_mode,
+                                    observation, stop_name(stop),
+                                    first_serctl_seen, first_serctl_mapped, first_wrapper_state_valid,
+                                    first_serctl_value, first_serctl_tick,
+                                    completion_witness_valid, guest_ticks, progress, done, model, probe,
+                                    runtime_pc, runtime_stack, tx_count, debug_write_count,
+                                    agreements, strict_mismatches, bll_sha, labels_sha,
+                                    oracle_sha, raw_sha, comparison_sha) != 0) {
+            (void)fail("serial observation could not retain its raw, comparison, and run rows");
+            goto done;
+        }
+        printf("serial %s %s: suite=%s profile=%s timing_policy=%s"
+               " first_serctl=%s guest_return=%s ticks=%" PRIu64
+               " raw=retained comparison=%s agreements=%" PRIu32 " strict_mismatches=%" PRIu32
+               " tx=%zu debug8_writes=%" PRIu32 "\n",
+               command_mode, observation, suite_name, profile, timing_policy_name,
+               first_serctl_seen != 0 ? "observed" : "missing",
+               completion_witness_valid != 0 ? "observed" : "not-validated", guest_ticks,
+               completion_witness_valid == 0 ? "not-run" :
+                   strict_mismatches == 0u ? "match" : "mismatch",
+               agreements, strict_mismatches, tx_count, debug_write_count);
+        puts("hardware_accuracy=unverified profile_qualification=unresolved");
+        if (completion_witness_valid == 0) {
+            result = fail(unexpected_stop != 0 ?
+                          "serial guest stopped before its bounded return witness" :
+                          complete != 0 ? "serial completion sentinel lacked a valid guest-return witness" :
+                                          "serial guest did not return within the declared tick bound");
+        } else if (first_serctl_seen == 0 || first_serctl_mapped == 0 ||
+                   first_wrapper_state_valid == 0) {
+            result = fail("serial first SERCTL event or wrapper-start state was invalid");
+        } else if (probe_model(probe, model) != (int)profile_number) {
+            result = fail("serial observed machine profile evidence is invalid");
+        } else if (oracle.timing_sample_count != debug_write_count) {
+            result = fail("serial debug-write witness inventory is incomplete or malformed");
+        } else if (strict_mode != 0 && strict_mismatches != 0u) {
+            result = fail("serial source oracle comparison mismatch");
+        } else {
+            result = 0;
+        }
+    }
+done:
+    machine_destroy(&instance);
+    free(tx_rows);
+    free(labels);
+    free(bll);
+    return result;
+}
+
 static bool page_value_matches(const page_mode_oracle *oracle, size_t i, uint8_t byte)
 {
     return byte == oracle->values[i][0] ||
@@ -7304,6 +7975,10 @@ int main(int argc, char **argv)
         puts("math/memio oracle: exact source groups, meaningful rows and reserved extents valid");
         return 0;
     }
+    if (argc == 6 && (strcmp(argv[1], "observe") == 0 || strcmp(argv[1], "strict") == 0) &&
+        strcmp(argv[2], "serial") == 0) {
+        return run_serial_observation(argv[3], argv[4], argv[5], strcmp(argv[1], "strict") == 0);
+    }
     if (argc == 7 && strcmp(argv[1], "observe") == 0 && strcmp(argv[2], "math-memio") == 0) {
         return run_math_memio(argv[3], argv[4], argv[5], argv[6]);
     }
@@ -7475,6 +8150,8 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
         "usage: lynx-test-suites COMMAND ...\n"
+        "  observe serial SUITE PROFILE BUILDDIR\n"
+        "  strict serial SUITE PROFILE BUILDDIR\n"
         "  validate-serial-oracle ORACLE\n"
         "  serial-legacy-control PROFILE BUILDDIR\n"
         "  validate-page-mode-oracle ORACLE\n"

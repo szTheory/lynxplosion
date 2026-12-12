@@ -1,4 +1,4 @@
-# Headless public CPU, timer, page-mode, audio, math and memio suite evidence
+# Headless public CPU, timer, UART, page-mode, audio, math and memio suite evidence
 
 The `suite.cpu.lynx1` and `suite.cpu.lynx2` tests build the pinned `lynx-tests` sources, derive expected bytes from their checked-in `main.c` and `tests.s`, load the linked BS93 object through the public BLL API, and run the CPU suite in fresh machines. Each profile runs once with zeroed result/zero-page storage and once with a deterministic test-private seeded pattern. Raw guest bytes and their source-oracle comparisons are separate records. A match means those software observations agree for this build and selected profile input; it does not establish agreement with a physical Lynx or qualify a CPU hardware profile. The overall default profile remains `none`.
 
@@ -96,6 +96,13 @@ O1 remains open and the bytes do not qualify hardware profiles.
 | `lynx2` | 26,841 | `00` / `a2` | `00 00 52 06 01 02 80 02 30 bb 03 00 fe 01 01 01 00 00` |
 
 The private `--test-source-shape-only` option is used only by negative controls against temporary source copies. It tests grammar failures without changing production pin verification or the source identity chain used by normal runs.
+
+## UART and timer extensions
+
+The unchanged pinned `uart`, `uart2`, `uart3` and `timers2` guests
+execute with UART enabled on both named profiles. The observations report
+the exact source disagreements separately from successful guest return.
+[UART and timer observations](serial-suite-observations.md)
 
 ## Page-mode source build
 
