@@ -31,7 +31,7 @@ enum {
     LYNX_ERR_SIZE = 2,              /* buffer smaller than lynx_machine_size() */
     LYNX_ERR_ALIGNMENT = 3,         /* buffer not aligned to lynx_machine_align() */
     LYNX_ERR_RANGE = 4,             /* register id or address range out of bounds */
-    LYNX_ERR_STATE = 5,             /* machine not initialised, or no content loaded */
+    LYNX_ERR_STATE = 5,             /* machine state refuses the requested operation */
     LYNX_ERR_SNAPSHOT_INVALID = 6,  /* malformed, truncated or corrupted snapshot */
     LYNX_ERR_SNAPSHOT_VERSION = 7,  /* snapshot format version not supported */
     LYNX_ERR_SNAPSHOT_MISMATCH = 8, /* snapshot from another build, config or content */
@@ -154,6 +154,21 @@ typedef struct lynx_uart_tx_row {
     uint8_t reserved[6]; /* always zero */
 } lynx_uart_tx_row;
 
+/* Host-owned receive timeline rows are applied at their exact guest_tick.
+   The caller keeps the timeline and its cursor. No row buffer is retained. */
+#define LYNX_UART_RX_TIMELINE_CAPACITY 64u
+enum {
+    LYNX_UART_RX_FLAG_NINTH = 1u << 0,
+    LYNX_UART_RX_FLAG_FRAMING = 1u << 1,
+    LYNX_UART_RX_FLAG_BREAK = 1u << 2
+};
+typedef struct lynx_uart_rx_row {
+    uint64_t guest_tick;
+    uint8_t byte;
+    uint8_t flags; /* NINTH, FRAMING, and/or BREAK */
+    uint8_t reserved[6]; /* must be zero */
+} lynx_uart_rx_row;
+
 /* Size and alignment of the memory lynx_machine_init needs. Both are
    constant for a given build. */
 size_t lynx_machine_size(void);
@@ -185,6 +200,19 @@ lynx_status lynx_machine_init_ex(void *mem, size_t size, const lynx_config *cfg,
    saving a snapshot when the caller needs to retain already completed rows. */
 lynx_status lynx_uart_drain_tx(lynx_machine *m, lynx_uart_tx_row *out,
                                size_t capacity, size_t *count);
+
+/* Validate up to LYNX_UART_RX_TIMELINE_CAPACITY future/current host rows.
+   Rows must be strictly increasing and carry only supported flags. An empty
+   schedule is valid. The input span must be disjoint from the machine. */
+lynx_status lynx_uart_validate_rx_timeline(const lynx_machine *m,
+                                           const lynx_uart_rx_row *rows,
+                                           size_t count);
+
+/* Apply one row at the current guest tick. The caller advances to the row tick
+   with the half-open scheduler, validates its schedule, injects once and then
+   resumes from its cursor. Active receive frames and a second row at the same
+   current tick are refused with LYNX_ERR_STATE. */
+lynx_status lynx_uart_inject_rx(lynx_machine *m, const lynx_uart_rx_row *row);
 
 /* Marks the machine unusable. A NULL or already deinitialised machine is
    ignored. The caller still owns the memory. */

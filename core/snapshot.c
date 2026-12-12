@@ -45,8 +45,9 @@
    keeps format 9 stable as its selected feature records gain state.
    The profile is not in the payload: it is part of the header identity. The
    CPU request and wake_pending are derived state and are never stored; restore
-   recomputes them from CPU state and timer pending bits. Divider phase and
-   candidate deadlines derive from guest_ticks and timer controls. The event
+   recomputes them from CPU state, timer pending bits and the serial IRQ latch.
+   Divider phase and candidate deadlines derive from guest_ticks and timer
+   controls. The event
    cursor stores only whether an event at the current tick was already applied;
    its tick is reconstructed from guest_ticks. Older cursor timestamps are
    incidental bus history and are normalized away as guest time advances.
@@ -177,12 +178,12 @@ static uint64_t get_u64(const uint8_t *p)
    break), 4 TX
    frame phase (0 idle, 1..2 idle-start delay or stage 2..12 of an active
    frame), 5 TX Timer-4 /8 divider (0..7),
-   6 RX phase (0 idle, otherwise 1..15), 7 RX divider (0..7), 8 RX byte,
+   6 RX phase (0 idle, otherwise 1..11), 7 RX divider (0..7), 8 last RX byte,
    9 RX flags (ready, ninth bit, received break), 10 errors (parity, overrun,
    framing), 11 serial IRQ state (0 or 1), 12..13 received-break progress
    in bit periods (little-endian, 0..24), 14 break-active (0 or 1), and
-   15..63 reserved zero; byte 15 is reserved for a future current-tick RX
-   injection guard. Current phase 8 writes only the initial idle state. */
+   15 current-tick host-row guard, 16 active RX byte, 17 active RX flags,
+   18..25 active receive start tick, and 26..63 reserved zero. */
 void lynx__uart_snapshot_write(uint8_t out[LYNX__UART_SNAPSHOT_LEN],
                                const lynx__uart_state *uart)
 {
@@ -201,6 +202,10 @@ void lynx__uart_snapshot_write(uint8_t out[LYNX__UART_SNAPSHOT_LEN],
     out[11] = uart->irq;
     put_u16(out + 12, uart->break_progress);
     out[14] = uart->break_active;
+    out[15] = uart->rx_injected_tick_valid;
+    out[16] = uart->rx_active_byte;
+    out[17] = uart->rx_active_flags;
+    put_u64(out + 18, uart->rx_started_tick);
 }
 
 bool lynx__uart_snapshot_read(lynx__uart_state *uart,
@@ -222,14 +227,22 @@ bool lynx__uart_snapshot_read(lynx__uart_state *uart,
     candidate.irq = in[11];
     candidate.break_progress = get_u16(in + 12);
     candidate.break_active = in[14];
+    candidate.rx_injected_tick_valid = in[15];
+    candidate.rx_active_byte = in[16];
+    candidate.rx_active_flags = in[17];
+    candidate.rx_started_tick = get_u64(in + 18);
 
     if ((candidate.control & (uint8_t)~0xD7u) != 0u ||
         (candidate.tx_flags & (uint8_t)~0x0Fu) != 0u ||
         candidate.tx_phase > 12u || candidate.tx_divider > 7u ||
-        candidate.rx_phase > 15u || candidate.rx_divider > 7u ||
+        candidate.rx_phase > 11u || candidate.rx_divider > 7u ||
         (candidate.rx_flags & (uint8_t)~0x07u) != 0u ||
         (candidate.errors & (uint8_t)~0x07u) != 0u || candidate.irq > 1u ||
         candidate.break_progress > 24u || candidate.break_active > 1u ||
+        candidate.rx_injected_tick_valid > 1u ||
+        (candidate.rx_active_flags & (uint8_t)~0x07u) != 0u ||
+        ((candidate.rx_active_flags & LYNX_UART_RX_FLAG_BREAK) != 0u &&
+         candidate.rx_active_flags != LYNX_UART_RX_FLAG_BREAK) ||
         ((candidate.tx_flags & 0x02u) == 0u &&
          (candidate.tx_active != 0u || (candidate.tx_phase == 0u &&
           (candidate.tx_flags & 0x01u) != 0u) ||
@@ -242,13 +255,45 @@ bool lynx__uart_snapshot_read(lynx__uart_state *uart,
          (candidate.tx_phase < 2u || candidate.tx_phase > 12u ||
           ((candidate.tx_flags & 0x08u) != 0u &&
            (candidate.tx_active != 0u || (candidate.tx_flags & 0x04u) != 0u)))) ||
-        (candidate.rx_phase == 0u && candidate.rx_divider != 0u) ||
-        ((candidate.rx_flags & 0x01u) == 0u && candidate.rx_byte != 0u) ||
+        (candidate.rx_phase == 0u && candidate.break_active == 0u &&
+         candidate.rx_divider != 0u) ||
+        (candidate.rx_phase != 0u &&
+         (candidate.rx_active_flags & LYNX_UART_RX_FLAG_BREAK) != 0u) ||
+        (candidate.rx_phase == 0u &&
+         (candidate.rx_active_flags & LYNX_UART_RX_FLAG_BREAK) == 0u &&
+         (candidate.rx_active_byte != 0u || candidate.rx_active_flags != 0u ||
+          candidate.rx_started_tick != 0u)) ||
+        ((candidate.rx_active_flags & LYNX_UART_RX_FLAG_BREAK) != 0u &&
+         candidate.rx_active_byte != 0u) ||
         (candidate.break_active == 0u && candidate.break_progress != 0u) ||
-        !bytes_zero(in + 15, LYNX__UART_SNAPSHOT_LEN - 15u)) {
+        !bytes_zero(in + 26, LYNX__UART_SNAPSHOT_LEN - 26u)) {
         return false;
     }
     *uart = candidate;
+    return true;
+}
+
+bool lynx__uart_valid(const lynx__uart_state *uart, uint64_t ticks)
+{
+    const bool enabled_tx_ready = (uart->control & 0x80u) != 0u &&
+                                  (uart->tx_flags & 0x01u) == 0u;
+    const bool enabled_rx_ready = (uart->control & 0x40u) != 0u &&
+                                  (uart->rx_flags & 0x01u) != 0u;
+    if (uart->rx_started_tick > ticks) return false;
+    if (uart->rx_phase != 0u && uart->rx_phase > 11u) return false;
+    if (uart->rx_injected_tick_valid != 0u) {
+        if (uart->rx_started_tick != ticks || uart->rx_divider > 1u) return false;
+        const bool normal_frame = uart->rx_phase == 1u &&
+            (uart->rx_active_flags & LYNX_UART_RX_FLAG_BREAK) == 0u;
+        const bool external_break = uart->rx_phase == 0u &&
+            uart->rx_active_flags == LYNX_UART_RX_FLAG_BREAK &&
+            uart->break_progress == 0u;
+        if (!normal_frame && !external_break) return false;
+    }
+    if ((enabled_tx_ready || enabled_rx_ready) && uart->irq == 0u) return false;
+    if (uart->rx_phase == 0u && uart->break_active == 0u && uart->rx_divider != 0u) {
+        return false;
+    }
     return true;
 }
 
@@ -1026,7 +1071,8 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
             return LYNX_ERR_SNAPSHOT_MISMATCH;
         }
         const uint8_t *uart_record = extension + LYNX__SNAPSHOT_FEATURE_MASK_LEN;
-        if (!lynx__uart_snapshot_read(&uart_cand, uart_record)) {
+        if (!lynx__uart_snapshot_read(&uart_cand, uart_record) ||
+            !lynx__uart_valid(&uart_cand, ticks)) {
             return LYNX_ERR_SNAPSHOT_INVALID;
         }
         if ((expected_features & LYNX__SNAPSHOT_FEATURE_UART) == 0u) {
@@ -1072,7 +1118,8 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     m->suzy = suzy_cand;
     m->uart = uart_cand;
     m->bus_hold = bus_hold;
-    m->wake_pending = timer_cand.pending != 0u ? 1u : 0u;
+    m->wake_pending = timer_cand.pending != 0u ||
+                      lynx__uart_irq_pending(m) != 0u ? 1u : 0u;
     /* Every refusal check is above. Successful restore resumes guest state
        without carrying the host's previous debugger observation forward. */
     (void)lynx_watch_clear(m);

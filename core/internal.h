@@ -12,7 +12,7 @@
 #include "lynxplosion.h"
 
 /* Format 8 is the byte-for-byte legacy layout; format 9 appends the fixed
-   feature extension before TX/RX and Video Policy 2 timing are implemented. */
+   UART and Video Policy 2 extension. */
 #define LYNX__SNAPSHOT_MAGIC "LYNXSNAP" /* 8 bytes, no terminating NUL in the blob */
 #define LYNX__SNAPSHOT_MAGIC_LEN 8u
 #define LYNX__SNAPSHOT_FORMAT 8u
@@ -187,22 +187,26 @@ typedef struct lynx__suzy_state {
 } lynx__suzy_state;
 
 /* Guest-owned UART register and frame state. Host TX observations live in the
-   separate host_observation record; receive input remains future work. */
+   separate host_observation record; caller-owned RX schedules are never kept. */
 typedef struct lynx__uart_state {
     uint8_t control;          /* stable SERCTL write bits, RESETERR excluded */
     uint8_t tx_holding;
     uint8_t tx_active;
-    uint8_t tx_flags;         /* holding-valid, active-valid, active ninth bit */
-    uint8_t tx_phase;         /* 0 idle, 1..15 frame stage */
+    uint8_t tx_flags;         /* holding-valid, active-valid, ninth bit, TX break */
+    uint8_t tx_phase;         /* 0 idle, 1 idle-start delay, 2..12 active frame */
     uint8_t tx_divider;       /* 0..7 Timer-4 divide-by-eight phase */
-    uint8_t rx_phase;         /* 0 idle, 1..15 receive stage */
+    uint8_t rx_phase;         /* 0 idle, 1..11 matched-clock receive stage */
     uint8_t rx_divider;       /* 0..7 Timer-4 divide-by-eight phase */
-    uint8_t rx_byte;
+    uint8_t rx_byte;          /* last completed byte, retained after RXRDY clears */
     uint8_t rx_flags;         /* ready, ninth bit, received break */
     uint8_t errors;           /* parity, overrun, framing */
     uint8_t irq;
-    uint16_t break_progress;  /* received break bit-periods, saturated at 24 */
-    uint8_t break_active;
+    uint16_t break_progress;  /* shared-pin low bit periods, saturated at 24 */
+    uint8_t break_active;     /* receiver's last Timer-4 sampled line level */
+    uint8_t rx_injected_tick_valid; /* one host row accepted at guest_ticks */
+    uint8_t rx_active_byte;
+    uint8_t rx_active_flags; /* incoming ninth, framing, or break */
+    uint64_t rx_started_tick;
 } lynx__uart_state;
 
 /* Host-side watch and UART output observations are deliberately separate
@@ -328,11 +332,16 @@ void lynx__uart_snapshot_write(uint8_t out[LYNX__UART_SNAPSHOT_LEN],
                                const lynx__uart_state *uart);
 bool lynx__uart_snapshot_read(lynx__uart_state *uart,
                               const uint8_t in[LYNX__UART_SNAPSHOT_LEN]);
+bool lynx__uart_valid(const lynx__uart_state *uart, uint64_t ticks);
 bool lynx__uart_available(const lynx_machine *m, uint16_t addr);
 uint8_t lynx__uart_peek(const lynx_machine *m, uint16_t addr);
+uint8_t lynx__uart_read(lynx_machine *m, uint16_t addr);
 void lynx__uart_write(lynx_machine *m, uint16_t addr, uint8_t value);
 void lynx__uart_apply_timer_borrows(lynx_machine *m, uint64_t tick,
                                     uint8_t borrow_mask);
+void lynx__uart_ack_irq(lynx_machine *m, uint8_t mask);
+uint8_t lynx__uart_irq_pending(const lynx_machine *m);
+void lynx__uart_tick_advanced(lynx_machine *m, uint64_t tick);
 bool lynx__uart_tx_completion_pending(const lynx_machine *m);
 void lynx__uart_clear_tx_ring(lynx_machine *m);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);

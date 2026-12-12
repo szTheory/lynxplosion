@@ -102,6 +102,7 @@ static void machine_set_guest_tick(struct lynx_machine *m, uint64_t tick)
             m->audio.event_tick = 0u;
         }
     }
+    lynx__uart_tick_advanced(m, tick);
     m->guest_ticks = tick;
     if (m->cpu_ready_at < tick) {
         m->cpu_ready_at = tick;
@@ -112,13 +113,15 @@ static void machine_set_guest_tick(struct lynx_machine *m, uint64_t tick)
    commits. This companion advances only the clock after that transaction. */
 static void machine_set_guest_tick_after_device(struct lynx_machine *m, uint64_t tick)
 {
+    lynx__uart_tick_advanced(m, tick);
     m->guest_ticks = tick;
     if (m->cpu_ready_at < tick) m->cpu_ready_at = tick;
 }
 
 static void machine_update_wake_request(struct lynx_machine *m)
 {
-    m->wake_pending = m->timer_bank.pending != 0u ? 1u : 0u;
+    m->wake_pending = m->timer_bank.pending != 0u ||
+                       lynx__uart_irq_pending(m) != 0u ? 1u : 0u;
 }
 
 void lynx__power_on(lynx_machine *m)
@@ -475,6 +478,9 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         }
         if (lynx__timer_available(addr)) {
             *result = lynx__timer_peek(&m->timer_bank, addr);
+            if (addr == 0xFD80u || addr == 0xFD81u) {
+                *result = (uint8_t)(*result | lynx__uart_irq_pending(m));
+            }
             return true;
         }
         if (lynx__audio_available(addr)) {
@@ -580,7 +586,7 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
                 lynx__uart_write(m, addr, data);
                 *result = data;
             } else {
-                *result = lynx__uart_peek(m, addr);
+                *result = lynx__uart_read(m, addr);
             }
             return true;
         }
@@ -612,7 +618,11 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
             *result = data;
         } else {
             *result = lynx__timer_peek(&m->timer_bank, addr);
+            if (addr == 0xFD80u || addr == 0xFD81u) {
+                *result = (uint8_t)(*result | lynx__uart_irq_pending(m));
+            }
         }
+        if (write && addr == 0xFD80u) lynx__uart_ack_irq(m, data);
         return true;
     case LYNX__BUS_ROUTE_SUZY:
         if (addr == SUZY_SPRSYS) {
@@ -979,7 +989,9 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
            bus_access) precede any natural root newly enabled at this tick. */
         m->audio.same_tick_device_cursor = (uint8_t)(
             m->audio.same_tick_device_cursor | LYNX__AUDIO_DEVICE_APPLIED);
-        const uint8_t lines = m->timer_bank.pending != 0u ? (uint8_t)LYNX__LINE_IRQ : 0u;
+        const uint8_t lines =
+            (m->timer_bank.pending != 0u || lynx__uart_irq_pending(m) != 0u) ?
+                (uint8_t)LYNX__LINE_IRQ : 0u;
         lynx__cpu_complete(&m->cpu, table, data, lines);
         m->cpu_ready_at = grant + price.ticks;
         const uint32_t watched_addr = (uint32_t)addr;
@@ -1319,6 +1331,9 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
             out[i] = lynx__uart_peek(m, current);
         } else {
             out[i] = lynx__timer_peek(&m->timer_bank, current);
+            if (current == 0xFD80u || current == 0xFD81u) {
+                out[i] = (uint8_t)(out[i] | lynx__uart_irq_pending(m));
+            }
         }
     }
     return LYNX_OK;

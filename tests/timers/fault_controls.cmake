@@ -45,10 +45,14 @@ elseif(FAULT_ID STREQUAL "irq")
   set(API_CASE "timer_pending_after_disable")
   set(API_TAP_CASE "timer_pending_after_disable")
   set(MUTANT_SOURCE "core/machine.c")
-  set(anchor [=[        const uint8_t lines = m->timer_bank.pending != 0u ? (uint8_t)LYNX__LINE_IRQ : 0u;]=])
-  set(replacement [=[        const uint8_t lines = (m->timer_bank.pending != 0u &&
-                               (m->timer_bank.timers[0].control_a & 0x80u) != 0u) ?
-                                  (uint8_t)LYNX__LINE_IRQ : 0u;]=])
+  set(anchor [=[        const uint8_t lines =
+            (m->timer_bank.pending != 0u || lynx__uart_irq_pending(m) != 0u) ?
+                (uint8_t)LYNX__LINE_IRQ : 0u;]=])
+  set(replacement [=[        const uint8_t lines =
+            ((m->timer_bank.pending != 0u &&
+              (m->timer_bank.timers[0].control_a & 0x80u) != 0u) ||
+             lynx__uart_irq_pending(m) != 0u) ?
+                (uint8_t)LYNX__LINE_IRQ : 0u;]=])
   set(assertion_id "timer.irq.pending-independent-of-enable")
   set(assertion_pattern "timer\\.irq\\.pending-independent-of-enable")
 else()

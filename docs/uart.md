@@ -50,18 +50,63 @@ that frame. Timer 4's interrupt behavior is unchanged.
 The registered software timing choice starts an idle write after two bit
 times, raises TXRDY when the holding byte moves into the shift stage, and
 completes the standard 11-bit frame after its stop bit. A held byte can then
-transfer directly into the shift stage. Parity is latched at that handoff;
-with PAREN clear, PAREVEN is the ninth bit. With PAREN set, it selects even or
-odd parity. This timing choice follows the pinned suite's described ordering.
-Its stages remain unverified. The source predictions in
-`uart-source-predictions.md` remain unchanged.
+transfer directly into the shift stage. Parity is latched at that handoff.
+With PAREN clear, PAREVEN is the ninth bit. With PAREN set, it selects even or
+odd parity. The receiver checks the ninth bit against the selected parity.
+RX parity checking remains enabled when PAREN is clear, as described in the
+[Epyx UART chapter](https://www.monlynx.de/lynx/lynx8a.html).
+This timing choice follows the pinned suite's described ordering. Its stages
+remain unverified. The source predictions in `uart-source-predictions.md`
+remain unchanged.
 
 TXBRK holds the transmit stage in break while asserted. Releasing it produces
 one completed break observation at the next bit boundary, then hands off any
-held byte. TXOPEN is retained in the SERCTL write configuration. This phase
-does not model an external electrical level or shared-pin loopback, so TXOPEN
-does not change the recorded byte. Receive injection and serial IRQ behavior
-remain for the follow-up RX work.
+held byte. TXOPEN selects the software open-collector shared-pin path. A local
+echo appears at the registered end-of-tenth-bit stage before TXEMPTY. The
+source's echo timing and electrical level remain unverified. If an external
+receive frame or held break overlaps that stage, the receiver keeps the
+external input, drops the local echo and sets FRAMERR. This also applies when
+the external stop stage and local echo happen on the same Timer 4 borrow.
+
+The receiver has one holding byte. RXRDY stays set until a granted CPU read of
+SERDAT. `lynx_read_cpu_memory` and opcode peeks do not consume it. Reading the
+byte clears RXRDY and retains the last byte, ninth-bit and received-break
+indications until another frame completes. A new complete byte replaces an
+unread byte and sets OVERRUN. PARERR, OVERRUN and FRAMERR remain set until a
+SERCTL write with RESETERR. That strobe clears only the error latches.
+
+## Receive timeline and IRQ
+
+The host owns an ordered array of at most
+`LYNX_UART_RX_TIMELINE_CAPACITY` rows and its cursor. Each 16-byte
+`lynx_uart_rx_row` contains a guest tick, byte, flags and six zero reserved
+bytes. Flags select the ninth bit, a framing error or a break. Break rows use
+byte zero and the BREAK flag alone. A break holds the input line low until a
+later non-break row releases it. The receiver recognizes it after 24 Timer 4
+bit periods. A normal row completes after eleven matched Timer 4 bit periods.
+These matched clocks and shared-pin rules are software policy.
+
+`lynx_uart_validate_rx_timeline` checks the complete bounded span without
+changing the machine or retaining the caller's buffer. Ticks must be at or
+after the current guest tick, strictly increasing and inside scheduler
+headroom. Flags and reserved bytes must be canonical. `lynx_uart_inject_rx`
+accepts one row only when its tick equals the current guest tick. It refuses a
+second row at the same tick or while a receive frame is active. A caller
+replays by advancing to the row tick with the half-open scheduler, validating
+the schedule, injecting the row once and resuming from its own cursor.
+Malformed rows return `LYNX_ERR_ARGUMENT` or `LYNX_ERR_RANGE`. A duplicate row
+or occupied receive lane returns `LYNX_ERR_STATE`. A disabled UART returns
+`LYNX_ERR_UNAVAILABLE`.
+
+TXINTEN and RXINTEN enable level-sensitive readiness sources. The serial IRQ
+latch sets when enabled readiness is evaluated during a SERCTL write or a
+Timer 4 borrow. INTRST bit 4 clears the serial latch, then immediately checks
+the readiness level again. An active level therefore remains pending. A stale
+serial latch stays pending after readiness ends until it is acknowledged.
+FD80 and FD81 readback OR serial IRQ bit 4 with timer and software pending
+bits. The CPU IRQ line and wake state include both sources. INTSET state stays
+in the timer bank. INTRST clears each selected timer/software bit and UART bit
+4 while preserving unrelated pending bits.
 
 Completed byte observations enter a fixed 64-row FIFO. Each row reports the
 completion guest tick and byte. Its flags include
@@ -101,14 +146,18 @@ The feature mask must match the initialized machine. For the format-9 UART
 record, byte 0 is stable SERCTL write configuration; bytes 1–2 are TX holding
 and active bytes; byte 3 contains holding-valid, active-valid and latched-ninth
 flags; bytes 4–5 are TX frame phase and Timer 4 divide-by-eight phase; bytes
-6–7 are corresponding RX phase and divider; byte 8 is RX data; byte 9 contains
-RX-ready, ninth-bit and received-break flags; byte 10 contains parity, overrun
+6–7 are RX phase and divider; byte 8 is the last received byte, retained after
+RXRDY clears; byte 9 contains RXRDY, ninth-bit and received-break flags; byte
+10 contains parity, overrun
 and framing errors; byte 11 is serial IRQ state; bytes 12–13 hold received
-break progress as little-endian bit periods; byte 14 is break-active. Bytes
-15–63 are reserved zero, with byte 15 reserved for a future current-tick RX
-injection guard. The phase fields encode idle as zero and active stages as
-1–15; dividers are 0–7; booleans are 0 or 1; break progress is 0–24. The
-format-9 Video Policy 2 record is reserved and zero in this plan.
+break progress as little-endian bit periods; byte 14 is the sampled
+break-active state; byte 15 is the current-tick host-row guard; byte 16 is the
+active RX byte; byte 17 contains active RX flags; bytes 18–25 hold its start
+tick as little-endian u64. Bytes 26–63 are reserved zero. The TX and RX frame
+phases encode idle as zero and active stages as 1–12 and 1–11 respectively.
+Dividers are 0–7. Booleans are 0 or 1. Break progress is 0–24. The format-9
+Video Policy 2 record is reserved and zero until that timing policy owns its
+state.
 
 For TX, format-9 phase is zero while idle. It is one or two during the idle
 start delay. Phase two through twelve represents an active frame when the

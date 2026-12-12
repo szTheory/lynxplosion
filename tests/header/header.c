@@ -89,6 +89,21 @@ static lynx_status (*const snapshot_save_fn)(const lynx_machine *, uint8_t *, si
                                              size_t *) = lynx_snapshot_save;
 static lynx_status (*const snapshot_restore_fn)(lynx_machine *, const uint8_t *,
                                                 size_t) = lynx_snapshot_restore;
+static lynx_status (*const uart_validate_rx_timeline_fn)(const lynx_machine *,
+                                                          const lynx_uart_rx_row *,
+                                                          size_t) =
+    lynx_uart_validate_rx_timeline;
+static lynx_status (*const uart_inject_rx_fn)(lynx_machine *,
+                                               const lynx_uart_rx_row *) =
+    lynx_uart_inject_rx;
+
+_Static_assert(LYNX_UART_RX_TIMELINE_CAPACITY == 64u,
+               "RX replay bound is public and fixed");
+_Static_assert(sizeof(lynx_uart_rx_row) == 16u,
+               "RX timeline rows use a fixed 16-byte ABI");
+_Static_assert(LYNX_UART_RX_FLAG_NINTH == 1u, "RX ninth-bit flag value");
+_Static_assert(LYNX_UART_RX_FLAG_FRAMING == 2u, "RX framing flag value");
+_Static_assert(LYNX_UART_RX_FLAG_BREAK == 4u, "RX break flag value");
 
 int main(void);
 
@@ -121,5 +136,7 @@ int main(void)
     (void)snapshot_size_fn;
     (void)snapshot_save_fn;
     (void)snapshot_restore_fn;
+    (void)uart_validate_rx_timeline_fn;
+    (void)uart_inject_rx_fn;
     return 0;
 }
