@@ -1,0 +1,12 @@
+source = pinned MIT lynx-tests archive containing the uart, uart2, uart3 and timers2 source directories
+revision = b583dc43d532d3c41563a6fa35420614fbcead89 (archive SHA-256 a70edf382afa2e16fae7f46fb115fb8a9edec6a3850a00f51e9f075602fbab3e)
+recipe = sh scripts/build-serial-suites.sh --suite uart|uart2|uart3|timers2 --out DIR; pinned cc65 ca65 --cpu 65C02 with the selected suite include tree, then ld65 -C fixtures/suites/bll.cfg -Ln; uart imports resolve through a temporary cc65 fastcall bridge for Mikey INTVECTL/H; no BIOS, CRT, TGI or cartridge bootstrap
+sha256 = a70edf382afa2e16fae7f46fb115fb8a9edec6a3850a00f51e9f075602fbab3e
+wrapper_sha256 = c8d895da4821c4b3ccd8096d4538bbf7978fd70110b476118dd6e2047608eacf
+licence = Pinned lynx-tests inputs are MIT, Copyright (c) 2025 Ignacio Sanchez Gines; the original serial wrapper and generated UART cc65 fastcall bridge are Lynxplosion-owned Apache-2.0 work
+notices = fixtures/suites/NOTICE preserves the complete upstream MIT text; repository LICENSE preserves the complete Apache-2.0 text; generated objects, labels, bridge source and source oracles stay in invocation-owned scratch
+allowed_use = local direct-load diagnostic assembly and private software comparison preparation only; no suite result, hardware accuracy, public profile qualification or distribution claim
+startup_tier = A
+profile = none
+evidence_tier = R
+files = fixtures/suites/serial-wrapper.s fixtures/suites/bll.cfg fixtures/suites/NOTICE
