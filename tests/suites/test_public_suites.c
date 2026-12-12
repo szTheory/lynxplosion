@@ -6473,6 +6473,84 @@ static int validate_page_mode_record_mode(const char *profile, const char *run_d
     return 0;
 }
 
+static int run_serial_legacy_control(const char *profile, const char *directory)
+{
+    char path[4096], bll_path[4096], labels_path[4096], record[4096];
+    char filename[32], expected[65], actual[65];
+    uint8_t *bll = NULL;
+    char *labels = NULL;
+    size_t bll_length = 0u, labels_length = 0u;
+    unsigned selected_profile;
+    uint32_t machine_profile;
+    uint32_t extent;
+    uint64_t used = 0u, ticks = 0u;
+    const uint64_t budget = 1000000u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    lynx_identity identity;
+    machine_instance instance = {0};
+    suite_serial_oracle oracle;
+    suite_symbols symbols;
+    int result = 1;
+
+    if (profile_index(profile, &selected_profile) != 0 ||
+        validate_owned_output_directory(directory) != 0 ||
+        checked_join(path, sizeof path, directory, "serial-tests.oracle") != 0 ||
+        parse_serial_oracle(path, &oracle) != 0 || verify_serial_oracle_sources(&oracle) != 0 ||
+        checked_join(record, sizeof record, directory, "build-record.txt") != 0 ||
+        record_value(record, "suite", expected, sizeof expected) != 0 || strcmp(expected, oracle.suite) != 0 ||
+        record_value(record, "oracle_sha256", expected, sizeof expected) != 0 ||
+        file_sha256(path, actual) != 0 || strcmp(expected, actual) != 0) {
+        return fail("serial legacy control: invalid build or profile identity");
+    }
+
+    extent = oracle.result_count != 0u ? oracle.result_count : oracle.status_count;
+    machine_profile = selected_profile == 0u ? LYNX_PROFILE_LYNX1 : LYNX_PROFILE_LYNX2;
+    if (snprintf(filename, sizeof filename, "%s.bll", oracle.suite) >= (int)sizeof filename ||
+        checked_join(bll_path, sizeof bll_path, directory, filename) != 0 ||
+        snprintf(filename, sizeof filename, "%s.lbl", oracle.suite) >= (int)sizeof filename ||
+        checked_join(labels_path, sizeof labels_path, directory, filename) != 0 ||
+        read_file(bll_path, &bll, &bll_length, 65536u) != 0 ||
+        read_text(labels_path, &labels, &labels_length, 16384u) != 0 ||
+        record_value(record, "labels_sha256", expected, sizeof expected) != 0 ||
+        file_sha256(labels_path, actual) != 0 || strcmp(expected, actual) != 0 ||
+        parse_symbols(labels, labels_length, &symbols) != 0 || ranges_valid(&symbols, extent) != 0 ||
+        machine_create(&instance, bll, bll_length, machine_profile) != 0 ||
+        lynx_get_identity(instance.machine, &identity) != LYNX_OK ||
+        identity.startup_tier != LYNX_STARTUP_A || identity.content_format != LYNX_CONTENT_BS93 ||
+        identity.entry_addr != symbols.value[0] || identity.object_len != bll_length ||
+        record_value(record, "object_sha256", expected, sizeof expected) != 0) {
+        (void)fail("serial legacy control: linked labels or guest identity mismatch");
+        goto done;
+    }
+    lynx__sha256_hex(identity.content_sha256, actual);
+    if (strcmp(expected, actual) != 0) {
+        (void)fail("serial legacy control: BLL differs from verified build");
+        goto done;
+    }
+
+    const uint8_t first_write = oracle.status_count == 0u ? 0x04u : 0u;
+    const lynx_machine *machine = instance.machine;
+    if (lynx_advance(instance.machine, budget, &used, &stop) != LYNX_OK ||
+        lynx_guest_ticks(instance.machine, &ticks) != LYNX_OK || used != ticks ||
+        ticks < SOURCE_TICK_MIN || ticks >= budget || stop != LYNX_STOP_UNAVAILABLE ||
+        machine->mapctl != 0x0Cu || machine->cpu.req_addr != 0xFD8Cu ||
+        (machine->cpu.req_flags & LYNX__CF_WRITE) == 0u || machine->cpu.req_data != first_write ||
+        machine->ram[symbols.value[4]] != 1u || machine->ram[symbols.value[6]] != 0u ||
+        probe_model(machine->ram[symbols.value[11]], machine->ram[symbols.value[5]]) != (int)selected_profile) {
+        (void)fail("serial legacy control: guest failed to reach its exact first SERCTL request");
+        goto done;
+    }
+
+    printf("serial legacy control: %s/%s stopped on SERCTL write %02x at tick %" PRIu64 "\n",
+           oracle.suite, profile, first_write, ticks);
+    result = 0;
+done:
+    machine_destroy(&instance);
+    free(labels);
+    free(bll);
+    return result;
+}
+
 static int run_page_mode(const char *profile, const char *run_directory,
                          const char *build_directory, const char *oracle_path,
                          const char *record_path, int no_run, int control_mode)
@@ -7063,6 +7141,9 @@ static int validate_cpu_record_mode(const char *selected_profile,
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && strcmp(argv[1], "serial-legacy-control") == 0) {
+        return run_serial_legacy_control(argv[2], argv[3]);
+    }
     if (argc == 3 && strcmp(argv[1], "validate-serial-oracle") == 0) {
         suite_serial_oracle oracle;
         if (parse_serial_oracle(argv[2], &oracle) != 0 || verify_serial_oracle_sources(&oracle) != 0) return 1;
@@ -7240,6 +7321,7 @@ int main(int argc, char **argv)
     fprintf(stderr,
         "usage: lynx-test-suites COMMAND ...\n"
         "  validate-serial-oracle ORACLE\n"
+        "  serial-legacy-control PROFILE BUILDDIR\n"
         "  validate-page-mode-oracle ORACLE\n"
         "  validate-page-mode-build RUN_DIRECTORY BUILDDIR ORACLE\n"
         "  observe page-mode PROFILE RUN_DIRECTORY BUILDDIR ORACLE RECORD [control]\n"
