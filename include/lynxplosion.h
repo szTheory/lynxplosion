@@ -120,6 +120,15 @@ typedef struct lynx_config {
     uint32_t timing_policy; /* LYNX_TIMING_POLICY_*; immutable and in identity */
 } lynx_config;
 
+/* Optional machine features. Options are a separate exact-size input so the
+   legacy lynx_config layout and its reserved/padding bytes never select a
+   feature. Zero flags preserve the legacy machine behavior. */
+typedef struct lynx_machine_options {
+    uint32_t struct_size; /* must equal sizeof(lynx_machine_options) */
+    uint32_t flags;       /* LYNX_MACHINE_* */
+} lynx_machine_options;
+enum { LYNX_MACHINE_UART = 1u << 0 };
+
 /* Fills cfg with the defaults: profile NONE, RAM policy ZERO (fixed 0x00),
    seed 0, and LYNX_TIMING_POLICY_LEGACY_FLAT5. A NULL cfg is ignored. */
 void lynx_config_default(lynx_config *cfg);
@@ -144,6 +153,14 @@ size_t lynx_machine_align(void);
    afterwards has no effect. Instances share no mutable state. */
 lynx_status lynx_machine_init(void *mem, size_t size, const lynx_config *cfg,
                               lynx_machine **out);
+
+/* Extended initializer with explicit additive machine features. options must
+   be non-NULL, exact-size and contain only supported flags. Configuration
+   fields retain the same validation and meaning as lynx_machine_init. Every
+   refusal leaves mem and *out unchanged. */
+lynx_status lynx_machine_init_ex(void *mem, size_t size, const lynx_config *cfg,
+                                 const lynx_machine_options *options,
+                                 lynx_machine **out);
 
 /* Marks the machine unusable. A NULL or already deinitialised machine is
    ignored. The caller still owns the memory. */

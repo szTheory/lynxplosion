@@ -11,10 +11,17 @@
 #include "cpu.h"
 #include "lynxplosion.h"
 
-/* Snapshot format version 8 (core/snapshot.c documents the layout). */
+/* Format 8 is the byte-for-byte legacy layout; format 9 appends the fixed
+   feature extension before TX/RX and Video Policy 2 timing are implemented. */
 #define LYNX__SNAPSHOT_MAGIC "LYNXSNAP" /* 8 bytes, no terminating NUL in the blob */
 #define LYNX__SNAPSHOT_MAGIC_LEN 8u
 #define LYNX__SNAPSHOT_FORMAT 8u
+#define LYNX__SNAPSHOT_FORMAT_EXTENDED 9u
+#define LYNX__SNAPSHOT_FEATURE_UART 0x00000001u
+#define LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2 0x00000002u
+#define LYNX__SNAPSHOT_FEATURE_MASK_LEN 4u
+#define LYNX__UART_SNAPSHOT_LEN 64u
+#define LYNX__VIDEO_POLICY2_SNAPSHOT_LEN 32u
 #define LYNX__BUILD_ID_FIELD 128u
 #define LYNX__SNAPSHOT_HEADER_LEN 256u  /* prior header + timing-policy identity */
 #define LYNX__VIDEO_CAPTURE_PENS 8160u
@@ -38,11 +45,25 @@
 #define LYNX__SUZY_SNAPSHOT_LEN 88u
 #define LYNX__SNAPSHOT_PAYLOAD_LEN \
     (65604u + LYNX__VIDEO_SNAPSHOT_LEN + LYNX__AUDIO_SNAPSHOT_LEN + LYNX__SUZY_SNAPSHOT_LEN)
+#define LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN \
+    (LYNX__SNAPSHOT_PAYLOAD_LEN + LYNX__SNAPSHOT_FEATURE_MASK_LEN + \
+     LYNX__UART_SNAPSHOT_LEN + LYNX__VIDEO_POLICY2_SNAPSHOT_LEN)
+#define LYNX__SNAPSHOT_FEATURE_OFFSET LYNX__SNAPSHOT_PAYLOAD_LEN
+#define LYNX__SNAPSHOT_UART_OFFSET \
+    (LYNX__SNAPSHOT_FEATURE_OFFSET + LYNX__SNAPSHOT_FEATURE_MASK_LEN)
+#define LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET \
+    (LYNX__SNAPSHOT_UART_OFFSET + LYNX__UART_SNAPSHOT_LEN)
+
+/* Reserved internally until the later plan adds the public timing policy. */
+#define LYNX__TIMING_POLICY_VIDEO_POLICY2 2u
 
 /* The payload layout belongs to the format number: a layout change without a
    format bump stops the build. */
 _Static_assert(LYNX__SNAPSHOT_FORMAT != 8u || LYNX__SNAPSHOT_PAYLOAD_LEN == 78196u,
                "snapshot format 8 has a 78196-byte payload; bump the format to change it");
+_Static_assert(LYNX__SNAPSHOT_FORMAT_EXTENDED != 9u ||
+                   LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN == 78296u,
+               "snapshot format 9 has a 78296-byte payload; bump the format to change it");
 
 /* Build identity string baked at configure time (core/build_id.c.in). */
 extern const char lynx__build_id[];
@@ -165,6 +186,25 @@ typedef struct lynx__suzy_state {
     uint64_t start_tick, deadline_tick;
 } lynx__suzy_state;
 
+/* Guest-owned UART state. The fields are deliberately separate from host
+   receive/TX buffers, which will be added as caller-owned API spans later. */
+typedef struct lynx__uart_state {
+    uint8_t control;          /* stable SERCTL write bits, RESETERR excluded */
+    uint8_t tx_holding;
+    uint8_t tx_active;
+    uint8_t tx_flags;         /* holding-valid, active-valid, active ninth bit */
+    uint8_t tx_phase;         /* 0 idle, 1..15 frame stage */
+    uint8_t tx_divider;       /* 0..7 Timer-4 divide-by-eight phase */
+    uint8_t rx_phase;         /* 0 idle, 1..15 receive stage */
+    uint8_t rx_divider;       /* 0..7 Timer-4 divide-by-eight phase */
+    uint8_t rx_byte;
+    uint8_t rx_flags;         /* ready, ninth bit, received break */
+    uint8_t errors;           /* parity, overrun, framing */
+    uint8_t irq;
+    uint16_t break_progress;  /* received break bit-periods, saturated at 24 */
+    uint8_t break_active;
+} lynx__uart_state;
+
 /* Host-side debugger observations are deliberately separate from guest
    machine state. Snapshot serialization and guest digests omit this object. */
 typedef struct lynx__host_observation {
@@ -179,6 +219,7 @@ typedef struct lynx__host_observation {
 struct lynx_machine {
     uint32_t magic;
     lynx_config cfg;
+    uint32_t feature_flags; /* immutable LYNX_MACHINE_* selections */
     uint8_t ram[LYNX_ADDRESS_SPACE];
     lynx__cpu cpu;
     uint8_t cost_model; /* LYNX__COST_*: prices every bus cycle; flat5 after power-on */
@@ -195,6 +236,7 @@ struct lynx_machine {
     lynx__audio_state audio;
     lynx__video_state video;
     lynx__suzy_state suzy;
+    lynx__uart_state uart;
     lynx__host_observation host_observation;
 };
 
@@ -272,6 +314,10 @@ void lynx__suzy_snapshot_write(uint8_t out[LYNX__SUZY_SNAPSHOT_LEN],
                                const lynx__suzy_state *suzy);
 void lynx__suzy_snapshot_read(lynx__suzy_state *suzy,
                               const uint8_t in[LYNX__SUZY_SNAPSHOT_LEN]);
+void lynx__uart_snapshot_write(uint8_t out[LYNX__UART_SNAPSHOT_LEN],
+                               const lynx__uart_state *uart);
+bool lynx__uart_snapshot_read(lynx__uart_state *uart,
+                              const uint8_t in[LYNX__UART_SNAPSHOT_LEN]);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

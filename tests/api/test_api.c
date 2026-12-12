@@ -71,6 +71,23 @@ static const uint8_t bll_tracer[] = {
     0xA9, 0x0C, 0x8D, 0xF9, 0xFF, 0xA9, 0xA5, 0x8D, 0x00, 0x04, 0x4C, 0x0A, 0x02,
 };
 
+/* Identical direct-load guest for both legacy and UART-enabled mapping. The
+   first SERCTL write is watched; it then reads calculated status into RAM,
+   writes raw FD8C RAM only while MAPCTL overlays Mikey, and restores the map. */
+static const uint8_t uart_serctl_tracer[] = {
+    0xA9u, 0xFFu,                         /* LDA #$FF: all control bits plus reset-error strobe */
+    0x8Du, 0x8Cu, 0xFDu,                 /* STA $FD8C: SERCTL */
+    0xADu, 0x8Cu, 0xFDu,                 /* LDA $FD8C: calculated empty status */
+    0x8Du, 0x00u, 0x04u,                 /* STA $0400: status readback */
+    0xA9u, 0x02u,                         /* LDA #2: RAM overlay for Mikey */
+    0x8Du, 0xF9u, 0xFFu,                 /* STA MAPCTL */
+    0xA9u, 0x33u,                         /* LDA #$33 */
+    0x8Du, 0x8Cu, 0xFDu,                 /* STA $FD8C: raw RAM while overlaid */
+    0xA9u, 0x00u,                         /* LDA #0 */
+    0x8Du, 0xF9u, 0xFFu,                 /* STA MAPCTL: restore Mikey */
+    0x4Cu, 0x1Au, 0x02u                  /* JMP $021A */
+};
+
 /* Two stores to one watched location, separated by a load. The first store
    must finish before WATCH; rearming then observes the second value. */
 static const uint8_t watch_program[] = {
@@ -544,6 +561,17 @@ static lynx_machine *init_in(void *mem, const lynx_config *cfg)
     if (st != LYNX_OK || m == NULL) {
         return NULL;
     }
+    CHECK(m == mem);
+    return m;
+}
+
+static lynx_machine *init_ex_in(void *mem, const lynx_config *cfg, uint32_t flags)
+{
+    lynx_machine_options options = {(uint32_t)sizeof options, flags};
+    lynx_machine *m = NULL;
+    lynx_status st = lynx_machine_init_ex(mem, lynx_machine_size(), cfg, &options, &m);
+    CHECK_EQ_U64(st, LYNX_OK);
+    if (st != LYNX_OK || m == NULL) return NULL;
     CHECK(m == mem);
     return m;
 }
@@ -1109,12 +1137,39 @@ static void init_refusal_one(int line, void *mem, size_t size, const lynx_config
     }
 }
 
+static void init_ex_refusal_one(int line, void *mem, size_t size, const lynx_config *cfg,
+                                const lynx_machine_options *options, int pass_out,
+                                lynx_status want)
+{
+    memset(machine_buf, 0xA5, sizeof machine_buf);
+    memset(over_buf, 0xA5, sizeof over_buf);
+    lynx_machine *const sentinel = (lynx_machine *)(uintptr_t)0x5A5A5A58u;
+    lynx_machine *out = sentinel;
+    lynx_status st = lynx_machine_init_ex(mem, size, cfg, options, pass_out ? &out : NULL);
+    if (st != want) {
+        fprintf(stderr, "%s:%d: extended init status %llu, want %llu\n", __FILE__, line,
+                (unsigned long long)st, (unsigned long long)want);
+        check_failures++;
+    }
+    if (out != sentinel) {
+        fprintf(stderr, "%s:%d: extended init refusal wrote *out\n", __FILE__, line);
+        check_failures++;
+    }
+    if (!all_bytes_equal(machine_buf, sizeof machine_buf, 0xA5) ||
+        !all_bytes_equal(over_buf, sizeof over_buf, 0xA5)) {
+        fprintf(stderr, "%s:%d: extended init refusal wrote to a machine buffer\n",
+                __FILE__, line);
+        check_failures++;
+    }
+}
+
 static void case_init_refusal(void)
 {
     lynx_config good;
     lynx_config_default(&good);
     size_t size = lynx_machine_size();
     lynx_config bad;
+    lynx_machine_options options = {(uint32_t)sizeof options, LYNX_MACHINE_UART};
 
     init_refusal_one(__LINE__, NULL, size, &good, 1, LYNX_ERR_ARGUMENT);
     init_refusal_one(__LINE__, machine_buf, size, NULL, 1, LYNX_ERR_ARGUMENT);
@@ -1145,12 +1200,44 @@ static void case_init_refusal(void)
     bad.reserved = 1u;
     init_refusal_one(__LINE__, machine_buf, size, &bad, 1, LYNX_ERR_ARGUMENT);
 
+    init_ex_refusal_one(__LINE__, machine_buf, size, &good, NULL, 1, LYNX_ERR_ARGUMENT);
+    lynx_machine_options bad_options = options;
+    bad_options.struct_size++;
+    init_ex_refusal_one(__LINE__, machine_buf, size, &good, &bad_options, 1,
+                        LYNX_ERR_ARGUMENT);
+    bad_options = options;
+    bad_options.flags = 0x80000000u;
+    init_ex_refusal_one(__LINE__, machine_buf, size, &good, &bad_options, 1,
+                        LYNX_ERR_ARGUMENT);
+    init_ex_refusal_one(__LINE__, machine_buf, size, &good, &options, 0,
+                        LYNX_ERR_ARGUMENT);
+
     /* Positive control: the same call with good input writes the buffer and *out. */
     memset(machine_buf, 0xA5, sizeof machine_buf);
     lynx_machine *out = NULL;
     CHECK_EQ_U64(lynx_machine_init(machine_buf, size, &good, &out), LYNX_OK);
     CHECK(out == (lynx_machine *)machine_buf);
     CHECK(!all_bytes_equal(machine_buf, sizeof machine_buf, 0xA5));
+
+    /* Exact zero feature flags reproduce the legacy initializer, while the
+       config's tail padding is not read as an implicit feature selection. */
+    memcpy(snap_a, machine_buf, MSIZE);
+    options.flags = 0u;
+    lynx_machine *extended_out = NULL;
+    CHECK_EQ_U64(lynx_machine_init_ex(buf_b, size, &good, &options, &extended_out), LYNX_OK);
+    CHECK(extended_out == (lynx_machine *)buf_b);
+    CHECK(memcmp(buf_b, snap_a, MSIZE) == 0);
+
+    lynx_config padded;
+    memset(&padded, 0xA5, sizeof padded);
+    padded.struct_size = good.struct_size;
+    padded.profile = good.profile;
+    padded.ram_policy = good.ram_policy;
+    padded.reserved = 0u;
+    padded.ram_seed = good.ram_seed;
+    padded.timing_policy = good.timing_policy;
+    CHECK_EQ_U64(lynx_machine_init(over_buf, size, &padded, &out), LYNX_OK);
+    CHECK(memcmp(over_buf, snap_a, MSIZE) == 0);
 
     /* Profiles 1 and 2 are accepted and reported. */
     for (uint32_t p = LYNX_PROFILE_LYNX1; p <= LYNX_PROFILE_LYNX2; p++) {
@@ -3189,6 +3276,153 @@ static void case_av_lattice(void)
     case_av_event_capacity_ring_strobe();
 }
 
+static void uart_snapshot_tracer(void)
+{
+    const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    for (size_t profile_index = 0u; profile_index < 2u; profile_index++) {
+        const uint32_t profile = profiles[profile_index];
+        const uint32_t timing = profile == LYNX_PROFILE_LYNX2 ?
+                                    LYNX_TIMING_POLICY_VIDEO_POLICY1 :
+                                    LYNX_TIMING_POLICY_LEGACY_FLAT5;
+        lynx_config cfg;
+        lynx_config_default(&cfg);
+        cfg.profile = profile;
+        cfg.timing_policy = timing;
+        lynx_machine *m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+        if (m == NULL) continue;
+        CHECK_EQ_U64(m->feature_flags, LYNX_MACHINE_UART);
+        CHECK_EQ_U64(m->cfg.timing_policy, timing);
+        CHECK_EQ_U64(load_bll_at(m, uart_serctl_tracer, sizeof uart_serctl_tracer,
+                                 0x0200u), LYNX_OK);
+        m->ram[0xFD8Cu] = 0x3Cu;
+
+        uint8_t mapped = 0xA5u;
+        uint8_t raw = 0u;
+        memcpy(snap_a, m, MSIZE);
+        CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &mapped, 1u), LYNX_OK);
+        CHECK_EQ_U64(mapped, 0xA0u);
+        CHECK_UNCHANGED(m, snap_a);
+        CHECK_EQ_U64(lynx_read_memory(m, 0xFD8Cu, &raw, 1u), LYNX_OK);
+        CHECK_EQ_U64(raw, 0x3Cu);
+
+        /* Stop after LDA #$FF and inject error-latch state into this synthetic
+           boundary so the real guest RESETERR write proves its strobe. */
+        ADVANCE_EXPECT(m, 10u, 10u, LYNX_STOP_BUDGET);
+        m->uart.errors = 0x07u;
+        mapped = 0u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &mapped, 1u), LYNX_OK);
+        CHECK_EQ_U64(mapped, 0xBCu);
+
+        CHECK_EQ_U64(lynx_watch_configure(m, 0xFD8Cu, 1u), LYNX_OK);
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_BUDGET;
+        CHECK_EQ_U64(lynx_advance(m, 100u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+        CHECK(consumed < 100u);
+        lynx_watch_event event;
+        CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
+        CHECK_EQ_U64(event.hit, 1u);
+        CHECK_EQ_U64(event.address, 0xFD8Cu);
+        CHECK_EQ_U64(event.value, 0xFFu);
+        CHECK_EQ_U64(event.return_tick, event.hit_tick + 1u);
+        CHECK_EQ_U64(m->uart.control, 0xD7u);
+        CHECK_EQ_U64(m->uart.errors, 0u); /* RESETERR is not stored as control */
+        CHECK_EQ_U64(m->cpu.pc, 0x0205u); /* watch follows the completed STA */
+        CHECK_EQ_U64(m->ram[0xFD8Cu], 0x3Cu);
+        mapped = 0u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &mapped, 1u), LYNX_OK);
+        CHECK_EQ_U64(mapped, 0xA0u);
+
+        /* Continue through the readback and a MAPCTL Mikey overlay. */
+        ADVANCE_EXPECT(m, 500u, 500u, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(m->ram[0x0400u], 0xA0u);
+        CHECK_EQ_U64(m->ram[0xFD8Cu], 0x33u);
+        CHECK_EQ_U64(m->mapctl, 0u);
+        mapped = 0u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &mapped, 1u), LYNX_OK);
+        CHECK_EQ_U64(mapped, 0xA0u);
+
+        size_t snapshot_size = 0u;
+        CHECK_EQ_U64(lynx_snapshot_size(m, &snapshot_size), LYNX_OK);
+        CHECK_EQ_U64(snapshot_size, LYNX__SNAPSHOT_HEADER_LEN +
+                                  LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+        uint8_t *blob = malloc(snapshot_size + 1u);
+        if (blob == NULL) {
+            CHECK(0 && "UART snapshot allocation failed");
+            continue;
+        }
+        memset(blob, 0xA5, snapshot_size + 1u);
+        size_t written = 0u;
+        CHECK_EQ_U64(lynx_snapshot_save(m, blob, snapshot_size, &written), LYNX_OK);
+        CHECK_EQ_U64(written, snapshot_size);
+        CHECK_EQ_U64(blob[snapshot_size], 0xA5u);
+        CHECK_EQ_U64(get_le(blob + 8u, 4u), LYNX__SNAPSHOT_FORMAT_EXTENDED);
+        CHECK_EQ_U64(get_le(blob + 216u, 4u), LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+        const size_t feature_offset = (size_t)LYNX__SNAPSHOT_HEADER_LEN +
+                                      (size_t)LYNX__SNAPSHOT_FEATURE_OFFSET;
+        const size_t uart_offset = (size_t)LYNX__SNAPSHOT_HEADER_LEN +
+                                   (size_t)LYNX__SNAPSHOT_UART_OFFSET;
+        const size_t video2_offset = (size_t)LYNX__SNAPSHOT_HEADER_LEN +
+                                     (size_t)LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET;
+        CHECK_EQ_U64(get_le(blob + feature_offset, 4u), LYNX__SNAPSHOT_FEATURE_UART);
+        CHECK_EQ_U64(blob[uart_offset], 0xD7u);
+        CHECK(all_bytes_equal(blob + uart_offset + 1u, LYNX__UART_SNAPSHOT_LEN - 1u, 0u));
+        CHECK(all_bytes_equal(blob + video2_offset, LYNX__VIDEO_POLICY2_SNAPSHOT_LEN, 0u));
+
+        uint8_t digest_before[32], digest_changed[32];
+        CHECK_EQ_U64(lynx_state_digest(m, digest_before), LYNX_OK);
+        m->uart.control ^= 0x01u;
+        CHECK_EQ_U64(lynx_state_digest(m, digest_changed), LYNX_OK);
+        CHECK(memcmp(digest_before, digest_changed, sizeof digest_before) != 0);
+        m->uart.control ^= 0x01u;
+
+        lynx_machine *m2 = init_ex_in(buf_b, &cfg, LYNX_MACHINE_UART);
+        if (m2 != NULL) {
+            CHECK_EQ_U64(load_bll_at(m2, uart_serctl_tracer,
+                                     sizeof uart_serctl_tracer, 0x0200u), LYNX_OK);
+            CHECK_EQ_U64(lynx_snapshot_restore(m2, blob, snapshot_size), LYNX_OK);
+            CHECK_EQ_U64(m2->uart.control, 0xD7u);
+            CHECK_EQ_U64(m2->ram[0x0400u], 0xA0u);
+            CHECK_EQ_U64(m2->ram[0xFD8Cu], 0x33u);
+            uint8_t digest_a[32], digest_b[32];
+            CHECK_EQ_U64(lynx_state_digest(m, digest_a), LYNX_OK);
+            CHECK_EQ_U64(lynx_state_digest(m2, digest_b), LYNX_OK);
+            CHECK(memcmp(digest_a, digest_b, sizeof digest_a) == 0);
+
+            /* Selection and the empty A0 status survive reset, then the same
+               guest reload writes and reads the register again. */
+            CHECK_EQ_U64(lynx_reset(m2), LYNX_OK);
+            CHECK_EQ_U64(m2->feature_flags, LYNX_MACHINE_UART);
+            CHECK_EQ_U64(m2->uart.control, 0u);
+            mapped = 0u;
+            CHECK_EQ_U64(lynx_read_cpu_memory(m2, 0xFD8Cu, &mapped, 1u), LYNX_OK);
+            CHECK_EQ_U64(mapped, 0xA0u);
+            CHECK_EQ_U64(load_bll_at(m2, uart_serctl_tracer,
+                                     sizeof uart_serctl_tracer, 0x0200u), LYNX_OK);
+            CHECK_EQ_U64(lynx_watch_configure(m2, 0xFD8Cu, 1u), LYNX_OK);
+            consumed = 0u;
+            stop = LYNX_STOP_BUDGET;
+            CHECK_EQ_U64(lynx_advance(m2, 100u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+            ADVANCE_EXPECT(m2, 500u, 500u, LYNX_STOP_BUDGET);
+            CHECK_EQ_U64(m2->ram[0x0400u], 0xA0u);
+        }
+
+        /* A format-9 snapshot cannot be applied to the legacy format-8
+           instance, and refusal preserves that destination byte-for-byte. */
+        lynx_machine *legacy = init_in(over_buf, &cfg);
+        if (legacy != NULL) {
+            CHECK_EQ_U64(load_bll_at(legacy, uart_serctl_tracer,
+                                     sizeof uart_serctl_tracer, 0x0200u), LYNX_OK);
+            memcpy(snap_a, legacy, MSIZE);
+            CHECK_EQ_U64(lynx_snapshot_restore(legacy, blob, snapshot_size),
+                         LYNX_ERR_SNAPSHOT_INVALID);
+            CHECK_UNCHANGED(legacy, snap_a);
+        }
+        free(blob);
+    }
+}
+
 static void case_snapshot_roundtrip(void)
 {
     case_av_lattice();
@@ -3364,6 +3598,7 @@ static void case_snapshot_roundtrip(void)
     CHECK_UNCHANGED(buf_b, snap_b);
 
     snapshot_coverage();
+    uart_snapshot_tracer();
 }
 
 static void case_bll_identity(void)
@@ -3432,12 +3667,17 @@ done:
 
 /* Recomputes the payload hash of a blob in place, so a test can corrupt a
    value and still pass the hash check. White-box on the layout. */
-static void rehash_payload(unsigned char *blob)
+static void rehash_payload_len(unsigned char *blob, size_t payload_len)
 {
     lynx__sha256 hash;
     lynx__sha256_init(&hash);
-    lynx__sha256_update(&hash, blob + LYNX__SNAPSHOT_HEADER_LEN, LYNX__SNAPSHOT_PAYLOAD_LEN);
+    lynx__sha256_update(&hash, blob + LYNX__SNAPSHOT_HEADER_LEN, payload_len);
     lynx__sha256_final(&hash, blob + SNAP_OFF_PAYLOAD_SHA);
+}
+
+static void rehash_payload(unsigned char *blob)
+{
+    rehash_payload_len(blob, LYNX__SNAPSHOT_PAYLOAD_LEN);
 }
 
 /* The status a one-bit flip at header offset i must give. */
@@ -3567,6 +3807,82 @@ static void snapshot_tick_limit(void)
     CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
     CHECK_EQ_U64(lynx_guest_ticks(dst, &ticks), LYNX_OK);
     CHECK_EQ_U64(ticks, limit);
+}
+
+static void uart_snapshot_refusal(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = LYNX_PROFILE_LYNX1;
+    lynx_machine *source = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    lynx_machine *target = init_ex_in(buf_b, &cfg, LYNX_MACHINE_UART);
+    if (source == NULL || target == NULL) return;
+    CHECK_EQ_U64(load_bll_at(source, uart_serctl_tracer,
+                             sizeof uart_serctl_tracer, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(load_bll_at(target, uart_serctl_tracer,
+                             sizeof uart_serctl_tracer, 0x0200u), LYNX_OK);
+    ADVANCE_EXPECT(source, 100u, 100u, LYNX_STOP_BUDGET);
+
+    size_t snapshot_size = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(source, &snapshot_size), LYNX_OK);
+    uint8_t *valid = malloc(snapshot_size);
+    uint8_t *mutant = malloc(snapshot_size);
+    if (valid == NULL || mutant == NULL) {
+        CHECK(0 && "UART refusal snapshot allocation failed");
+        free(valid);
+        free(mutant);
+        return;
+    }
+    size_t written = 0u;
+    CHECK_EQ_U64(lynx_snapshot_save(source, valid, snapshot_size, &written), LYNX_OK);
+    CHECK_EQ_U64(written, snapshot_size);
+    CHECK_EQ_U64(lynx_watch_configure(target, 0x0400u, 1u), LYNX_OK);
+    memcpy(snap_b, target, MSIZE);
+
+    memcpy(mutant, valid, snapshot_size);
+    mutant[8] = 10u;
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_VERSION, snap_b);
+
+    memcpy(mutant, valid, snapshot_size);
+    mutant[snapshot_size - 1u] ^= 1u;
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+
+    memcpy(mutant, valid, snapshot_size);
+    mutant[220] ^= 1u;
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+
+    memcpy(mutant, valid, snapshot_size);
+    mutant[16] ^= 1u;
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_MISMATCH, snap_b);
+
+    memcpy(mutant, valid, snapshot_size);
+    mutant[144] ^= 1u;
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_MISMATCH, snap_b);
+
+    memcpy(mutant, valid, snapshot_size);
+    put_le(mutant + 216u, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN - 1u, 4u);
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+    RESTORE_EXPECT(target, valid, snapshot_size - 1u, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+
+    const size_t uart_control = (size_t)LYNX__SNAPSHOT_HEADER_LEN +
+                                (size_t)LYNX__SNAPSHOT_UART_OFFSET;
+    memcpy(mutant, valid, snapshot_size);
+    mutant[uart_control] = 0x20u; /* SERCTL bit 5 is not a stored control bit */
+    rehash_payload_len(mutant, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_INVALID, snap_b);
+
+    memcpy(mutant, valid, snapshot_size);
+    put_le(mutant + LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_FEATURE_OFFSET,
+           0u, LYNX__SNAPSHOT_FEATURE_MASK_LEN);
+    rehash_payload_len(mutant, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+    RESTORE_EXPECT(target, mutant, snapshot_size, LYNX_ERR_SNAPSHOT_MISMATCH, snap_b);
+
+    /* The untouched valid snapshot is accepted after all refusal cases. */
+    CHECK_EQ_U64(lynx_snapshot_restore(target, valid, snapshot_size), LYNX_OK);
+    CHECK_EQ_U64(target->host_observation.watch_armed, 0u);
+    CHECK_EQ_U64(target->uart.control, 0xD7u);
+    free(mutant);
+    free(valid);
 }
 
 static void case_snapshot_refusal(void)
@@ -3884,6 +4200,7 @@ static void case_snapshot_refusal(void)
 
     snapshot_forged_cpu_states();
     snapshot_tick_limit();
+    uart_snapshot_refusal();
 }
 
 static void timer_snapshot_control_refusal(lynx_machine *target, size_t offset,
@@ -6077,6 +6394,46 @@ static void expect_supported_audio_volume_write(void)
     lynx_machine_deinit(m);
 }
 
+static void expect_legacy_uart_serctl_unavailable(uint32_t profile)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = profile;
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) return;
+    CHECK_EQ_U64(load_bll_at(m, uart_serctl_tracer, sizeof uart_serctl_tracer, 0x0200u),
+                 LYNX_OK);
+    m->ram[0xFD8Cu] = 0x3Cu;
+
+    uint8_t raw = 0u;
+    uint8_t mapped = 0xA5u;
+    CHECK_EQ_U64(lynx_read_memory(m, 0xFD8Cu, &raw, 1u), LYNX_OK);
+    CHECK_EQ_U64(raw, 0x3Cu);
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &mapped, 1u), LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_U64(mapped, 0xA5u);
+    CHECK_EQ_U64(lynx_watch_configure(m, 0xFD8Cu, 1u), LYNX_OK);
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 100u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_UNAVAILABLE);
+    CHECK(consumed < 100u);
+    CHECK_EQ_U64(m->cpu.req_addr, 0xFD8Cu);
+    CHECK((m->cpu.req_flags & LYNX__CF_WRITE) != 0u);
+    CHECK_EQ_U64(m->ram[0xFD8Cu], 0x3Cu);
+    lynx_watch_event event;
+    CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
+    CHECK_EQ_U64(event.hit, 0u);
+
+    memcpy(snap_a, m, MSIZE);
+    consumed = 0xA5u;
+    stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 100u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, 0u);
+    CHECK_EQ_U64(stop, LYNX_STOP_UNAVAILABLE);
+    CHECK_UNCHANGED(m, snap_a);
+}
+
 static void case_timer_unavailable(void)
 {
     const int failures_before = check_failures;
@@ -6129,6 +6486,11 @@ static void case_timer_unavailable(void)
     CHECK_EQ_U64(cases_run, 8u);
     expect_supported_timer1_previous_write();
     expect_supported_audio_volume_write();
+    expect_legacy_uart_serctl_unavailable(LYNX_PROFILE_LYNX1);
+    cases_run++;
+    expect_legacy_uart_serctl_unavailable(LYNX_PROFILE_LYNX2);
+    cases_run++;
+    CHECK_EQ_U64(cases_run, 10u);
     printf("TAP version 13\n1..1\n%s 1 - api.timer_unavailable\n",
            check_failures == failures_before ? "ok" : "not ok");
 }

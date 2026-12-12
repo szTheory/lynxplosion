@@ -8,6 +8,9 @@
 _Static_assert(sizeof(lynx_status) == 4, "status is 32 bits");
 _Static_assert(sizeof(lynx_stop_reason) == 4, "stop reason is 32 bits");
 _Static_assert(sizeof(lynx_config) == 32, "config layout");
+_Static_assert(offsetof(lynx_config, timing_policy) == 24, "legacy config field offset");
+_Static_assert(sizeof(lynx_machine_options) == 8, "machine options layout");
+_Static_assert(offsetof(lynx_machine_options, flags) == 4, "machine options field offset");
 _Static_assert(sizeof(lynx_identity) == 104, "identity layout");
 _Static_assert(sizeof(lynx_audio_event) == 16, "audio event layout");
 _Static_assert(sizeof(lynx_pcm_frame) == 4, "PCM frame layout");
@@ -39,6 +42,9 @@ static size_t (*const machine_size_fn)(void) = lynx_machine_size;
 static size_t (*const machine_align_fn)(void) = lynx_machine_align;
 static lynx_status (*const machine_init_fn)(void *, size_t, const lynx_config *,
                                             lynx_machine **) = lynx_machine_init;
+static lynx_status (*const machine_init_ex_fn)(void *, size_t, const lynx_config *,
+                                                const lynx_machine_options *,
+                                                lynx_machine **) = lynx_machine_init_ex;
 static void (*const machine_deinit_fn)(lynx_machine *) = lynx_machine_deinit;
 static lynx_status (*const reset_fn)(lynx_machine *) = lynx_reset;
 /* Normal content startup uses the complete BS93 container. */
@@ -84,6 +90,7 @@ int main(void)
     (void)machine_size_fn;
     (void)machine_align_fn;
     (void)machine_init_fn;
+    (void)machine_init_ex_fn;
     (void)machine_deinit_fn;
     (void)reset_fn;
     (void)load_bll_fn;

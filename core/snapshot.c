@@ -1,4 +1,4 @@
-/* Snapshot save and restore, format version 8.
+/* Snapshot save and restore, legacy format 8 and feature format 9.
 
    A snapshot is a header followed by a payload. Every integer is
    little-endian and is written and read one field at a time, never by copying
@@ -22,7 +22,7 @@
      216  payload_len    u32      78196
      220  payload_sha256 32       SHA-256 of the payload
      252  timing_policy  u32
-   Payload (78196 bytes), offsets relative to its start:
+   Legacy payload (78196 bytes), offsets relative to its start:
      0  pc u16        2  a      3  x      4  y      5  s
      6  p (bits 4 and 5 set)    7  cpu latches (lynx__cpu.flags)
      8  opcode        9  step (cycle index inside the instruction)
@@ -39,6 +39,10 @@
      77948 audio state: fieldwise 160-byte envelope documented in
        docs/snapshot-audio.md
      78108 Suzy state: fieldwise 88-byte record
+   Format 9 appends 100 bytes to that payload: u32 feature mask, 64-byte UART
+   record, and 32-byte Video Policy 2 record. All fields are little-endian;
+   every unassigned byte is zero and validated as zero. The fixed extension
+   keeps format 9 stable as its selected feature records gain state.
    The profile is not in the payload: it is part of the header identity. The
    CPU request and wake_pending are derived state and are never stored; restore
    recomputes them from CPU state and timer pending bits. Divider phase and
@@ -56,8 +60,10 @@
    reporting are cleared; callers must explicitly rearm after restore.
    Formats 1 through 7 are refused as version errors.
 
-   Reversibility: restore needs the same build, so no old snapshot is ever
-   accepted and the format may change in any later build without migration. */
+   Reversibility: each format requires the same build and matching feature
+   selection. Format 8 is accepted only for legacy machines; format 9 is
+   accepted only for machines whose selected feature mask matches the blob.
+   No migration is attempted between formats or builds. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -126,6 +132,9 @@ _Static_assert(P_SUZY == 78108, "Suzy snapshot follows the audio envelope");
 
 #define SNAPSHOT_TOTAL ((size_t)LYNX__SNAPSHOT_HEADER_LEN + (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN)
 
+static int bytes_zero(const uint8_t *bytes, size_t count);
+static uint32_t selected_features(const lynx_machine *m);
+
 static void put_u16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)v;
@@ -162,6 +171,89 @@ static uint64_t get_u64(const uint8_t *p)
     return (uint64_t)get_u32(p) | ((uint64_t)get_u32(p + 4) << 32);
 }
 
+/* Format-9 UART wire record, relative to the UART record start:
+   0 control (0xD7 stable write bits), 1 TX holding byte, 2 TX active byte,
+   3 TX flags (holding-valid, active-valid, active ninth-bit latched), 4 TX
+   frame phase (0 idle, otherwise 1..15), 5 TX Timer-4 /8 divider (0..7),
+   6 RX phase (0 idle, otherwise 1..15), 7 RX divider (0..7), 8 RX byte,
+   9 RX flags (ready, ninth bit, received break), 10 errors (parity, overrun,
+   framing), 11 serial IRQ state (0 or 1), 12..13 received-break progress
+   in bit periods (little-endian, 0..24), 14 break-active (0 or 1), and
+   15..63 reserved zero; byte 15 is reserved for a future current-tick RX
+   injection guard. Current phase 8 writes only the initial idle state. */
+void lynx__uart_snapshot_write(uint8_t out[LYNX__UART_SNAPSHOT_LEN],
+                               const lynx__uart_state *uart)
+{
+    memset(out, 0, LYNX__UART_SNAPSHOT_LEN);
+    out[0] = uart->control;
+    out[1] = uart->tx_holding;
+    out[2] = uart->tx_active;
+    out[3] = uart->tx_flags;
+    out[4] = uart->tx_phase;
+    out[5] = uart->tx_divider;
+    out[6] = uart->rx_phase;
+    out[7] = uart->rx_divider;
+    out[8] = uart->rx_byte;
+    out[9] = uart->rx_flags;
+    out[10] = uart->errors;
+    out[11] = uart->irq;
+    put_u16(out + 12, uart->break_progress);
+    out[14] = uart->break_active;
+}
+
+bool lynx__uart_snapshot_read(lynx__uart_state *uart,
+                              const uint8_t in[LYNX__UART_SNAPSHOT_LEN])
+{
+    lynx__uart_state candidate;
+    memset(&candidate, 0, sizeof candidate);
+    candidate.control = in[0];
+    candidate.tx_holding = in[1];
+    candidate.tx_active = in[2];
+    candidate.tx_flags = in[3];
+    candidate.tx_phase = in[4];
+    candidate.tx_divider = in[5];
+    candidate.rx_phase = in[6];
+    candidate.rx_divider = in[7];
+    candidate.rx_byte = in[8];
+    candidate.rx_flags = in[9];
+    candidate.errors = in[10];
+    candidate.irq = in[11];
+    candidate.break_progress = get_u16(in + 12);
+    candidate.break_active = in[14];
+
+    if ((candidate.control & (uint8_t)~0xD7u) != 0u ||
+        (candidate.tx_flags & (uint8_t)~0x07u) != 0u ||
+        candidate.tx_phase > 15u || candidate.tx_divider > 7u ||
+        candidate.rx_phase > 15u || candidate.rx_divider > 7u ||
+        (candidate.rx_flags & (uint8_t)~0x07u) != 0u ||
+        (candidate.errors & (uint8_t)~0x07u) != 0u || candidate.irq > 1u ||
+        candidate.break_progress > 24u || candidate.break_active > 1u ||
+        ((candidate.tx_flags & 0x02u) == 0u &&
+         (candidate.tx_active != 0u || candidate.tx_phase != 0u ||
+          candidate.tx_divider != 0u || (candidate.tx_flags & 0x04u) != 0u)) ||
+        ((candidate.tx_flags & 0x01u) == 0u && candidate.tx_holding != 0u) ||
+        ((candidate.tx_flags & 0x02u) != 0u && candidate.tx_phase == 0u) ||
+        (candidate.rx_phase == 0u && candidate.rx_divider != 0u) ||
+        ((candidate.rx_flags & 0x01u) == 0u && candidate.rx_byte != 0u) ||
+        (candidate.break_active == 0u && candidate.break_progress != 0u) ||
+        !bytes_zero(in + 15, LYNX__UART_SNAPSHOT_LEN - 15u)) {
+        return false;
+    }
+    *uart = candidate;
+    return true;
+}
+
+static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN -
+                                                   LYNX__SNAPSHOT_PAYLOAD_LEN],
+                                     const lynx_machine *m)
+{
+    memset(out, 0, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN);
+    put_u32(out, selected_features(m));
+    lynx__uart_snapshot_write(out + LYNX__SNAPSHOT_FEATURE_MASK_LEN, &m->uart);
+    /* The Video Policy 2 record remains canonical zero until that model owns
+       its state in a later phase. */
+}
+
 /* The build id, NUL-padded to the 128-byte header field. The configure step
    refuses an id of 128 characters or more, and the copy is bounded here too. */
 static void padded_build_id(uint8_t field[LYNX__BUILD_ID_FIELD])
@@ -187,6 +279,39 @@ static int ranges_disjoint(const void *a, size_t alen, const void *b, size_t ble
 static int machine_ok(const lynx_machine *m)
 {
     return m->magic == LYNX__MAGIC;
+}
+
+static uint32_t selected_features(const lynx_machine *m)
+{
+    uint32_t features = 0u;
+    if ((m->feature_flags & (uint32_t)LYNX_MACHINE_UART) != 0u) {
+        features |= LYNX__SNAPSHOT_FEATURE_UART;
+    }
+    if (m->cfg.timing_policy == LYNX__TIMING_POLICY_VIDEO_POLICY2) {
+        features |= LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2;
+    }
+    return features;
+}
+
+static bool extended_snapshot(const lynx_machine *m)
+{
+    return selected_features(m) != 0u;
+}
+
+static size_t snapshot_payload_size(const lynx_machine *m)
+{
+    return extended_snapshot(m) ? (size_t)LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN :
+                                  (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN;
+}
+
+static size_t snapshot_size_for(const lynx_machine *m)
+{
+    return (size_t)LYNX__SNAPSHOT_HEADER_LEN + snapshot_payload_size(m);
+}
+
+static uint32_t snapshot_format_for(const lynx_machine *m)
+{
+    return extended_snapshot(m) ? LYNX__SNAPSHOT_FORMAT_EXTENDED : LYNX__SNAPSHOT_FORMAT;
 }
 
 /* Timer-next only needs to know whether the current edge was already applied.
@@ -312,18 +437,25 @@ static void audio_snapshot_write(uint8_t *out, const lynx__audio_state *audio)
    identity and historical timer cursor timestamp. Order: domain/version,
    CPU registers/latches, MAPCTL and page latch, guest tick/readiness, all RAM,
    timer records and current-tick event bit, bus hold, then the canonical video,
-   audio and Suzy records. Struct padding, derived CPU requests/wake state and host
+   audio and Suzy records. Format-9 feature machines append their canonical
+   fixed extension. Struct padding, derived CPU requests/wake state and host
    observations never enter the hash. */
 static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
 {
-    static const uint8_t domain[] = "lynxplosion.guest-state.v4";
+    static const uint8_t domain_v4[] = "lynxplosion.guest-state.v4";
+    static const uint8_t domain_v5[] = "lynxplosion.guest-state.v5";
     uint8_t cpu[13];
     uint8_t timer_records[LYNX__TIMER_COUNT * 4u + 4u];
     uint8_t video[LYNX__VIDEO_SNAPSHOT_LEN];
     uint8_t audio[LYNX__AUDIO_SNAPSHOT_LEN];
     uint8_t suzy[LYNX__SUZY_SNAPSHOT_LEN];
+    uint8_t extension[LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN -
+                      LYNX__SNAPSHOT_PAYLOAD_LEN];
     uint8_t digest[32];
     lynx__sha256 hash;
+    const bool extended = extended_snapshot(m);
+    const uint8_t *domain = extended ? domain_v5 : domain_v4;
+    const size_t domain_len = extended ? sizeof domain_v5 : sizeof domain_v4;
 
     put_u16(cpu, m->cpu.pc);
     cpu[2] = m->cpu.a;
@@ -357,7 +489,7 @@ static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
     lynx__suzy_snapshot_write(suzy, &m->suzy);
 
     lynx__sha256_init(&hash);
-    lynx__sha256_update(&hash, domain, sizeof domain);
+    lynx__sha256_update(&hash, domain, domain_len);
     lynx__sha256_update(&hash, cpu, sizeof cpu);
     lynx__sha256_update(&hash, &m->mapctl, sizeof m->mapctl);
     lynx__sha256_update(&hash, &m->cpu_page_latch, sizeof m->cpu_page_latch);
@@ -370,6 +502,10 @@ static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
     lynx__sha256_update(&hash, video, sizeof video);
     lynx__sha256_update(&hash, audio, sizeof audio);
     lynx__sha256_update(&hash, suzy, sizeof suzy);
+    if (extended) {
+        snapshot_extension_write(extension, m);
+        lynx__sha256_update(&hash, extension, sizeof extension);
+    }
     lynx__sha256_final(&hash, digest);
     memcpy(out, digest, sizeof digest);
 }
@@ -627,7 +763,7 @@ lynx_status lynx_snapshot_size(const lynx_machine *m, size_t *size)
     if (!machine_ok(m)) {
         return LYNX_ERR_STATE;
     }
-    *size = SNAPSHOT_TOTAL;
+    *size = snapshot_size_for(m);
     return LYNX_OK;
 }
 
@@ -639,10 +775,13 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
     if (!machine_ok(m) || m->has_content == 0u) {
         return LYNX_ERR_STATE;
     }
-    if (cap < SNAPSHOT_TOTAL) {
+    const size_t total = snapshot_size_for(m);
+    const size_t payload_size = snapshot_payload_size(m);
+    const uint32_t format = snapshot_format_for(m);
+    if (cap < total) {
         return LYNX_ERR_CAPACITY;
     }
-    if (!ranges_disjoint(buf, SNAPSHOT_TOTAL, m, sizeof *m)) {
+    if (!ranges_disjoint(buf, total, m, sizeof *m)) {
         return LYNX_ERR_ARGUMENT;
     }
 
@@ -682,9 +821,12 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
     video_snapshot_write(payload + P_VIDEO, &m->video);
     audio_snapshot_write(payload + P_AUDIO, &m->audio);
     lynx__suzy_snapshot_write(payload + P_SUZY, &m->suzy);
+    if (format == LYNX__SNAPSHOT_FORMAT_EXTENDED) {
+        snapshot_extension_write(payload + LYNX__SNAPSHOT_FEATURE_OFFSET, m);
+    }
 
     memcpy(buf + OFF_MAGIC, LYNX__SNAPSHOT_MAGIC, LYNX__SNAPSHOT_MAGIC_LEN);
-    put_u32(buf + OFF_FORMAT, LYNX__SNAPSHOT_FORMAT);
+    put_u32(buf + OFF_FORMAT, format);
     put_u32(buf + OFF_HEADER_LEN, LYNX__SNAPSHOT_HEADER_LEN);
     padded_build_id(buf + OFF_BUILD_ID);
     put_u32(buf + OFF_PROFILE, m->cfg.profile);
@@ -697,15 +839,15 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
     put_u32(buf + OFF_STARTUP_TIER, m->startup_tier);
     put_u32(buf + OFF_ENTRY_ADDR, m->entry_addr);
     put_u32(buf + OFF_OBJECT_LEN, m->object_len);
-    put_u32(buf + OFF_PAYLOAD_LEN, LYNX__SNAPSHOT_PAYLOAD_LEN);
+    put_u32(buf + OFF_PAYLOAD_LEN, (uint32_t)payload_size);
     put_u32(buf + OFF_TIMING_POLICY, m->cfg.timing_policy);
 
     lynx__sha256 hash;
     lynx__sha256_init(&hash);
-    lynx__sha256_update(&hash, payload, LYNX__SNAPSHOT_PAYLOAD_LEN);
+    lynx__sha256_update(&hash, payload, payload_size);
     lynx__sha256_final(&hash, buf + OFF_PAYLOAD_SHA);
 
-    *written = SNAPSHOT_TOTAL;
+    *written = total;
     return LYNX_OK;
 }
 
@@ -718,11 +860,15 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     if (!machine_ok(m) || m->has_content == 0u) {
         return LYNX_ERR_STATE;
     }
+    const size_t expected_size = snapshot_size_for(m);
+    const size_t expected_payload_size = snapshot_payload_size(m);
+    const uint32_t expected_format = snapshot_format_for(m);
+    const uint32_t expected_features = selected_features(m);
     if (!ranges_disjoint(buf, len, m, sizeof *m)) {
         return LYNX_ERR_ARGUMENT;
     }
     /* 2. Exact length: a truncated blob or one with trailing bytes. */
-    if (len != SNAPSHOT_TOTAL) {
+    if (len != expected_size) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* 3. Magic. */
@@ -730,7 +876,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* 4. Format version. */
-    if (get_u32(buf + OFF_FORMAT) != LYNX__SNAPSHOT_FORMAT) {
+    if (get_u32(buf + OFF_FORMAT) != expected_format) {
         return LYNX_ERR_SNAPSHOT_VERSION;
     }
     /* 5. Header length. */
@@ -758,7 +904,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
         return LYNX_ERR_SNAPSHOT_MISMATCH;
     }
     /* 8. Payload length. */
-    if (get_u32(buf + OFF_PAYLOAD_LEN) != LYNX__SNAPSHOT_PAYLOAD_LEN) {
+    if (get_u32(buf + OFF_PAYLOAD_LEN) != (uint32_t)expected_payload_size) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* 9. Payload hash. */
@@ -766,7 +912,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     uint8_t digest[32];
     lynx__sha256 hash;
     lynx__sha256_init(&hash);
-    lynx__sha256_update(&hash, payload, LYNX__SNAPSHOT_PAYLOAD_LEN);
+    lynx__sha256_update(&hash, payload, expected_payload_size);
     lynx__sha256_final(&hash, digest);
     if (memcmp(digest, buf + OFF_PAYLOAD_SHA, sizeof digest) != 0) {
         return LYNX_ERR_SNAPSHOT_INVALID;
@@ -863,6 +1009,35 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
 
+    lynx__uart_state uart_cand;
+    memset(&uart_cand, 0, sizeof uart_cand);
+    if (expected_format == LYNX__SNAPSHOT_FORMAT_EXTENDED) {
+        const uint8_t *extension = payload + LYNX__SNAPSHOT_FEATURE_OFFSET;
+        if (get_u32(extension) != expected_features) {
+            return LYNX_ERR_SNAPSHOT_MISMATCH;
+        }
+        const uint8_t *uart_record = extension + LYNX__SNAPSHOT_FEATURE_MASK_LEN;
+        if (!lynx__uart_snapshot_read(&uart_cand, uart_record)) {
+            return LYNX_ERR_SNAPSHOT_INVALID;
+        }
+        if ((expected_features & LYNX__SNAPSHOT_FEATURE_UART) == 0u) {
+            lynx__uart_state zero_uart;
+            memset(&zero_uart, 0, sizeof zero_uart);
+            uint8_t zero_record[LYNX__UART_SNAPSHOT_LEN];
+            lynx__uart_snapshot_write(zero_record, &zero_uart);
+            if (memcmp(uart_record, zero_record, sizeof zero_record) != 0) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
+        }
+        const uint8_t *video_policy2_record =
+            extension + LYNX__SNAPSHOT_FEATURE_MASK_LEN + LYNX__UART_SNAPSHOT_LEN;
+        /* Phase 8 reserves the record, but only the later timing plan may
+           define nonzero Video Policy 2 fields. */
+        if (!bytes_zero(video_policy2_record, LYNX__VIDEO_POLICY2_SNAPSHOT_LEN)) {
+            return LYNX_ERR_SNAPSHOT_INVALID;
+        }
+    }
+
     /* Apply: one step, field by field, no failure path. The pending bus
        request is recomputed from the restored state. */
     m->cpu.pc = cand.pc;
@@ -886,6 +1061,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     m->audio = audio_cand;
     m->video = video_cand;
     m->suzy = suzy_cand;
+    m->uart = uart_cand;
     m->bus_hold = bus_hold;
     m->wake_pending = timer_cand.pending != 0u ? 1u : 0u;
     /* Every refusal check is above. Successful restore resumes guest state

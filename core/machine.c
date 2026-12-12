@@ -18,6 +18,21 @@
    public content format and can only be selected by the test adapter below. */
 #define LYNX__CONTENT_TEST_FLAT 1u
 enum { SUZY_SPRSYS = 0xFC92u };
+enum {
+    UART_SERCTL = 0xFD8Cu,
+    UART_CONTROL_BITS = 0xD7u,
+    UART_TX_HOLD_VALID = 0x01u,
+    UART_TX_ACTIVE_VALID = 0x02u,
+    UART_TX_NINTH_LATCHED = 0x04u,
+    UART_RX_READY = 0x01u,
+    UART_RX_NINTH = 0x02u,
+    UART_RX_BREAK = 0x04u,
+    UART_ERROR_PARITY = 0x01u,
+    UART_ERROR_OVERRUN = 0x02u,
+    UART_ERROR_FRAMING = 0x04u
+};
+
+static int ranges_overlap(const void *a, size_t alen, const void *b, size_t blen);
 
 /* SplitMix64, written in 2015 by S. Vigna, public domain. The state is held
    by the caller (here: a local of the power-on function) so there is no
@@ -153,42 +168,78 @@ void lynx__power_on(lynx_machine *m)
     lynx__audio_init(&m->audio);
     lynx__video_init(&m->video, m->cfg.timing_policy);
     lynx__suzy_init(&m->suzy);
+    memset(&m->uart, 0, sizeof m->uart);
     memset(&m->host_observation, 0, sizeof m->host_observation);
 }
 
 /* The one power-on path, used by init and by reset. cfg may point into m, so
    it is copied before the struct is cleared. Clearing the whole struct first
    means no padding byte or stale field survives. */
-static void machine_setup(struct lynx_machine *m, const lynx_config *cfg)
+static void machine_setup(struct lynx_machine *m, const lynx_config *cfg,
+                          uint32_t feature_flags)
 {
-    lynx_config keep = *cfg;
+    lynx_config keep;
+    memset(&keep, 0, sizeof keep);
+    keep.struct_size = cfg->struct_size;
+    keep.profile = cfg->profile;
+    keep.ram_policy = cfg->ram_policy;
+    keep.reserved = cfg->reserved;
+    keep.ram_seed = cfg->ram_seed;
+    keep.timing_policy = cfg->timing_policy;
     memset(m, 0, sizeof *m);
     m->cfg = keep;
+    m->feature_flags = feature_flags;
     m->magic = LYNX__MAGIC;
     lynx__power_on(m);
 }
 
-lynx_status lynx_machine_init(void *mem, size_t size, const lynx_config *cfg, lynx_machine **out)
+static bool config_valid(const lynx_config *cfg)
+{
+    return cfg->struct_size == (uint32_t)sizeof(lynx_config) &&
+        profile_valid(cfg->profile) &&
+        (cfg->ram_policy == LYNX_RAM_POLICY_ZERO ||
+         cfg->ram_policy == LYNX_RAM_POLICY_SPLITMIX64) &&
+        (cfg->timing_policy == LYNX_TIMING_POLICY_LEGACY_FLAT5 ||
+         cfg->timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1) && cfg->reserved == 0u;
+}
+
+static lynx_status machine_init_common(void *mem, size_t size, const lynx_config *cfg,
+                                       uint32_t feature_flags, lynx_machine **out)
 {
     if (mem == NULL || cfg == NULL || out == NULL) {
         return LYNX_ERR_ARGUMENT;
     }
-    if (size < sizeof(struct lynx_machine)) {
-        return LYNX_ERR_SIZE;
-    }
-    if (((uintptr_t)mem % _Alignof(struct lynx_machine)) != 0u) {
-        return LYNX_ERR_ALIGNMENT;
-    }
-    if (cfg->struct_size != (uint32_t)sizeof(lynx_config) || !profile_valid(cfg->profile) ||
-        (cfg->ram_policy != LYNX_RAM_POLICY_ZERO && cfg->ram_policy != LYNX_RAM_POLICY_SPLITMIX64) ||
-        (cfg->timing_policy != LYNX_TIMING_POLICY_LEGACY_FLAT5 &&
-         cfg->timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1) || cfg->reserved != 0u) {
+    if (size < sizeof(struct lynx_machine)) return LYNX_ERR_SIZE;
+    if (((uintptr_t)mem % _Alignof(struct lynx_machine)) != 0u) return LYNX_ERR_ALIGNMENT;
+    if (!config_valid(cfg) || (feature_flags & ~((uint32_t)LYNX_MACHINE_UART)) != 0u) {
         return LYNX_ERR_ARGUMENT;
     }
+    if (ranges_overlap(out, sizeof *out, mem, sizeof(struct lynx_machine))) {
+        return LYNX_ERR_ARGUMENT;
+    }
+
     struct lynx_machine *m = (struct lynx_machine *)mem;
-    machine_setup(m, cfg);
+    machine_setup(m, cfg, feature_flags);
     *out = m;
     return LYNX_OK;
+}
+
+lynx_status lynx_machine_init(void *mem, size_t size, const lynx_config *cfg, lynx_machine **out)
+{
+    return machine_init_common(mem, size, cfg, 0u, out);
+}
+
+lynx_status lynx_machine_init_ex(void *mem, size_t size, const lynx_config *cfg,
+                                  const lynx_machine_options *options,
+                                  lynx_machine **out)
+{
+    if (options == NULL) return LYNX_ERR_ARGUMENT;
+    if (options->struct_size != (uint32_t)sizeof *options ||
+        (options->flags & ~((uint32_t)LYNX_MACHINE_UART)) != 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    const uint32_t feature_flags = options->flags;
+    return machine_init_common(mem, size, cfg, feature_flags, out);
 }
 
 lynx_status lynx_reset(lynx_machine *m)
@@ -199,7 +250,7 @@ lynx_status lynx_reset(lynx_machine *m)
     if (!machine_valid(m)) {
         return LYNX_ERR_STATE;
     }
-    machine_setup(m, &m->cfg);
+    machine_setup(m, &m->cfg, m->feature_flags);
     return LYNX_OK;
 }
 
@@ -389,6 +440,34 @@ static uint8_t suzy_system_peek(const struct lynx_machine *m)
                      (m->suzy.unsafe != 0u ? 0x04u : 0u));
 }
 
+static bool uart_available(const struct lynx_machine *m, uint16_t addr)
+{
+    return (m->feature_flags & (uint32_t)LYNX_MACHINE_UART) != 0u &&
+           addr == UART_SERCTL;
+}
+
+static uint8_t uart_serctl_peek(const lynx__uart_state *uart)
+{
+    uint8_t value = 0u;
+    if ((uart->tx_flags & UART_TX_HOLD_VALID) == 0u) value |= 0x80u;
+    if ((uart->rx_flags & UART_RX_READY) != 0u) value |= 0x40u;
+    if ((uart->tx_flags & (UART_TX_HOLD_VALID | UART_TX_ACTIVE_VALID)) == 0u) value |= 0x20u;
+    if ((uart->errors & UART_ERROR_PARITY) != 0u) value |= 0x10u;
+    if ((uart->errors & UART_ERROR_OVERRUN) != 0u) value |= 0x08u;
+    if ((uart->errors & UART_ERROR_FRAMING) != 0u) value |= 0x04u;
+    if ((uart->rx_flags & UART_RX_BREAK) != 0u) value |= 0x02u;
+    if ((uart->rx_flags & UART_RX_NINTH) != 0u) value |= 0x01u;
+    return value;
+}
+
+static void uart_serctl_write(lynx__uart_state *uart, uint8_t value)
+{
+    /* RESETERR is a write strobe; bit 5 is ignored, and status bits never
+       overwrite the independently stored write configuration. */
+    uart->control = (uint8_t)(value & UART_CONTROL_BITS);
+    if ((value & 0x08u) != 0u) uart->errors = 0u;
+}
+
 static bool suzy_system_write(struct lynx_machine *m, uint8_t value)
 {
     const uint8_t supported = 0xCDu; /* signed, accumulate, handedness, clear, ignored bit 0 */
@@ -424,6 +503,10 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
     case LYNX__BUS_ROUTE_MIKEY:
         if (lynx__video_available(addr)) {
             *result = lynx__video_peek(&m->video, addr);
+            return true;
+        }
+        if (uart_available(m, addr)) {
+            *result = uart_serctl_peek(&m->uart);
             return true;
         }
         if (lynx__timer_available(addr)) {
@@ -470,7 +553,7 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
     }
     if (route == LYNX__BUS_ROUTE_MIKEY) {
         return lynx__timer_available(addr) || lynx__video_available(addr) ||
-               lynx__audio_available(addr);
+               lynx__audio_available(addr) || uart_available(m, addr);
     }
     if (route == LYNX__BUS_ROUTE_SUZY) {
         return lynx__input_available(addr) || lynx__suzy_available(addr);
@@ -516,7 +599,7 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_MIKEY:
         if (!lynx__timer_available(addr) && !lynx__video_available(addr) &&
-            !lynx__audio_available(addr)) {
+            !lynx__audio_available(addr) && !uart_available(m, addr)) {
             return false;
         }
         if (lynx__video_available(addr)) {
@@ -525,6 +608,15 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
                 *result = data;
             } else {
                 *result = lynx__video_peek(&m->video, addr);
+            }
+            return true;
+        }
+        if (uart_available(m, addr)) {
+            if (write) {
+                uart_serctl_write(&m->uart, data);
+                *result = data;
+            } else {
+                *result = uart_serctl_peek(&m->uart);
             }
             return true;
         }
@@ -1225,7 +1317,7 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         if (route != LYNX__BUS_ROUTE_RAM &&
             !((route == LYNX__BUS_ROUTE_MIKEY &&
                (lynx__timer_available(current) || lynx__video_available(current) ||
-                lynx__audio_available(current))) ||
+                lynx__audio_available(current) || uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
                (lynx__input_available(current) || lynx__suzy_available(current))))) {
             return LYNX_ERR_UNAVAILABLE;
@@ -1248,6 +1340,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
             out[i] = lynx__video_peek(&m->video, current);
         } else if (lynx__audio_available(current)) {
             out[i] = lynx__audio_peek(&m->audio, current);
+        } else if (uart_available(m, current)) {
+            out[i] = uart_serctl_peek(&m->uart);
         } else {
             out[i] = lynx__timer_peek(&m->timer_bank, current);
         }
