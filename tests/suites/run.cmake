@@ -98,7 +98,7 @@ foreach(required MODE ROOT WORK SCRATCH_ROOT TEST_BINARY C_COMPILER ENV_EXECUTAB
     message(FATAL_ERROR "suite_driver: -D${required} is required")
   endif()
 endforeach()
-if(NOT MODE MATCHES "^(cpu|cpu_no_run|timers_no_run|completion_controls|selection_controls|cpu_model_controls|cpu_bound_controls|tracer|oracle_controls|symbol_controls|timer_observation|timer_video_revisit|timer_video_revisit_controls|timer_strict_controls|timer_cascade_model|timer_model_controls|timer_result_controls|timer_pending_controls|page_mode_observation|page_mode_controls|audio_observation|audio_controls|audio2_controls|audio_source_controls|math_memio_observation|math_controls|memio_controls|math_source_controls|math_strict_comparison_controls)$")
+if(NOT MODE MATCHES "^(cpu|cpu_no_run|timers_no_run|completion_controls|selection_controls|cpu_model_controls|cpu_bound_controls|tracer|oracle_controls|symbol_controls|timer_observation|timer_video_revisit|timer_video_revisit_controls|timer_strict_controls|timer_cascade_model|timer_model_controls|timer_result_controls|timer_pending_controls|page_mode_observation|page_mode_controls|audio_observation|audio_controls|audio2_controls|audio_source_controls|math_memio_observation|math_controls|memio_controls|math_source_controls|math_strict_comparison_controls|serial_source_controls)$")
   message(FATAL_ERROR "suite_driver: unknown mode")
 endif()
 if(MODE STREQUAL "cpu" AND NOT PROFILE MATCHES "^(lynx1|lynx2)$")
@@ -234,6 +234,36 @@ function(expect_success_timeout expected timeout)
     message(FATAL_ERROR "suite_driver: control expected success within ${timeout}s and '${expected}', got ${rc}: ${combined}")
   endif()
 endfunction()
+
+if(MODE STREQUAL "serial_source_controls")
+  foreach(suite uart uart2 uart3 timers2)
+    set(serial_build "${WORK}/${suite}")
+    expect_success_timeout("serial build: verified ${suite} BLL" 30
+      sh "${ROOT}/scripts/build-serial-suites.sh" --suite "${suite}" --out "${serial_build}")
+    write_suite_owner_marker("${serial_build}")
+    expect_success_timeout("serial build: verified ${suite} BLL" 30
+      sh "${ROOT}/scripts/build-serial-suites.sh" --verify "${serial_build}")
+    expect_success_timeout("serial oracle: exact ${suite} rows" 10
+      "${TEST_BINARY}" validate-serial-oracle "${serial_build}/serial-tests.oracle")
+    foreach(profile lynx1 lynx2)
+      expect_success_timeout("serial legacy control: ${suite}/${profile} stopped on SERCTL write" 10
+        "${TEST_BINARY}" serial-legacy-control "${profile}" "${serial_build}")
+    endforeach()
+  endforeach()
+
+  expect_failure_timeout("serial legacy control: invalid build or profile identity" 10
+    "${TEST_BINARY}" serial-legacy-control none "${WORK}/timers2")
+  file(READ "${WORK}/uart/serial-tests.oracle" serial_oracle)
+  file(WRITE "${WORK}/serial-oracle-extra-row.tsv" "${serial_oracle}result\t27\treserved\n")
+  expect_failure_timeout("serial oracle: trailing or extra rows" 10
+    "${TEST_BINARY}" validate-serial-oracle "${WORK}/serial-oracle-extra-row.tsv")
+  file(APPEND "${WORK}/timers2/timers2.lbl" "al 000200 .suite_entry\n")
+  expect_failure_timeout("serial legacy control: linked labels or guest identity mismatch" 10
+    "${TEST_BINARY}" serial-legacy-control lynx1 "${WORK}/timers2")
+  cleanup_suite_run("${WORK}" "${SCRATCH_ROOT}" "${SUITE_RUN_NONCE}")
+  message(STATUS "serial source controls: four pinned builds, exact oracles and both legacy profile boundaries passed")
+  return()
+endif()
 
 function(refresh_math_memio_record record_path raw_path comparison_path mismatch_count)
   file(SHA256 "${raw_path}" raw_hash)

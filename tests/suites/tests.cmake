@@ -65,6 +65,7 @@ lynx_suite_test(suite.math.strict_comparison_controls math_strict_comparison_con
 lynx_suite_test(suite.page_mode.observation.lynx1 page_mode_observation 300 lynx1)
 lynx_suite_test(suite.page_mode.observation.lynx2 page_mode_observation 300 lynx2)
 lynx_suite_test(suite.page_mode.controls page_mode_controls 300)
+lynx_suite_test(suite.serial.source_controls serial_source_controls 120)
 set_tests_properties(suite.page_mode.observation.lynx1 suite.page_mode.observation.lynx2 PROPERTIES SKIP_REGULAR_EXPRESSION "^LYNX-SKIP: page-mode source requires unavailable SERCTL write at")
 lynx_suite_test(suite.timers.observation.lynx1 timer_observation 60 lynx1)
 lynx_suite_test(suite.timers.observation.lynx2 timer_observation 60 lynx2)
