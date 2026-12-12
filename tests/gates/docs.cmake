@@ -144,9 +144,9 @@ lynx_add_test(NAME docs.suzy_drift.self_test
   LABELS docs TIMEOUT 30)
 
 # docs.claim_template: the claim template has exactly the claim keys, and every
-# claim under docs/claims is valid, uses profile "none" while O1 is open and holds
+# claim under docs/claims is valid, names a supported profile and holds
 # the SHA-256 of the live tests/inventory/fast.txt. The self-test builds isolated
-# trees and requires each fault (no profile, stale inventory hash, a Lynx profile,
+# trees and requires each fault (no profile, stale inventory hash, an unknown profile,
 # a repeated key, an empty value, a reordered inventory, a template without a key)
 # to be reported, and a claims directory holding only the template to pass.
 lynx_add_test(NAME docs.claim_template

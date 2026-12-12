@@ -13,9 +13,8 @@
 # claim, and none exists yet.
 #
 # claim             one sentence stating exactly what the evidence shows.
-# profile           the hardware profile the claim is about. "none" while owner
-#                   decision O1 (baseline model) is open; check-claims.sh rejects any
-#                   other value until the allowed list is extended.
+# profile           the exact profile used by the observation: none, lynx1 or lynx2.
+#                   Each profile has its own evidence and there is no single baseline.
 # content_sha256    SHA-256 (64 lowercase hex digits) of the content bytes run,
 #                   from the content_sha256 line of the run's run.manifest.
 # startup_tier      the startup route, from the run manifest (A: direct load; none for a software-model vector).
@@ -31,10 +30,9 @@
 # the vector inventory file tests/inventory/vectors/<profile>.txt, sets
 # startup_tier = none (a software-model vector injects CPU state and is not tier A)
 # and evidence_tier T1, and claims a software model on a flat test bus only: no
-# timing, no interrupt and no memory-map claim. A claim that names a profile
-# (lynx1 or lynx2) waits for owner decision O1.
+# timing, no interrupt and no memory-map claim.
 claim = <one sentence>
-profile = <none until O1 is decided>
+profile = <none|lynx1|lynx2>
 content_sha256 = <64 hex>
 startup_tier = <A>
 evidence_tier = <T1..T7 or R>

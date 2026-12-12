@@ -14,22 +14,20 @@
 #   - each claim passes scripts/validate-kv.sh with those keys (no repeated key,
 #     no empty value, content_sha256 and inventory_sha256 are 64 hex digits,
 #     startup_tier A or none, evidence_tier T1..T7 or R);
-#   - profile is one of ALLOWED_PROFILES (environment, default "none");
+#   - profile is one of ALLOWED_PROFILES (default "none lynx1 lynx2");
 #   - inventory_sha256 equals the SHA-256 of ROOT/tests/inventory/fast.txt, computed
 #     over its exact bytes, so a change to the inventory (a test added or removed,
 #     or the order or format touched) makes every existing claim stale.
 # Findings are printed as "check-claims: <file>: ..." on standard error.
 # Exit status: 0 clean, 1 findings, 2 usage error.
 #
-# Fault prevented: a claim that no longer describes the test set that backed it,
-# or that names a hardware profile before the owner has chosen one.
+# Fault prevented: a claim that no longer describes its evidence inventory or
+# omits the specific profile that produced the observation.
 LC_ALL=C
 export LC_ALL
 
 KEYS="claim profile content_sha256 startup_tier evidence_tier inventory_sha256 evidence"
-# O1 (the baseline model) is open, so the only profile a claim may name is "none".
-# When O1 is decided, the owner extends this list (or sets ALLOWED_PROFILES).
-ALLOWED_PROFILES=${ALLOWED_PROFILES:-none}
+ALLOWED_PROFILES=${ALLOWED_PROFILES:-none lynx1 lynx2}
 
 usage() {
   printf 'usage: check-claims.sh [--inventory-sha256] [--root DIR]\n' >&2
@@ -139,7 +137,7 @@ for claim in "$claims_dir"/*.claim; do
   case " $ALLOWED_PROFILES " in
     *" $profile "*) ;;
     *)
-      printf 'check-claims: %s: profile %s not allowed while O1 is open\n' "$name" "$profile" >&2
+      printf 'check-claims: %s: profile %s is outside the allowed set\n' "$name" "$profile" >&2
       status=1
       ;;
   esac

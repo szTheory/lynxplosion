@@ -55,8 +55,8 @@ refusals and RAM-selected counterparts through real CPU requests.
 
 The current core starts MAPCTL at zero on init, reset and successful load as a
 deterministic project policy. That is not a claim about hardware reset state.
-CPU reset register values likewise remain unverified while the Lynx I/II and
-CPU baseline decision O1 is open. The current flat five-master-tick timing is
+CPU reset register values also remain unverified. Each supported profile has
+its own evidence. The current flat five-master-tick timing is
 `PLACEHOLDER`, not a hardware timing claim.
 
 ## Snapshot continuation and write-watch observations

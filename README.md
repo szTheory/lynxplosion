@@ -12,9 +12,8 @@ not qualify physical Lynx behavior.
 
 - `startup=A` means direct RAM load from the project's measured BS93/BLL
   subset. It is not BIOS or cartridge boot evidence.
-- `none` is the default CPU profile; `lynx1` and `lynx2` are explicit profiles.
-  No Lynx I/II baseline or compatibility pass has been adopted (owner decision
-  O1 remains open).
+- `none` is the default CPU profile. `lynx1` and `lynx2` are explicit
+  profiles, and every claim names the profile used to collect its evidence.
 - The pinned headless CPU suite has complete 18-byte software observations for
   both explicit profiles. The timer guest also completes for both profiles,
   with 15 of 16 source comparisons agreed and the owner-approved D-10 row still
@@ -42,7 +41,7 @@ not qualify physical Lynx behavior.
   observed versus unchanged source `0d`). The separate `VIDEO_POLICY1`
   observation reports `0f` versus `0d` at that index and retains a strict
   mismatch with no pending exception. Both environments agree on the other
-  15 of 16 timer rows; global EVD-02 and O1 remain open. See the [timer
+  15 of 16 timer rows. The hardware timing discrepancy remains open. See the [timer
   revisit](docs/timer-video-revisit.md).
 - The pinned page-mode source and oracle build are recorded, but its two
   profile observations stop before the first test result at the unsupported

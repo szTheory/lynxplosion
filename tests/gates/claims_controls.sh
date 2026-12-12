@@ -3,7 +3,7 @@
 #   tests/gates/claims_controls.sh REPO_ROOT WORK
 #
 # Fault prevented: a claim check that accepts a claim without a profile, bound to
-# a stale inventory, naming a hardware profile, with a repeated key or an empty
+# a stale inventory, naming an unknown profile, with a repeated key or an empty
 # value, or a template that has lost a key. Every tree is built under WORK
 # (replaced on each run) from the real check-claims.sh, the real validate-kv.sh,
 # the real template and a small inventory of its own. Each reject case asserts
@@ -109,9 +109,17 @@ make_tree "$t"
 write_claim "$t/docs/claims/good.claim" "$zeros64"
 reject stale_inventory "$t" 'check-claims: good.claim: inventory_sha256 is stale'
 
+for profile in lynx1 lynx2; do
+  make_tree "$t"
+  sed "s/^profile = none$/profile = $profile/" "$t/docs/claims/good.claim" >"$t/docs/claims/x"
+  mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
+  accept "profile_$profile" "$t"
+done
+
 make_tree "$t"
-sed 's/^profile = none$/profile = lynx2/' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
-reject lynx_profile "$t" 'check-claims: good.claim: profile lynx2 not allowed while O1 is open'
+sed 's/^profile = none$/profile = lynx3/' "$t/docs/claims/good.claim" >"$t/docs/claims/x"
+mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
+reject unknown_profile "$t" 'check-claims: good.claim: profile lynx3 is outside the allowed set'
 
 make_tree "$t"
 sed 's/^startup_tier = A$/startup_tier = none/' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
@@ -156,14 +164,11 @@ make_tree "$t"
 rm "$t/tests/inventory/fast.txt"
 reject inventory_missing "$t" 'cannot read the inventory'
 
-# --- the allowed profile list is the one switch O1 flips -------------------
+# --- callers can still restrict the allowed profile list -------------------
 make_tree "$t"
 sed 's/^profile = none$/profile = lynx2/' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
-if ! ALLOWED_PROFILES="none lynx2" sh "$t/scripts/check-claims.sh" --root "$t" >"$work/out.txt" 2>&1; then
-  cat "$work/out.txt" >&2
-  fail allowed_profiles_extended "expected exit 0 when the list names lynx2"
-fi
-ok allowed_profiles_extended
+ALLOWED_PROFILES="none lynx2" accept allowed_profile_override "$t"
+ALLOWED_PROFILES="none" reject restricted_profile_override "$t" 'profile lynx2 is outside the allowed set'
 
 # --- the template ----------------------------------------------------------
 make_tree "$t"
