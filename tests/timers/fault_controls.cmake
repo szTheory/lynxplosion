@@ -94,6 +94,12 @@ function(run_semantic_fault)
        "${variant_source}/tests/api" "${variant_source}/tests/cpu")
   file(COPY "${SOURCE_DIR}/core" DESTINATION "${variant_source}")
   file(COPY "${SOURCE_DIR}/include" DESTINATION "${variant_source}")
+  file(SHA256 "${SOURCE_DIR}/core/uart.c" uart_source_sha256)
+  file(SHA256 "${variant_source}/core/uart.c" copied_uart_sha256)
+  if(NOT copied_uart_sha256 STREQUAL uart_source_sha256)
+    set(CONTROL_FAILURE "clean copied UART source identity differs" PARENT_SCOPE)
+    return()
+  endif()
   foreach(relative IN ITEMS
       runner/bundle.c
       runner/bundle.h
@@ -143,7 +149,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_executable(lynx-test-api
   tests/api/test_api.c
   core/audio.c core/bus.c core/cpu.c core/cpu_profile.c core/input.c core/machine.c
-  core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/video.c core/build_id.c
+  core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/uart.c core/video.c core/build_id.c
   runner/bundle.c)
 target_include_directories(lynx-test-api PRIVATE include core runner tests tests/cpu)
 target_compile_definitions(lynx-test-api PRIVATE _POSIX_C_SOURCE=200809L)
@@ -191,7 +197,7 @@ target_link_options(lynx-test-api PRIVATE -fsanitize=address,undefined)
     return()
   endif()
   file(SHA256 "${variant_build}/lynx-test-api" mutant_binary_sha256)
-  set(CONTROL_RESULT "fault=${FAULT_ID} assertion=${assertion_id} exit=1 clean_source=${clean_source_sha256} mutant_source=${mutant_source_sha256} binary=${mutant_binary_sha256} build_seconds=${build_seconds}" PARENT_SCOPE)
+  set(CONTROL_RESULT "fault=${FAULT_ID} assertion=${assertion_id} exit=1 clean_source=${clean_source_sha256} mutant_source=${mutant_source_sha256} uart_source=${uart_source_sha256} binary=${mutant_binary_sha256} build_seconds=${build_seconds}" PARENT_SCOPE)
   set(CONTROL_FAILURE "" PARENT_SCOPE)
 endfunction()
 

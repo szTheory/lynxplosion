@@ -173,8 +173,10 @@ static uint64_t get_u64(const uint8_t *p)
 
 /* Format-9 UART wire record, relative to the UART record start:
    0 control (0xD7 stable write bits), 1 TX holding byte, 2 TX active byte,
-   3 TX flags (holding-valid, active-valid, active ninth-bit latched), 4 TX
-   frame phase (0 idle, otherwise 1..15), 5 TX Timer-4 /8 divider (0..7),
+   3 TX flags (holding-valid, active-valid, active ninth-bit latched, active
+   break), 4 TX
+   frame phase (0 idle, 1..2 idle-start delay or stage 2..12 of an active
+   frame), 5 TX Timer-4 /8 divider (0..7),
    6 RX phase (0 idle, otherwise 1..15), 7 RX divider (0..7), 8 RX byte,
    9 RX flags (ready, ninth bit, received break), 10 errors (parity, overrun,
    framing), 11 serial IRQ state (0 or 1), 12..13 received-break progress
@@ -222,17 +224,24 @@ bool lynx__uart_snapshot_read(lynx__uart_state *uart,
     candidate.break_active = in[14];
 
     if ((candidate.control & (uint8_t)~0xD7u) != 0u ||
-        (candidate.tx_flags & (uint8_t)~0x07u) != 0u ||
-        candidate.tx_phase > 15u || candidate.tx_divider > 7u ||
+        (candidate.tx_flags & (uint8_t)~0x0Fu) != 0u ||
+        candidate.tx_phase > 12u || candidate.tx_divider > 7u ||
         candidate.rx_phase > 15u || candidate.rx_divider > 7u ||
         (candidate.rx_flags & (uint8_t)~0x07u) != 0u ||
         (candidate.errors & (uint8_t)~0x07u) != 0u || candidate.irq > 1u ||
         candidate.break_progress > 24u || candidate.break_active > 1u ||
         ((candidate.tx_flags & 0x02u) == 0u &&
-         (candidate.tx_active != 0u || candidate.tx_phase != 0u ||
-          candidate.tx_divider != 0u || (candidate.tx_flags & 0x04u) != 0u)) ||
+         (candidate.tx_active != 0u || (candidate.tx_phase == 0u &&
+          (candidate.tx_flags & 0x01u) != 0u) ||
+          (candidate.tx_phase != 0u && (candidate.tx_flags & 0x01u) == 0u) ||
+          (candidate.tx_phase > 2u) ||
+          (candidate.tx_phase == 0u && candidate.tx_divider != 0u) ||
+          (candidate.tx_flags & 0x0Cu) != 0u)) ||
         ((candidate.tx_flags & 0x01u) == 0u && candidate.tx_holding != 0u) ||
-        ((candidate.tx_flags & 0x02u) != 0u && candidate.tx_phase == 0u) ||
+        ((candidate.tx_flags & 0x02u) != 0u &&
+         (candidate.tx_phase < 2u || candidate.tx_phase > 12u ||
+          ((candidate.tx_flags & 0x08u) != 0u &&
+           (candidate.tx_active != 0u || (candidate.tx_flags & 0x04u) != 0u)))) ||
         (candidate.rx_phase == 0u && candidate.rx_divider != 0u) ||
         ((candidate.rx_flags & 0x01u) == 0u && candidate.rx_byte != 0u) ||
         (candidate.break_active == 0u && candidate.break_progress != 0u) ||
@@ -1067,5 +1076,6 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     /* Every refusal check is above. Successful restore resumes guest state
        without carrying the host's previous debugger observation forward. */
     (void)lynx_watch_clear(m);
+    lynx__uart_clear_tx_ring(m);
     return LYNX_OK;
 }

@@ -287,7 +287,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_executable(lynx-test-suzy
   tests/suzy/test_suzy.c
   core/audio.c core/bus.c core/cpu.c core/cpu_profile.c core/input.c
-  core/machine.c core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/video.c
+  core/machine.c core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/uart.c core/video.c
   core/build_id.c)
 target_include_directories(lynx-test-suzy PRIVATE include core tests)
 target_compile_options(lynx-test-suzy PRIVATE

@@ -185,6 +185,12 @@ function(run_semantic_fault output_failure output_result)
        "${variant_source}/tests/cpu")
   file(COPY "${source_root}/core" DESTINATION "${variant_source}")
   file(COPY "${source_root}/include" DESTINATION "${variant_source}")
+  file(SHA256 "${source_root}/core/uart.c" uart_source_sha256)
+  file(SHA256 "${variant_source}/core/uart.c" copied_uart_sha256)
+  if(NOT copied_uart_sha256 STREQUAL uart_source_sha256)
+    set(${output_failure} "clean copied UART source identity differs" PARENT_SCOPE)
+    return()
+  endif()
   foreach(relative IN ITEMS
       runner/bundle.c runner/bundle.h tests/api/test_api.c tests/check.h
       tests/cpu/flat_bus.h)
@@ -231,7 +237,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 add_executable(lynx-test-api
   tests/api/test_api.c
   core/audio.c core/bus.c core/cpu.c core/cpu_profile.c core/input.c core/machine.c
-  core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/video.c core/build_id.c
+  core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/uart.c core/video.c core/build_id.c
   runner/bundle.c)
 target_include_directories(lynx-test-api PRIVATE include core runner tests tests/cpu)
 target_compile_definitions(lynx-test-api PRIVATE _POSIX_C_SOURCE=200809L)
@@ -295,7 +301,7 @@ target_link_options(lynx-test-api PRIVATE -fsanitize=address,undefined)
 
   file(SHA256 "${variant_build}/lynx-test-api" mutant_binary_sha256)
   set(${output_result}
-      "fault=${FAULT_ID} case=api.${API_TAP_CASE} assertion=${assertion_id} exit=1 profile=none policy=video_policy1 clean_source=${clean_source_sha256} mutant_source=${mutant_source_sha256} build_id=${build_id_sha256} config=${mutant_config_sha256} binary=${mutant_binary_sha256} configure_s=${configure_seconds} build_s=${build_seconds} child_s=${child_seconds} nonce=${invocation_nonce}"
+      "fault=${FAULT_ID} case=api.${API_TAP_CASE} assertion=${assertion_id} exit=1 profile=none policy=video_policy1 clean_source=${clean_source_sha256} mutant_source=${mutant_source_sha256} uart_source=${uart_source_sha256} build_id=${build_id_sha256} config=${mutant_config_sha256} binary=${mutant_binary_sha256} configure_s=${configure_seconds} build_s=${build_seconds} child_s=${child_seconds} nonce=${invocation_nonce}"
       PARENT_SCOPE)
   set(${output_failure} "" PARENT_SCOPE)
 endfunction()

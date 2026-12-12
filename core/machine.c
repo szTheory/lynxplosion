@@ -18,20 +18,6 @@
    public content format and can only be selected by the test adapter below. */
 #define LYNX__CONTENT_TEST_FLAT 1u
 enum { SUZY_SPRSYS = 0xFC92u };
-enum {
-    UART_SERCTL = 0xFD8Cu,
-    UART_CONTROL_BITS = 0xD7u,
-    UART_TX_HOLD_VALID = 0x01u,
-    UART_TX_ACTIVE_VALID = 0x02u,
-    UART_TX_NINTH_LATCHED = 0x04u,
-    UART_RX_READY = 0x01u,
-    UART_RX_NINTH = 0x02u,
-    UART_RX_BREAK = 0x04u,
-    UART_ERROR_PARITY = 0x01u,
-    UART_ERROR_OVERRUN = 0x02u,
-    UART_ERROR_FRAMING = 0x04u
-};
-
 static int ranges_overlap(const void *a, size_t alen, const void *b, size_t blen);
 
 /* SplitMix64, written in 2015 by S. Vigna, public domain. The state is held
@@ -286,7 +272,10 @@ lynx_status lynx_watch_configure(lynx_machine *m, uint32_t addr, size_t len)
     if (addr >= LYNX_ADDRESS_SPACE || len > (size_t)LYNX_ADDRESS_SPACE - (size_t)addr) {
         return LYNX_ERR_RANGE;
     }
-    memset(&m->host_observation, 0, sizeof m->host_observation);
+    m->host_observation.watch_armed = 0u;
+    m->host_observation.watch_addr = 0u;
+    m->host_observation.watch_len = 0u;
+    memset(&m->host_observation.watch_event, 0, sizeof m->host_observation.watch_event);
     m->host_observation.watch_armed = 1u;
     m->host_observation.watch_addr = addr;
     m->host_observation.watch_len = (uint32_t)len;
@@ -301,7 +290,10 @@ lynx_status lynx_watch_clear(lynx_machine *m)
     if (!machine_valid(m)) {
         return LYNX_ERR_STATE;
     }
-    memset(&m->host_observation, 0, sizeof m->host_observation);
+    m->host_observation.watch_armed = 0u;
+    m->host_observation.watch_addr = 0u;
+    m->host_observation.watch_len = 0u;
+    memset(&m->host_observation.watch_event, 0, sizeof m->host_observation.watch_event);
     return LYNX_OK;
 }
 
@@ -440,34 +432,6 @@ static uint8_t suzy_system_peek(const struct lynx_machine *m)
                      (m->suzy.unsafe != 0u ? 0x04u : 0u));
 }
 
-static bool uart_available(const struct lynx_machine *m, uint16_t addr)
-{
-    return (m->feature_flags & (uint32_t)LYNX_MACHINE_UART) != 0u &&
-           addr == UART_SERCTL;
-}
-
-static uint8_t uart_serctl_peek(const lynx__uart_state *uart)
-{
-    uint8_t value = 0u;
-    if ((uart->tx_flags & UART_TX_HOLD_VALID) == 0u) value |= 0x80u;
-    if ((uart->rx_flags & UART_RX_READY) != 0u) value |= 0x40u;
-    if ((uart->tx_flags & (UART_TX_HOLD_VALID | UART_TX_ACTIVE_VALID)) == 0u) value |= 0x20u;
-    if ((uart->errors & UART_ERROR_PARITY) != 0u) value |= 0x10u;
-    if ((uart->errors & UART_ERROR_OVERRUN) != 0u) value |= 0x08u;
-    if ((uart->errors & UART_ERROR_FRAMING) != 0u) value |= 0x04u;
-    if ((uart->rx_flags & UART_RX_BREAK) != 0u) value |= 0x02u;
-    if ((uart->rx_flags & UART_RX_NINTH) != 0u) value |= 0x01u;
-    return value;
-}
-
-static void uart_serctl_write(lynx__uart_state *uart, uint8_t value)
-{
-    /* RESETERR is a write strobe; bit 5 is ignored, and status bits never
-       overwrite the independently stored write configuration. */
-    uart->control = (uint8_t)(value & UART_CONTROL_BITS);
-    if ((value & 0x08u) != 0u) uart->errors = 0u;
-}
-
 static bool suzy_system_write(struct lynx_machine *m, uint8_t value)
 {
     const uint8_t supported = 0xCDu; /* signed, accumulate, handedness, clear, ignored bit 0 */
@@ -505,8 +469,8 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
             *result = lynx__video_peek(&m->video, addr);
             return true;
         }
-        if (uart_available(m, addr)) {
-            *result = uart_serctl_peek(&m->uart);
+        if (lynx__uart_available(m, addr)) {
+            *result = lynx__uart_peek(m, addr);
             return true;
         }
         if (lynx__timer_available(addr)) {
@@ -553,7 +517,7 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
     }
     if (route == LYNX__BUS_ROUTE_MIKEY) {
         return lynx__timer_available(addr) || lynx__video_available(addr) ||
-               lynx__audio_available(addr) || uart_available(m, addr);
+               lynx__audio_available(addr) || lynx__uart_available(m, addr);
     }
     if (route == LYNX__BUS_ROUTE_SUZY) {
         return lynx__input_available(addr) || lynx__suzy_available(addr);
@@ -599,7 +563,7 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_MIKEY:
         if (!lynx__timer_available(addr) && !lynx__video_available(addr) &&
-            !lynx__audio_available(addr) && !uart_available(m, addr)) {
+            !lynx__audio_available(addr) && !lynx__uart_available(m, addr)) {
             return false;
         }
         if (lynx__video_available(addr)) {
@@ -611,12 +575,12 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
             }
             return true;
         }
-        if (uart_available(m, addr)) {
+        if (lynx__uart_available(m, addr)) {
             if (write) {
-                uart_serctl_write(&m->uart, data);
+                lynx__uart_write(m, addr, data);
                 *result = data;
             } else {
-                *result = uart_serctl_peek(&m->uart);
+                *result = lynx__uart_peek(m, addr);
             }
             return true;
         }
@@ -858,6 +822,8 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             break;
         }
         if (next.priority <= (uint8_t)LYNX__MACHINE_EVENT_AUDIO_PRIORITY) {
+            const bool timer_due = timer_tick == next.tick && timer_tick < target;
+            const bool audio_due = audio_tick == next.tick && audio_tick < target;
             /* Device/link work can publish several ordered audio events and
                a same-tick sample follows it. Reserve the whole bounded
                device/link/sample group before mutating any of that state, so
@@ -878,8 +844,16 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
                     break;
                 }
             }
-            const bool timer_due = timer_tick == next.tick && timer_tick < target;
-            const bool audio_due = audio_tick == next.tick && audio_tick < target;
+            if (lynx__uart_tx_completion_pending(m)) {
+                uint8_t preview_mask = 0u;
+                const lynx__work_status preview = lynx__timer_audio_preview_borrows(
+                    &m->timer_bank, &m->audio, next.tick, m->guest_ticks,
+                    timer_due, audio_due, &preview_mask);
+                if (preview == LYNX__WORK_OK && (preview_mask & 0x10u) != 0u) {
+                    *stop = LYNX_STOP_OUTPUT;
+                    break;
+                }
+            }
             lynx__audio_event_sink *sink = capture != NULL ? &capture->events : NULL;
             uint8_t borrow_mask = 0u;
             const lynx__work_status work = lynx__timer_audio_apply(
@@ -890,6 +864,7 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
                 break;
             }
             machine_set_guest_tick_after_device(m, next.tick);
+            lynx__uart_apply_timer_borrows(m, next.tick, borrow_mask);
             const bool frame_complete = timer_due ?
                 lynx__video_timer_apply(&m->video, borrow_mask, next.tick) : false;
             machine_update_wake_request(m);
@@ -1317,7 +1292,7 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         if (route != LYNX__BUS_ROUTE_RAM &&
             !((route == LYNX__BUS_ROUTE_MIKEY &&
                (lynx__timer_available(current) || lynx__video_available(current) ||
-                lynx__audio_available(current) || uart_available(m, current))) ||
+                lynx__audio_available(current) || lynx__uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
                (lynx__input_available(current) || lynx__suzy_available(current))))) {
             return LYNX_ERR_UNAVAILABLE;
@@ -1340,8 +1315,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
             out[i] = lynx__video_peek(&m->video, current);
         } else if (lynx__audio_available(current)) {
             out[i] = lynx__audio_peek(&m->audio, current);
-        } else if (uart_available(m, current)) {
-            out[i] = uart_serctl_peek(&m->uart);
+        } else if (lynx__uart_available(m, current)) {
+            out[i] = lynx__uart_peek(m, current);
         } else {
             out[i] = lynx__timer_peek(&m->timer_bank, current);
         }

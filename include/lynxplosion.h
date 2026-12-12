@@ -52,7 +52,7 @@ enum {
     LYNX_STOP_HALT = 3,     /* reserved */
     LYNX_STOP_UNDEFINED = 4, /* profile NONE reached an opcode the Lynx profiles disagree on */
     LYNX_STOP_UNAVAILABLE = 5, /* the pending CPU bus route has no implemented target, or is a Suzy math command that cannot complete before the guest-time limit */
-    LYNX_STOP_OUTPUT = 6 /* a caller-owned A/V span cannot accept the next complete record */
+    LYNX_STOP_OUTPUT = 6 /* an A/V span or UART TX ring cannot accept the next complete record */
 };
 
 /* Hardware profile, fixed per instance at init. Ids are append-only and are
@@ -140,6 +140,20 @@ const char *lynx_profile_name(uint32_t profile);
 /* Opaque machine instance. */
 typedef struct lynx_machine lynx_machine;
 
+/* Completed TX observations are held in a fixed host-owned FIFO. Draining
+   them never advances guest time and never changes the guest digest. */
+#define LYNX_UART_TX_CAPACITY 64u
+enum {
+    LYNX_UART_TX_FLAG_NINTH = 1u << 0,
+    LYNX_UART_TX_FLAG_BREAK = 1u << 1
+};
+typedef struct lynx_uart_tx_row {
+    uint64_t tick;
+    uint8_t byte;
+    uint8_t flags; /* LYNX_UART_TX_FLAG_NINTH or LYNX_UART_TX_FLAG_BREAK */
+    uint8_t reserved[6]; /* always zero */
+} lynx_uart_tx_row;
+
 /* Size and alignment of the memory lynx_machine_init needs. Both are
    constant for a given build. */
 size_t lynx_machine_size(void);
@@ -161,6 +175,16 @@ lynx_status lynx_machine_init(void *mem, size_t size, const lynx_config *cfg,
 lynx_status lynx_machine_init_ex(void *mem, size_t size, const lynx_config *cfg,
                                  const lynx_machine_options *options,
                                  lynx_machine **out);
+
+/* Drain the available TX observation prefix in FIFO order. count is required
+   and receives the number of rows copied. A zero capacity with out == NULL is
+   valid and copies no rows. The full requested output span and count must be
+   disjoint from each other and the machine; wrapped/overlapping spans are
+   refused atomically. A disabled UART returns UNAVAILABLE. Draining is host
+   observation only, is not snapshotted or digested, and should be done before
+   saving a snapshot when the caller needs to retain already completed rows. */
+lynx_status lynx_uart_drain_tx(lynx_machine *m, lynx_uart_tx_row *out,
+                               size_t capacity, size_t *count);
 
 /* Marks the machine unusable. A NULL or already deinitialised machine is
    ignored. The caller still owns the memory. */

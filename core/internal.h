@@ -186,8 +186,8 @@ typedef struct lynx__suzy_state {
     uint64_t start_tick, deadline_tick;
 } lynx__suzy_state;
 
-/* Guest-owned UART state. The fields are deliberately separate from host
-   receive/TX buffers, which will be added as caller-owned API spans later. */
+/* Guest-owned UART register and frame state. Host TX observations live in the
+   separate host_observation record; receive input remains future work. */
 typedef struct lynx__uart_state {
     uint8_t control;          /* stable SERCTL write bits, RESETERR excluded */
     uint8_t tx_holding;
@@ -205,13 +205,16 @@ typedef struct lynx__uart_state {
     uint8_t break_active;
 } lynx__uart_state;
 
-/* Host-side debugger observations are deliberately separate from guest
-   machine state. Snapshot serialization and guest digests omit this object. */
+/* Host-side watch and UART output observations are deliberately separate
+   from guest machine state. Snapshots and guest digests omit this object. */
 typedef struct lynx__host_observation {
     uint32_t watch_armed;
     uint32_t watch_addr;
     uint32_t watch_len;
     lynx_watch_event watch_event;
+    lynx_uart_tx_row uart_tx[LYNX_UART_TX_CAPACITY];
+    uint32_t uart_tx_head;
+    uint32_t uart_tx_count;
 } lynx__host_observation;
 
 /* One machine instance. The caller's buffer is the only mutable state.
@@ -267,6 +270,13 @@ lynx__work_status lynx__timer_audio_apply(lynx__timer_bank *bank,
                                            bool timer_due, bool audio_due,
                                            lynx__audio_event_sink *sink,
                                            uint8_t *borrow_mask);
+lynx__work_status lynx__timer_audio_preview_borrows(lynx__timer_bank *bank,
+                                                      lynx__audio_state *audio,
+                                                      uint64_t tick,
+                                                      uint64_t current_tick,
+                                                      bool timer_due,
+                                                      bool audio_due,
+                                                      uint8_t *borrow_mask);
 lynx__work_status lynx__timer_audio_write(lynx__timer_bank *bank,
                                            lynx__audio_state *audio, uint16_t addr,
                                            uint8_t value, uint64_t tick,
@@ -318,6 +328,13 @@ void lynx__uart_snapshot_write(uint8_t out[LYNX__UART_SNAPSHOT_LEN],
                                const lynx__uart_state *uart);
 bool lynx__uart_snapshot_read(lynx__uart_state *uart,
                               const uint8_t in[LYNX__UART_SNAPSHOT_LEN]);
+bool lynx__uart_available(const lynx_machine *m, uint16_t addr);
+uint8_t lynx__uart_peek(const lynx_machine *m, uint16_t addr);
+void lynx__uart_write(lynx_machine *m, uint16_t addr, uint8_t value);
+void lynx__uart_apply_timer_borrows(lynx_machine *m, uint64_t tick,
+                                    uint8_t borrow_mask);
+bool lynx__uart_tx_completion_pending(const lynx_machine *m);
+void lynx__uart_clear_tx_ring(lynx_machine *m);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

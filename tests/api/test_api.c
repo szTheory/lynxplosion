@@ -75,7 +75,7 @@ static const uint8_t bll_tracer[] = {
    first SERCTL write is watched; it then reads calculated status into RAM,
    writes raw FD8C RAM only while MAPCTL overlays Mikey, and restores the map. */
 static const uint8_t uart_serctl_tracer[] = {
-    0xA9u, 0xFFu,                         /* LDA #$FF: all control bits plus reset-error strobe */
+    0xA9u, 0xFDu,                         /* LDA #$FD: non-break controls plus reset-error strobe */
     0x8Du, 0x8Cu, 0xFDu,                 /* STA $FD8C: SERCTL */
     0xADu, 0x8Cu, 0xFDu,                 /* LDA $FD8C: calculated empty status */
     0x8Du, 0x00u, 0x04u,                 /* STA $0400: status readback */
@@ -87,6 +87,80 @@ static const uint8_t uart_serctl_tracer[] = {
     0x8Du, 0xF9u, 0xFFu,                 /* STA MAPCTL: restore Mikey */
     0x4Cu, 0x1Au, 0x02u                  /* JMP $021A */
 };
+
+/* First TX seam: an enabled CPU can complete a real SERDAT store. */
+static const uint8_t uart_tx_store_tracer[] = {
+    0xA9u, 0x5Au,                         /* LDA #$5A */
+    0x8Du, 0x8Du, 0xFDu,                 /* STA $FD8D: SERDAT */
+    0x4Cu, 0x00u, 0x02u                  /* JMP $0200 */
+};
+
+/* Program Timer 4 at its 1us source with backup/count 1, then send one byte. */
+static const uint8_t uart_tx_timing_tracer[] = {
+    0xA9u, 0x01u,                         /* LDA #1 */
+    0x8Du, 0x10u, 0xFDu,                 /* STA $FD10: Timer 4 backup */
+    0x8Du, 0x12u, 0xFDu,                 /* STA $FD12: Timer 4 count */
+    0xA9u, 0x18u,                         /* LDA #$18: reload + count */
+    0x8Du, 0x11u, 0xFDu,                 /* STA $FD11: enable Timer 4 */
+    0xA9u, 0x10u,                         /* LDA #PAREN, odd parity */
+    0x8Du, 0x8Cu, 0xFDu,                 /* STA $FD8C: SERCTL */
+    0xA9u, 0x5Au,                         /* LDA #$5A */
+    0x8Du, 0x8Du, 0xFDu,                 /* STA $FD8D: SERDAT */
+    0x4Cu, 0x17u, 0x02u                  /* JMP $0217 */
+};
+
+/* Configure a fast Timer 4 and continuously poll TXRDY before each byte. */
+static const uint8_t uart_tx_stream_tracer[] = {
+    0xA9u, 0x01u,                         /* LDA #1 */
+    0x8Du, 0x10u, 0xFDu,                 /* STA $FD10: Timer 4 backup */
+    0x8Du, 0x12u, 0xFDu,                 /* STA $FD12: Timer 4 count */
+    0xA9u, 0x18u,                         /* LDA #$18: reload + count */
+    0x8Du, 0x11u, 0xFDu,                 /* STA $FD11: enable Timer 4 */
+    0xA2u, 0x00u,                         /* LDX #0 */
+    0xADu, 0x8Cu, 0xFDu,                 /* poll: LDA SERCTL */
+    0x29u, 0x80u,                         /* AND #TXRDY */
+    0xF0u, 0xF9u,                         /* BEQ poll */
+    0x8Au,                                 /* TXA */
+    0x8Du, 0x8Du, 0xFDu,                 /* STA SERDAT */
+    0xE8u,                                 /* INX */
+    0x4Cu, 0x0Fu, 0x02u                  /* JMP poll */
+};
+
+/* Replace the initial held byte with a newer one before the idle start delay. */
+static const uint8_t uart_tx_replace_tracer[] = {
+    0xA9u, 0x01u,                         /* LDA #1 */
+    0x8Du, 0x10u, 0xFDu,                 /* STA Timer 4 backup */
+    0x8Du, 0x12u, 0xFDu,                 /* STA Timer 4 count */
+    0xA9u, 0x18u,
+    0x8Du, 0x11u, 0xFDu,                 /* enable Timer 4 */
+    0xA9u, 0x11u,
+    0x8Du, 0x8Du, 0xFDu,                 /* SERDAT = $11 */
+    0xA9u, 0x22u,
+    0x8Du, 0x8Du, 0xFDu,                 /* replace with $22 */
+    0x4Cu, 0x17u, 0x02u                  /* JMP $0217 */
+};
+
+/* Hold TXBRK across a finite guest delay, then release it. */
+static const uint8_t uart_tx_break_tracer[] = {
+    0xA9u, 0x01u,
+    0x8Du, 0x10u, 0xFDu,
+    0x8Du, 0x12u, 0xFDu,
+    0xA9u, 0x18u,
+    0x8Du, 0x11u, 0xFDu,
+    0xA9u, 0x02u,
+    0x8Du, 0x8Cu, 0xFDu,                 /* assert TXBRK */
+    0xA2u, 0x64u,                         /* LDX #100 */
+    0xCAu,                                 /* wait: DEX */
+    0xD0u, 0xFDu,                         /* BNE wait */
+    0xA9u, 0x00u,
+    0x8Du, 0x8Cu, 0xFDu,                 /* release TXBRK */
+    0x4Cu, 0x1Cu, 0x02u                  /* JMP $021C */
+};
+
+static void uart_tx_backpressure(void);
+static void uart_tx_snapshot_continue(void);
+static void expect_uart_timer4_tx_timing(void);
+static void expect_uart_tx_modes(void);
 
 /* Two stores to one watched location, separated by a load. The first store
    must finish before WATCH; rearming then observes the second value. */
@@ -2550,8 +2624,14 @@ static void case_reset_power_on(void)
 /* ---- snapshots (API-07) ---- */
 
 #define SNAP_TOTAL ((size_t)LYNX__SNAPSHOT_HEADER_LEN + (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN)
+#define SNAP_UART_TOTAL ((size_t)LYNX__SNAPSHOT_HEADER_LEN + \
+                         (size_t)LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN)
 #define SNAP_OFF_PAYLOAD_SHA 220u
 #define SNAP_SEED 0x0123456789abcdefu
+
+static unsigned char uart_blob_v[SNAP_UART_TOTAL];
+static unsigned char uart_blob_bad[SNAP_UART_TOTAL];
+static unsigned char uart_blob_c[SNAP_UART_TOTAL];
 
 /* Payload offsets of format 8 (white-box, from core/snapshot.c). */
 enum {
@@ -2639,6 +2719,18 @@ static int save_into(const lynx_machine *m, unsigned char *dst)
     lynx_status st = lynx_snapshot_save(m, dst, SNAP_TOTAL, &written);
     CHECK_EQ_U64(st, LYNX_OK);
     CHECK_EQ_U64(written, SNAP_TOTAL);
+    return st == LYNX_OK ? 0 : 1;
+}
+
+static int save_uart_into(const lynx_machine *m, unsigned char *dst)
+{
+    size_t size = 0u;
+    size_t written = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(m, &size), LYNX_OK);
+    CHECK_EQ_U64(size, SNAP_UART_TOTAL);
+    lynx_status st = lynx_snapshot_save(m, dst, SNAP_UART_TOTAL, &written);
+    CHECK_EQ_U64(st, LYNX_OK);
+    CHECK_EQ_U64(written, SNAP_UART_TOTAL);
     return st == LYNX_OK ? 0 : 1;
 }
 
@@ -2827,6 +2919,77 @@ static void case_snapshot_continue(void)
     CHECK_EQ_U64(lynx_snapshot_restore(watched, blob_bad, SNAP_TOTAL),
                  LYNX_ERR_SNAPSHOT_INVALID);
     CHECK_UNCHANGED(machine_buf, snap_a);
+    uart_tx_snapshot_continue();
+}
+
+static void uart_tx_snapshot_continue(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = LYNX_PROFILE_LYNX1;
+    lynx_machine *source = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    lynx_machine *restored = init_ex_in(buf_b, &cfg, LYNX_MACHINE_UART);
+    if (source == NULL || restored == NULL) return;
+    CHECK_EQ_U64(load_bll_at(source, uart_tx_timing_tracer,
+                             sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(load_bll_at(restored, uart_tx_timing_tracer,
+                             sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_HALT;
+    CHECK_EQ_U64(lynx_watch_configure(source, 0xFD8Du, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(source, 200u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK_EQ_U64(lynx_advance(source, 700u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK((source->uart.tx_flags & 0x02u) != 0u);
+    CHECK(source->uart.tx_phase >= 2u && source->uart.tx_phase < 12u);
+
+    CHECK_EQ_U64(lynx_advance(restored, 5000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK(restored->host_observation.uart_tx_count != 0u);
+    CHECK_EQ_U64(save_uart_into(source, uart_blob_v), 0u);
+    memcpy(uart_blob_bad, uart_blob_v, SNAP_UART_TOTAL);
+    uart_blob_bad[0] ^= 1u;
+    memcpy(snap_b, restored, MSIZE);
+    CHECK_EQ_U64(lynx_snapshot_restore(restored, uart_blob_bad, SNAP_UART_TOTAL),
+                 LYNX_ERR_SNAPSHOT_INVALID);
+    CHECK_UNCHANGED(restored, snap_b);
+    CHECK(restored->host_observation.uart_tx_count != 0u);
+
+    CHECK_EQ_U64(lynx_snapshot_restore(restored, uart_blob_v, SNAP_UART_TOTAL), LYNX_OK);
+    CHECK_EQ_U64(restored->host_observation.uart_tx_count, 0u);
+    uint8_t source_digest[32], restored_digest[32];
+    CHECK_EQ_U64(lynx_state_digest(source, source_digest), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(restored, restored_digest), LYNX_OK);
+    CHECK(memcmp(source_digest, restored_digest, sizeof source_digest) == 0);
+    CHECK_EQ_U64(save_uart_into(restored, uart_blob_c), 0u);
+    CHECK(memcmp(uart_blob_v, uart_blob_c, SNAP_UART_TOTAL) == 0);
+
+    advance_ticks(source, 6000u);
+    advance_ticks(restored, 6000u);
+    CHECK_EQ_U64(lynx_state_digest(source, source_digest), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(restored, restored_digest), LYNX_OK);
+    CHECK(memcmp(source_digest, restored_digest, sizeof source_digest) == 0);
+    lynx_uart_tx_row source_rows[4], restored_rows[4];
+    size_t source_count = 0u, restored_count = 0u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(source, source_rows, 4u, &source_count), LYNX_OK);
+    CHECK_EQ_U64(lynx_uart_drain_tx(restored, restored_rows, 4u, &restored_count), LYNX_OK);
+    CHECK(source_count != 0u);
+    CHECK_EQ_U64(source_count, restored_count);
+    CHECK(memcmp(source_rows, restored_rows, source_count * sizeof source_rows[0]) == 0);
+
+    CHECK_EQ_U64(lynx_reset(source), LYNX_OK);
+    CHECK_EQ_U64(source->host_observation.uart_tx_count, 0u);
+    CHECK_EQ_U64(load_bll_at(source, uart_tx_timing_tracer,
+                             sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+    advance_ticks(source, 5000u);
+    CHECK(source->host_observation.uart_tx_count != 0u);
+    CHECK_EQ_U64(load_bll_at(source, uart_tx_timing_tracer,
+                             sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(source->host_observation.uart_tx_count, 0u);
+    lynx_machine_deinit(source);
+    lynx_machine_deinit(restored);
 }
 
 static void compare_snapshot_guest(const lynx_machine *reference,
@@ -3305,7 +3468,7 @@ static void uart_snapshot_tracer(void)
         CHECK_EQ_U64(lynx_read_memory(m, 0xFD8Cu, &raw, 1u), LYNX_OK);
         CHECK_EQ_U64(raw, 0x3Cu);
 
-        /* Stop after LDA #$FF and inject error-latch state into this synthetic
+        /* Stop after LDA #$FD and inject error-latch state into this synthetic
            boundary so the real guest RESETERR write proves its strobe. */
         ADVANCE_EXPECT(m, 10u, 10u, LYNX_STOP_BUDGET);
         m->uart.errors = 0x07u;
@@ -3323,9 +3486,9 @@ static void uart_snapshot_tracer(void)
         CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
         CHECK_EQ_U64(event.hit, 1u);
         CHECK_EQ_U64(event.address, 0xFD8Cu);
-        CHECK_EQ_U64(event.value, 0xFFu);
+        CHECK_EQ_U64(event.value, 0xFDu);
         CHECK_EQ_U64(event.return_tick, event.hit_tick + 1u);
-        CHECK_EQ_U64(m->uart.control, 0xD7u);
+        CHECK_EQ_U64(m->uart.control, 0xD5u);
         CHECK_EQ_U64(m->uart.errors, 0u); /* RESETERR is not stored as control */
         CHECK_EQ_U64(m->cpu.pc, 0x0205u); /* watch follows the completed STA */
         CHECK_EQ_U64(m->ram[0xFD8Cu], 0x3Cu);
@@ -3365,7 +3528,7 @@ static void uart_snapshot_tracer(void)
         const size_t video2_offset = (size_t)LYNX__SNAPSHOT_HEADER_LEN +
                                      (size_t)LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET;
         CHECK_EQ_U64(get_le(blob + feature_offset, 4u), LYNX__SNAPSHOT_FEATURE_UART);
-        CHECK_EQ_U64(blob[uart_offset], 0xD7u);
+        CHECK_EQ_U64(blob[uart_offset], 0xD5u);
         CHECK(all_bytes_equal(blob + uart_offset + 1u, LYNX__UART_SNAPSHOT_LEN - 1u, 0u));
         CHECK(all_bytes_equal(blob + video2_offset, LYNX__VIDEO_POLICY2_SNAPSHOT_LEN, 0u));
 
@@ -3381,7 +3544,7 @@ static void uart_snapshot_tracer(void)
             CHECK_EQ_U64(load_bll_at(m2, uart_serctl_tracer,
                                      sizeof uart_serctl_tracer, 0x0200u), LYNX_OK);
             CHECK_EQ_U64(lynx_snapshot_restore(m2, blob, snapshot_size), LYNX_OK);
-            CHECK_EQ_U64(m2->uart.control, 0xD7u);
+            CHECK_EQ_U64(m2->uart.control, 0xD5u);
             CHECK_EQ_U64(m2->ram[0x0400u], 0xA0u);
             CHECK_EQ_U64(m2->ram[0xFD8Cu], 0x33u);
             uint8_t digest_a[32], digest_b[32];
@@ -3880,7 +4043,7 @@ static void uart_snapshot_refusal(void)
     /* The untouched valid snapshot is accepted after all refusal cases. */
     CHECK_EQ_U64(lynx_snapshot_restore(target, valid, snapshot_size), LYNX_OK);
     CHECK_EQ_U64(target->host_observation.watch_armed, 0u);
-    CHECK_EQ_U64(target->uart.control, 0xD7u);
+    CHECK_EQ_U64(target->uart.control, 0xD5u);
     free(mutant);
     free(valid);
 }
@@ -5542,6 +5705,7 @@ static void case_scheduler_order(void)
     CHECK(memcmp(coarse, one_tick, sizeof coarse) == 0);
     CHECK(memcmp(coarse, irregular, sizeof coarse) == 0);
     CHECK_EQ_U64(SCHEDULER_EVENT_COUNT, 5u);
+    expect_uart_timer4_tx_timing();
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.scheduler_order\n",
            check_failures == failures_before ? "ok" : "not ok");
@@ -5748,6 +5912,7 @@ static void case_scheduler_limits(void)
     CHECK_EQ_U64(m->ram[0x0400u], 0x5Au);
     lynx_machine_deinit(m);
 
+    uart_tx_backpressure();
     printf("TAP version 13\n1..1\n%s 1 - api.scheduler_limits\n",
            check_failures == 0 ? "ok" : "not ok");
 }
@@ -6434,6 +6599,391 @@ static void expect_legacy_uart_serctl_unavailable(uint32_t profile)
     CHECK_UNCHANGED(m, snap_a);
 }
 
+static void expect_enabled_uart_serdat_write(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = LYNX_PROFILE_LYNX1;
+    lynx_machine *m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    if (m == NULL) return;
+    CHECK_EQ_U64(load_bll_at(m, uart_tx_store_tracer, sizeof uart_tx_store_tracer,
+                             0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(m, 0xFD8Du, 1u), LYNX_OK);
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 100u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK(consumed < 100u);
+    lynx_watch_event event;
+    CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
+    CHECK_EQ_U64(event.hit, 1u);
+    CHECK_EQ_U64(event.address, 0xFD8Du);
+    CHECK_EQ_U64(event.value, 0x5Au);
+}
+
+static void expect_uart_timer4_tx_timing(void)
+{
+    const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint64_t bit_ticks = 256u; /* 8 Timer-4 borrows, 32 master ticks each */
+    for (size_t profile_index = 0u; profile_index < 2u; profile_index++) {
+        lynx_config cfg;
+        lynx_config_default(&cfg);
+        cfg.profile = profiles[profile_index];
+        if (cfg.profile == LYNX_PROFILE_LYNX2) {
+            cfg.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
+        }
+        lynx_machine *coarse = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+        lynx_machine *fine = init_ex_in(buf_b, &cfg, LYNX_MACHINE_UART);
+        if (coarse == NULL || fine == NULL) continue;
+        CHECK_EQ_U64(load_bll_at(coarse, uart_tx_timing_tracer,
+                                 sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+        CHECK_EQ_U64(load_bll_at(fine, uart_tx_timing_tracer,
+                                 sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+        CHECK_EQ_U64(lynx_watch_configure(coarse, 0xFD8Du, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_watch_configure(fine, 0xFD8Du, 1u), LYNX_OK);
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_BUDGET;
+        CHECK_EQ_U64(lynx_advance(coarse, 200u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+        CHECK_EQ_U64(lynx_advance(fine, 200u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+
+        uint8_t coarse_status = 0xA5u, fine_status = 0xA5u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(coarse, 0xFD8Cu, &coarse_status, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_cpu_memory(fine, 0xFD8Cu, &fine_status, 1u), LYNX_OK);
+        CHECK_EQ_U64(coarse_status & 0xA0u, 0u);
+        CHECK_EQ_U64(fine_status, coarse_status);
+        size_t drained = 0xA5u;
+        CHECK_EQ_U64(lynx_uart_drain_tx(coarse, NULL, 0u, &drained), LYNX_OK);
+        CHECK_EQ_U64(drained, 0u);
+
+        const uint64_t ready_budget = 2u * bit_ticks + 64u;
+        CHECK_EQ_U64(lynx_advance(coarse, ready_budget, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        for (uint64_t tick = 0u; tick < ready_budget; tick++) {
+            CHECK_EQ_U64(lynx_advance(fine, 1u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(consumed, 1u);
+            CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        }
+        CHECK_EQ_U64(lynx_read_cpu_memory(coarse, 0xFD8Cu, &coarse_status, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_cpu_memory(fine, 0xFD8Cu, &fine_status, 1u), LYNX_OK);
+        CHECK((coarse_status & 0x80u) != 0u);
+        CHECK((coarse_status & 0x20u) == 0u);
+        CHECK_EQ_U64(fine_status, coarse_status);
+        uint8_t coarse_digest[32], fine_digest[32];
+        CHECK_EQ_U64(lynx_state_digest(coarse, coarse_digest), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(fine, fine_digest), LYNX_OK);
+        CHECK(memcmp(coarse_digest, fine_digest, sizeof coarse_digest) == 0);
+
+        const uint64_t finish_budget = 11u * bit_ticks + 64u;
+        CHECK_EQ_U64(lynx_advance(coarse, finish_budget, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        for (uint64_t tick = 0u; tick < finish_budget; tick++) {
+            CHECK_EQ_U64(lynx_advance(fine, 1u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(consumed, 1u);
+            CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        }
+        CHECK_EQ_U64(lynx_read_cpu_memory(coarse, 0xFD8Cu, &coarse_status, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_cpu_memory(fine, 0xFD8Cu, &fine_status, 1u), LYNX_OK);
+        CHECK((coarse_status & 0xA0u) == 0xA0u);
+        CHECK_EQ_U64(fine_status, coarse_status);
+        CHECK_EQ_U64(lynx_state_digest(coarse, coarse_digest), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(fine, fine_digest), LYNX_OK);
+        CHECK(memcmp(coarse_digest, fine_digest, sizeof coarse_digest) == 0);
+        lynx_uart_tx_row row;
+        memset(&row, 0xA5, sizeof row);
+        drained = 0u;
+        CHECK_EQ_U64(lynx_uart_drain_tx(coarse, &row, 1u, &drained), LYNX_OK);
+        CHECK_EQ_U64(drained, 1u);
+        CHECK_EQ_U64(row.byte, 0x5Au);
+        CHECK_EQ_U64(row.flags, LYNX_UART_TX_FLAG_NINTH);
+        CHECK(row.tick > 0u && row.tick <= ticks_of(coarse));
+        CHECK(all_bytes_equal(row.reserved, sizeof row.reserved, 0u));
+        CHECK_EQ_U64(save_uart_into(coarse, uart_blob_v), 0u);
+        CHECK_EQ_U64(lynx_state_digest(coarse, coarse_digest), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(fine, fine_digest), LYNX_OK);
+        CHECK(memcmp(coarse_digest, fine_digest, sizeof coarse_digest) == 0);
+        CHECK_EQ_U64(save_uart_into(coarse, uart_blob_c), 0u);
+        CHECK(memcmp(uart_blob_v, uart_blob_c, SNAP_UART_TOTAL) == 0);
+    }
+}
+
+static void expect_uart_tx_modes(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = LYNX_PROFILE_LYNX1;
+    lynx_machine *m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    if (m == NULL) return;
+
+    CHECK_EQ_U64(load_bll_at(m, uart_tx_replace_tracer,
+                             sizeof uart_tx_replace_tracer, 0x0200u), LYNX_OK);
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_HALT;
+    CHECK_EQ_U64(lynx_advance(m, 5000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    lynx_uart_tx_row row;
+    size_t count = 0u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, &row, 1u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 1u);
+    CHECK_EQ_U64(row.byte, 0x22u);
+    CHECK_EQ_U64(row.flags, 0u);
+    lynx_machine_deinit(m);
+
+    m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    if (m == NULL) return;
+    CHECK_EQ_U64(load_bll_at(m, uart_tx_break_tracer,
+                             sizeof uart_tx_break_tracer, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(m, 0xFD8Cu, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(m, 1000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK_EQ_U64(m->host_observation.watch_event.value, 0x02u);
+    uint8_t status = 0u;
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &status, 1u), LYNX_OK);
+    CHECK((status & 0xA0u) == 0x80u); /* break active, no held data */
+    CHECK_EQ_U64(lynx_advance(m, 5000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    count = 0u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, &row, 1u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 1u);
+    CHECK_EQ_U64(row.byte, 0u);
+    CHECK_EQ_U64(row.flags, LYNX_UART_TX_FLAG_BREAK);
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD8Cu, &status, 1u), LYNX_OK);
+    CHECK((status & 0xA0u) == 0xA0u);
+    lynx_machine_deinit(m);
+
+    /* Stopping Timer 4 freezes its partial bit phase; restarting it resumes
+       the same frame and produces exactly one completed observation. */
+    m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    if (m == NULL) return;
+    CHECK_EQ_U64(load_bll_at(m, uart_tx_timing_tracer,
+                             sizeof uart_tx_timing_tracer, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(m, 0xFD8Du, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(m, 200u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK_EQ_U64(lynx_advance(m, 700u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK((m->uart.tx_flags & 0x02u) != 0u);
+    const lynx__uart_state paused = m->uart;
+    m->timer_bank.timers[4].control_a = 0u;
+    CHECK_EQ_U64(lynx_advance(m, 1000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK(memcmp(&m->uart, &paused, sizeof paused) == 0);
+    m->timer_bank.timers[4].control_a = 0x18u;
+    CHECK_EQ_U64(lynx_advance(m, 6000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    count = 0u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, &row, 1u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 1u);
+    CHECK_EQ_U64(row.byte, 0x5Au);
+    lynx_machine_deinit(m);
+}
+
+static void uart_tx_backpressure(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = LYNX_PROFILE_LYNX1;
+    lynx_machine *m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    if (m == NULL) return;
+    CHECK_EQ_U64(load_bll_at(m, uart_tx_stream_tracer,
+                             sizeof uart_tx_stream_tracer, 0x0200u), LYNX_OK);
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_HALT;
+    CHECK_EQ_U64(lynx_advance(m, 250000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_OUTPUT);
+    CHECK(consumed < 250000u);
+    CHECK_EQ_U64(m->host_observation.uart_tx_count, LYNX_UART_TX_CAPACITY);
+    CHECK(lynx__uart_tx_completion_pending(m));
+
+    uint64_t edge = 0u;
+    CHECK(lynx__timer_next(&m->timer_bank, ticks_of(m), &edge));
+    CHECK(edge > ticks_of(m));
+    const uint64_t to_edge = edge - ticks_of(m);
+    CHECK_EQ_U64(lynx_advance(m, to_edge, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, to_edge);
+    CHECK_EQ_U64(ticks_of(m), edge); /* the edge at target is half-open */
+    m->bus_hold = 1u;
+    CHECK(lynx__uart_tx_completion_pending(m));
+
+    lynx_uart_tx_row rows[LYNX_UART_TX_CAPACITY];
+    memset(rows, 0xA5, sizeof rows);
+    size_t drained = 0xA5u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, NULL, 0u, &drained), LYNX_OK);
+    CHECK_EQ_U64(drained, 0u);
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_advance(m, 1u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_OUTPUT);
+    CHECK_EQ_U64(consumed, 0u);
+    CHECK_UNCHANGED(m, snap_a);
+
+    uint8_t digest_before[32], digest_after[32];
+    CHECK_EQ_U64(lynx_state_digest(m, digest_before), LYNX_OK);
+    CHECK_EQ_U64(save_uart_into(m, uart_blob_v), 0u);
+
+    drained = 0xA5u;
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, (lynx_uart_tx_row *)(void *)m, 1u,
+                                    &drained), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(drained, 0xA5u);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, rows, 1u, (size_t *)(void *)m),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+
+    union {
+        lynx_uart_tx_row row;
+        size_t count;
+    } alias;
+    memset(&alias, 0xA5, sizeof alias);
+    const unsigned char alias_before[sizeof alias] = {
+        0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u,
+        0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u, 0xA5u};
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, &alias.row, 1u, &alias.count),
+                 LYNX_ERR_ARGUMENT);
+    CHECK(memcmp(&alias, alias_before, sizeof alias) == 0);
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, rows, 1u,
+                                    (size_t *)(uintptr_t)(UINTPTR_MAX - 1u)),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_uart_drain_tx(m,
+                                    (lynx_uart_tx_row *)(uintptr_t)(UINTPTR_MAX - 7u),
+                                    1u, &drained), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, rows,
+                                    SIZE_MAX / sizeof rows[0] + 1u, &drained),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, NULL, 1u, &drained), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK_EQ_U64(lynx_state_digest(m, digest_after), LYNX_OK);
+    CHECK(memcmp(digest_before, digest_after, sizeof digest_before) == 0);
+
+    drained = 0u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, rows, 17u, &drained), LYNX_OK);
+    CHECK_EQ_U64(drained, 17u);
+    for (size_t i = 0u; i < drained; i++) {
+        CHECK_EQ_U64(rows[i].byte, i);
+        CHECK_EQ_U64(rows[i].flags, 0u);
+        CHECK(all_bytes_equal(rows[i].reserved, sizeof rows[i].reserved, 0u));
+        if (i != 0u) CHECK(rows[i - 1u].tick < rows[i].tick);
+    }
+    CHECK_EQ_U64(save_uart_into(m, uart_blob_c), 0u);
+    CHECK(memcmp(uart_blob_v, uart_blob_c, SNAP_UART_TOTAL) == 0);
+    CHECK_EQ_U64(lynx_state_digest(m, digest_after), LYNX_OK);
+    CHECK(memcmp(digest_before, digest_after, sizeof digest_before) == 0);
+
+    CHECK_EQ_U64(lynx_advance(m, 1u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 1u);
+    CHECK_EQ_U64(m->host_observation.uart_tx_count, LYNX_UART_TX_CAPACITY - 17u + 1u);
+    drained = 0u;
+    CHECK_EQ_U64(lynx_uart_drain_tx(m, rows,
+                                    LYNX_UART_TX_CAPACITY - 17u + 1u, &drained), LYNX_OK);
+    CHECK_EQ_U64(drained, LYNX_UART_TX_CAPACITY - 17u + 1u);
+    for (size_t i = 0u; i < drained; i++) {
+        CHECK_EQ_U64(rows[i].byte, i + 17u);
+        CHECK_EQ_U64(rows[i].flags, 0u);
+        if (i != 0u) CHECK(rows[i - 1u].tick < rows[i].tick);
+    }
+
+    lynx_machine *legacy = init_in(buf_c, &cfg);
+    if (legacy != NULL) {
+        drained = 0xA5u;
+        CHECK_EQ_U64(lynx_uart_drain_tx(legacy, rows, 1u, &drained),
+                     LYNX_ERR_UNAVAILABLE);
+        CHECK_EQ_U64(drained, 0xA5u);
+        lynx_machine_deinit(legacy);
+    }
+    lynx_machine_deinit(m);
+
+    /* Coincide a full-ring completion with timer-link, audio, video DMA,
+       refresh, sample and CPU deadlines. The serial preflight must leave the
+       whole instance and all caller spans untouched until the ring is drained. */
+    cfg.profile = LYNX_PROFILE_LYNX2;
+    cfg.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
+    m = init_ex_in(machine_buf, &cfg, LYNX_MACHINE_UART);
+    if (m == NULL) return;
+    CHECK_EQ_U64(load_bll_at(m, uart_tx_stream_tracer,
+                             sizeof uart_tx_stream_tracer, 0x0200u), LYNX_OK);
+    m->guest_ticks = 399u;
+    m->cpu_ready_at = 400u;
+    m->timer_bank.timers[0].count = 0u;
+    m->timer_bank.timers[0].control_a = 0x18u;
+    m->timer_bank.timers[2].count = 0u;
+    m->timer_bank.timers[2].control_a = 0x1Fu;
+    m->timer_bank.timers[4].count = 0u;
+    m->timer_bank.timers[4].control_a = 0x1Fu;
+    m->timer_bank.last_event_valid = 0u;
+    m->audio.channels[0].count = 0u;
+    m->audio.channels[0].control_a = 0x18u;
+    m->audio.channels[0].backup = 0u;
+    m->audio.next_sample_tick = 400u;
+    m->audio.next_sample_ordinal = 0u;
+    m->video.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
+    m->video.dispctl = 1u;
+    m->video.row_active = 1u;
+    m->video.dma_next_tick = 400u;
+    m->video.refresh_next_tick = 400u;
+    m->uart.tx_active = 0xA5u;
+    m->uart.tx_flags = 0x02u;
+    m->uart.tx_phase = 12u;
+    m->uart.tx_divider = 7u;
+    m->host_observation.uart_tx_count = LYNX_UART_TX_CAPACITY;
+    for (size_t i = 0u; i < LYNX_UART_TX_CAPACITY; i++) {
+        m->host_observation.uart_tx[i].byte = (uint8_t)i;
+    }
+    uint64_t coincident = 0u;
+    CHECK(lynx__timer_next(&m->timer_bank, m->guest_ticks, &coincident));
+    CHECK_EQ_U64(coincident, 400u);
+    CHECK(lynx__audio_next(&m->audio, m->guest_ticks, &coincident));
+    CHECK_EQ_U64(coincident, 400u);
+    CHECK(lynx__video_next_dma(&m->video, m->guest_ticks, &coincident));
+    CHECK_EQ_U64(coincident, 400u);
+    CHECK(lynx__video_next_refresh(&m->video, m->guest_ticks, &coincident));
+    CHECK_EQ_U64(coincident, 400u);
+
+    uint8_t pens[LYNX_FRAME_PENS_CAPACITY];
+    uint8_t palettes[LYNX_FRAME_PALETTE_CAPACITY];
+    uint64_t line_ticks[LYNX_FRAME_LINE_TICKS_CAPACITY];
+    lynx_pcm_frame pcm[1];
+    lynx_audio_event events[LYNX_AV_MIN_EVENT_CAPACITY];
+    memset(pens, 0xA5, sizeof pens);
+    memset(palettes, 0xA5, sizeof palettes);
+    memset(line_ticks, 0xA5, sizeof line_ticks);
+    memset(pcm, 0xA5, sizeof pcm);
+    memset(events, 0xA5, sizeof events);
+    lynx_av_buffers buffers;
+    memset(&buffers, 0, sizeof buffers);
+    buffers.struct_size = (uint32_t)sizeof buffers;
+    buffers.frame.struct_size = (uint32_t)sizeof buffers.frame;
+    buffers.frame.pens = pens;
+    buffers.frame.pens_capacity = sizeof pens;
+    buffers.frame.palettes = palettes;
+    buffers.frame.palettes_capacity = sizeof palettes;
+    buffers.frame.line_ticks = line_ticks;
+    buffers.frame.line_ticks_capacity = LYNX_FRAME_LINE_TICKS_CAPACITY;
+    buffers.pcm = pcm;
+    buffers.pcm_capacity = 1u;
+    buffers.events = events;
+    buffers.event_capacity = LYNX_AV_MIN_EVENT_CAPACITY;
+    lynx_av_result result;
+    memset(&result, 0, sizeof result);
+    result.struct_size = (uint32_t)sizeof result;
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_advance_av(m, 2u, &buffers, &result), LYNX_OK);
+    CHECK_EQ_U64(result.stop, LYNX_STOP_OUTPUT);
+    CHECK_EQ_U64(result.ticks_consumed, 0u);
+    CHECK_EQ_U64(result.pcm_count, 0u);
+    CHECK_EQ_U64(result.event_count, 0u);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK(all_bytes_equal(pens, sizeof pens, 0xA5u));
+    CHECK(all_bytes_equal(palettes, sizeof palettes, 0xA5u));
+    CHECK(all_bytes_equal((const uint8_t *)line_ticks, sizeof line_ticks, 0xA5u));
+    CHECK(all_bytes_equal((const uint8_t *)pcm, sizeof pcm, 0xA5u));
+    CHECK(all_bytes_equal((const uint8_t *)events, sizeof events, 0xA5u));
+    lynx_machine_deinit(m);
+}
+
 static void case_timer_unavailable(void)
 {
     const int failures_before = check_failures;
@@ -6490,7 +7040,13 @@ static void case_timer_unavailable(void)
     cases_run++;
     expect_legacy_uart_serctl_unavailable(LYNX_PROFILE_LYNX2);
     cases_run++;
-    CHECK_EQ_U64(cases_run, 10u);
+    expect_enabled_uart_serdat_write();
+    cases_run++;
+    expect_uart_timer4_tx_timing();
+    cases_run++;
+    expect_uart_tx_modes();
+    cases_run++;
+    CHECK_EQ_U64(cases_run, 13u);
     printf("TAP version 13\n1..1\n%s 1 - api.timer_unavailable\n",
            check_failures == failures_before ? "ok" : "not ok");
 }

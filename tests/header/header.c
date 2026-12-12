@@ -11,6 +11,13 @@ _Static_assert(sizeof(lynx_config) == 32, "config layout");
 _Static_assert(offsetof(lynx_config, timing_policy) == 24, "legacy config field offset");
 _Static_assert(sizeof(lynx_machine_options) == 8, "machine options layout");
 _Static_assert(offsetof(lynx_machine_options, flags) == 4, "machine options field offset");
+_Static_assert(sizeof(lynx_uart_tx_row) == 16, "UART TX row layout");
+_Static_assert(LYNX_UART_TX_CAPACITY == 64u, "UART TX observation bound");
+_Static_assert(LYNX_UART_TX_FLAG_NINTH == 1u, "UART ninth-bit flag value");
+_Static_assert(LYNX_UART_TX_FLAG_BREAK == 2u, "UART break flag value");
+_Static_assert(offsetof(lynx_uart_tx_row, byte) == 8, "UART TX byte offset");
+_Static_assert(offsetof(lynx_uart_tx_row, flags) == 9, "UART TX flags offset");
+_Static_assert(offsetof(lynx_uart_tx_row, reserved) == 10, "UART TX reserved offset");
 _Static_assert(sizeof(lynx_identity) == 104, "identity layout");
 _Static_assert(sizeof(lynx_audio_event) == 16, "audio event layout");
 _Static_assert(sizeof(lynx_pcm_frame) == 4, "PCM frame layout");
@@ -45,6 +52,8 @@ static lynx_status (*const machine_init_fn)(void *, size_t, const lynx_config *,
 static lynx_status (*const machine_init_ex_fn)(void *, size_t, const lynx_config *,
                                                 const lynx_machine_options *,
                                                 lynx_machine **) = lynx_machine_init_ex;
+static lynx_status (*const uart_drain_tx_fn)(lynx_machine *, lynx_uart_tx_row *,
+                                              size_t, size_t *) = lynx_uart_drain_tx;
 static void (*const machine_deinit_fn)(lynx_machine *) = lynx_machine_deinit;
 static lynx_status (*const reset_fn)(lynx_machine *) = lynx_reset;
 /* Normal content startup uses the complete BS93 container. */
@@ -91,6 +100,7 @@ int main(void)
     (void)machine_align_fn;
     (void)machine_init_fn;
     (void)machine_init_ex_fn;
+    (void)uart_drain_tx_fn;
     (void)machine_deinit_fn;
     (void)reset_fn;
     (void)load_bll_fn;

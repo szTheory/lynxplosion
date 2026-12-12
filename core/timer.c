@@ -598,6 +598,7 @@ static lynx__work_status work_status_for_candidate(lynx__timer_bank *bank,
                                                    bool timer_due,
                                                    bool audio_due,
                                                    lynx__audio_event_sink *sink,
+                                                   bool commit,
                                                    uint8_t *borrow_mask)
 {
     if (!lynx__audio_ring_state_valid(audio, current_tick)) {
@@ -673,7 +674,7 @@ static lynx__work_status work_status_for_candidate(lynx__timer_bank *bank,
 
     if (!lynx__audio_ring_state_valid(&next_audio, tick)) return LYNX__WORK_CAPACITY;
 
-    if (sink != NULL) {
+    if (commit && sink != NULL) {
         if (sink->count > sink->capacity || staged_sink.count > sink->capacity - sink->count ||
             (staged_sink.count != 0u && sink->events == NULL)) {
             return LYNX__WORK_OUTPUT;
@@ -683,10 +684,25 @@ static lynx__work_status work_status_for_candidate(lynx__timer_bank *bank,
         }
         sink->count += staged_sink.count;
     }
-    *bank = next_bank;
-    *audio = next_audio;
+    if (commit) {
+        *bank = next_bank;
+        *audio = next_audio;
+    }
     if (borrow_mask != NULL) *borrow_mask = borrowed;
     return LYNX__WORK_OK;
+}
+
+lynx__work_status lynx__timer_audio_preview_borrows(lynx__timer_bank *bank,
+                                                      lynx__audio_state *audio,
+                                                      uint64_t tick,
+                                                      uint64_t current_tick,
+                                                      bool timer_due,
+                                                      bool audio_due,
+                                                      uint8_t *borrow_mask)
+{
+    if (bank == NULL || audio == NULL) return LYNX__WORK_CAPACITY;
+    return work_status_for_candidate(bank, audio, tick, current_tick, timer_due,
+                                     audio_due, NULL, false, borrow_mask);
 }
 
 bool lynx__timer_audio_next(const lynx__audio_state *audio, uint64_t now,
@@ -713,7 +729,7 @@ lynx__work_status lynx__timer_audio_apply(lynx__timer_bank *bank,
 {
     if (bank == NULL || audio == NULL) return LYNX__WORK_CAPACITY;
     return work_status_for_candidate(bank, audio, tick, current_tick, timer_due, audio_due,
-                                     sink, borrow_mask);
+                                     sink, true, borrow_mask);
 }
 
 void lynx__timer_mark_tick(lynx__timer_bank *bank, uint64_t tick)
