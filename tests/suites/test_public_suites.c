@@ -38,6 +38,12 @@ enum {
     SOURCE_GROUPS_MAX = 8,
     SOURCE_GROUP_LABEL_MAX = 32,
     SOURCE_ORACLE_MAX = 16384,
+    SERIAL_RESULTS_MAX = 27,
+    SERIAL_GROUPS_MAX = 6,
+    SERIAL_STATUS_MAX = 10,
+    SERIAL_TIMING_SAMPLES = 6,
+    SERIAL_LABEL_MAX = 32,
+    SERIAL_FIELD_MAX = 16,
     SOURCE_TICK_MIN = 256,
     SOURCE_TICK_MAX = 1000000,
     PAGE_MODE_RESULT_COUNT = 6,
@@ -104,6 +110,52 @@ typedef struct suite_source_oracle {
     char group_kind[SOURCE_SUITE_COUNT][SOURCE_GROUPS_MAX][16];
     char group_label[SOURCE_SUITE_COUNT][SOURCE_GROUPS_MAX][SOURCE_GROUP_LABEL_MAX];
 } suite_source_oracle;
+
+typedef enum serial_result_kind {
+    SERIAL_RESULT_CHECKED = 1,
+    SERIAL_RESULT_RAW,
+    SERIAL_RESULT_EXTRA,
+    SERIAL_RESULT_RESERVED
+} serial_result_kind;
+
+typedef struct suite_serial_oracle {
+    char suite[8];
+    char archive[65];
+    char revision[41];
+    char main_sha256[65];
+    char assembly_sha256[65];
+    char license_sha256[65];
+    char manifest_sha256[65];
+    char wrapper_sha256[65];
+    char layout_sha256[65];
+    uint8_t result_count;
+    uint8_t meaningful;
+    uint8_t group_count;
+    uint8_t group_start[SERIAL_GROUPS_MAX];
+    uint8_t group_length[SERIAL_GROUPS_MAX];
+    char group_name[SERIAL_GROUPS_MAX][SERIAL_LABEL_MAX];
+    uint8_t result_kind[SERIAL_RESULTS_MAX];
+    uint8_t result_values[SERIAL_RESULTS_MAX][EXPECT_VALUES_MAX];
+    uint8_t result_value_count[SERIAL_RESULTS_MAX];
+    uint8_t result_group[SERIAL_RESULTS_MAX];
+    char result_group_name[SERIAL_RESULTS_MAX][SERIAL_LABEL_MAX];
+    uint8_t status_count;
+    uint8_t debug_count;
+    uint8_t status_value[SERIAL_STATUS_MAX];
+    char status_semantics[SERIAL_STATUS_MAX][16];
+    char status_name[SERIAL_STATUS_MAX][SERIAL_LABEL_MAX];
+    char debug_semantics[SERIAL_STATUS_MAX][8];
+    char debug_name[SERIAL_STATUS_MAX][SERIAL_LABEL_MAX];
+    uint8_t timing_test;
+    uint8_t timing_deadline;
+    uint8_t timing_control[2];
+    char timing_registers[32];
+    uint8_t timing_sample_count;
+    uint8_t timing_sample_operation[SERIAL_TIMING_SAMPLES];
+    char timing_sample_register[SERIAL_TIMING_SAMPLES][16];
+    uint8_t timing_sample_control[2];
+    uint8_t timing_sample_value[SERIAL_TIMING_SAMPLES];
+} suite_serial_oracle;
 
 typedef struct page_mode_oracle {
     char revision[41];
@@ -850,6 +902,310 @@ static int parse_math_memio_oracle(const char *path, suite_source_oracle *out)
     return 0;
 }
 
+static int serial_oracle_fail(char *text, const char *reason)
+{
+    free(text);
+    return fail(reason);
+}
+
+static uint8_t serial_expected_result_kind(size_t suite, uint32_t index)
+{
+    if (suite == 0u) return index < 24u ? SERIAL_RESULT_CHECKED : SERIAL_RESULT_RESERVED;
+    if (suite == 1u) return index < 13u ? SERIAL_RESULT_CHECKED : SERIAL_RESULT_RESERVED;
+    if (suite == 2u) {
+        if (index == 0u || index == 2u || index == 8u) return SERIAL_RESULT_RAW;
+        if (index >= 1u && index <= 13u) return SERIAL_RESULT_CHECKED;
+        if (index >= 14u && index <= 25u) return SERIAL_RESULT_EXTRA;
+        return SERIAL_RESULT_RESERVED;
+    }
+    return SERIAL_RESULT_RESERVED;
+}
+
+static const char *serial_result_kind_name(uint8_t kind)
+{
+    if (kind == SERIAL_RESULT_CHECKED) return "checked";
+    if (kind == SERIAL_RESULT_RAW) return "raw";
+    if (kind == SERIAL_RESULT_EXTRA) return "extra";
+    return "reserved";
+}
+
+static int parse_serial_oracle(const char *path, suite_serial_oracle *out)
+{
+    static const char *const suite_names[4] = {"uart", "uart2", "uart3", "timers2"};
+    static const uint8_t result_counts[4] = {27u, 27u, 27u, 0u};
+    static const uint8_t meaningful_counts[4] = {24u, 13u, 13u, 0u};
+    static const uint8_t group_counts[4] = {6u, 5u, 6u, 0u};
+    static const uint8_t group_starts[4][SERIAL_GROUPS_MAX] = {
+        {0u, 4u, 8u, 12u, 16u, 20u},
+        {0u, 2u, 7u, 11u, 12u, 0u},
+        {1u, 3u, 4u, 7u, 9u, 10u},
+        {0u, 0u, 0u, 0u, 0u, 0u}
+    };
+    static const uint8_t group_lengths[4][SERIAL_GROUPS_MAX] = {
+        {4u, 4u, 4u, 4u, 4u, 4u},
+        {2u, 5u, 4u, 1u, 1u, 0u},
+        {1u, 1u, 3u, 1u, 1u, 4u},
+        {0u, 0u, 0u, 0u, 0u, 0u}
+    };
+    static const char *const metadata_names[8] = {
+        "archive", "revision", "main_sha256", "assembly_sha256",
+        "license_sha256", "manifest_sha256", "wrapper_sha256", "layout_sha256"
+    };
+    static const size_t metadata_lengths[8] = {64u, 40u, 64u, 64u, 64u, 64u, 64u, 64u};
+    static const char *const timing_registers[SERIAL_TIMING_SAMPLES] = {
+        "RAM", "RAM", "INTSET", "INTRST", "SERCTL", "SERCTL"
+    };
+    static const char *const timing_operations[SERIAL_TIMING_SAMPLES] = {
+        "read", "write", "read", "write", "read", "write"
+    };
+    uint8_t covered[SERIAL_RESULTS_MAX] = {0u};
+    char *text = NULL;
+    size_t length = 0u;
+    size_t offset = 0u;
+    size_t suite = 4u;
+    size_t i;
+    char line[ORACLE_LINE_MAX + 1u];
+    char *fields[SERIAL_FIELD_MAX];
+    size_t count;
+    char *metadata_values[8];
+
+    memset(out, 0, sizeof *out);
+    metadata_values[0] = out->archive;
+    metadata_values[1] = out->revision;
+    metadata_values[2] = out->main_sha256;
+    metadata_values[3] = out->assembly_sha256;
+    metadata_values[4] = out->license_sha256;
+    metadata_values[5] = out->manifest_sha256;
+    metadata_values[6] = out->wrapper_sha256;
+    metadata_values[7] = out->layout_sha256;
+    if (read_text(path, &text, &length, SOURCE_ORACLE_MAX) != 0) {
+        return fail("serial oracle unreadable");
+    }
+    if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+        (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u ||
+        strcmp(fields[0], "LYNX-SERIAL-ORACLE") != 0 || strcmp(fields[1], "1") != 0) {
+        return serial_oracle_fail(text, "serial oracle: invalid version header");
+    }
+    for (i = 0u; i < 8u; i++) {
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u ||
+            strcmp(fields[0], metadata_names[i]) != 0 ||
+            strlen(fields[1]) != metadata_lengths[i] ||
+            copy_field(metadata_values[i], metadata_lengths[i] + 1u, fields[1]) != 0 ||
+            !valid_hex(metadata_values[i], metadata_lengths[i])) {
+            return serial_oracle_fail(text, "serial oracle: malformed or reordered source identity record");
+        }
+    }
+    if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+        (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u || strcmp(fields[0], "suite") != 0 ||
+        copy_field(out->suite, sizeof out->suite, fields[1]) != 0) {
+        return serial_oracle_fail(text, "serial oracle: missing suite section");
+    }
+    for (i = 0u; i < 4u; i++) {
+        if (strcmp(out->suite, suite_names[i]) == 0) suite = i;
+    }
+    if (suite == 4u) return serial_oracle_fail(text, "serial oracle: unknown suite");
+
+    if (suite == 3u) {
+        uint32_t declared;
+        uint32_t parsed;
+        uint8_t expected_low;
+        uint8_t expected_high;
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u ||
+            strcmp(fields[0], "status_count") != 0 || parse_decimal(fields[1], &declared) != 0 ||
+            declared != SERIAL_STATUS_MAX) {
+            return serial_oracle_fail(text, "serial oracle: timers2 status count mismatch");
+        }
+        out->status_count = (uint8_t)declared;
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u ||
+            strcmp(fields[0], "debug_count") != 0 || parse_decimal(fields[1], &declared) != 0 ||
+            declared != SERIAL_STATUS_MAX) {
+            return serial_oracle_fail(text, "serial oracle: timers2 debug count mismatch");
+        }
+        out->debug_count = (uint8_t)declared;
+        for (i = 0u; i < SERIAL_STATUS_MAX; i++) {
+            uint32_t index;
+            uint8_t value;
+            if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+                (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 5u ||
+                strcmp(fields[0], "status") != 0 || parse_decimal(fields[1], &index) != 0 || index != i ||
+                strcmp(fields[2], "zero-success") != 0 || parse_byte(fields[3], &value) != 0 || value != 0u ||
+                copy_field(out->status_semantics[i], sizeof out->status_semantics[i], fields[2]) != 0 ||
+                copy_field(out->status_name[i], sizeof out->status_name[i], fields[4]) != 0) {
+                return serial_oracle_fail(text, "serial oracle: malformed timers2 status row");
+            }
+            out->status_value[i] = value;
+            for (size_t prior = 0u; prior < i; prior++) {
+                if (strcmp(out->status_name[prior], out->status_name[i]) == 0) {
+                    return serial_oracle_fail(text, "serial oracle: duplicate timers2 status label");
+                }
+            }
+            if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+                (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 4u ||
+                strcmp(fields[0], "debug") != 0 || parse_decimal(fields[1], &index) != 0 || index != i ||
+                strcmp(fields[2], "raw") != 0 ||
+                copy_field(out->debug_semantics[i], sizeof out->debug_semantics[i], fields[2]) != 0 ||
+                copy_field(out->debug_name[i], sizeof out->debug_name[i], fields[3]) != 0 ||
+                strcmp(out->debug_name[i], out->status_name[i]) != 0) {
+                return serial_oracle_fail(text, "serial oracle: malformed timers2 debug row");
+            }
+        }
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 6u ||
+            strcmp(fields[0], "timing_contract") != 0 || parse_decimal(fields[1], &parsed) != 0 || parsed != 8u) {
+            return serial_oracle_fail(text, "serial oracle: malformed timers2 timing contract");
+        }
+        out->timing_test = (uint8_t)parsed;
+        if (parse_decimal(fields[2], &parsed) != 0 || parsed != 64u ||
+            parse_byte(fields[3], &expected_low) != 0 || expected_low != 0x4fu ||
+            parse_byte(fields[4], &expected_high) != 0 || expected_high != 0x50u ||
+            strcmp(fields[5], "RAM,INTSET,INTRST,SERCTL") != 0 ||
+            copy_field(out->timing_registers, sizeof out->timing_registers, fields[5]) != 0) {
+            return serial_oracle_fail(text, "serial oracle: timers2 timing contract changed");
+        }
+        out->timing_deadline = 64u;
+        out->timing_control[0] = expected_low;
+        out->timing_control[1] = expected_high;
+        for (i = 0u; i < SERIAL_TIMING_SAMPLES; i++) {
+            uint32_t test_index;
+            uint32_t sample_index;
+            uint8_t operation;
+            if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+                (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 7u ||
+                strcmp(fields[0], "timing_sample") != 0 || parse_decimal(fields[1], &test_index) != 0 ||
+                test_index != 8u || strcmp(fields[2], timing_operations[i]) != 0 ||
+                strcmp(fields[3], timing_registers[i]) != 0 ||
+                parse_byte(fields[4], &expected_low) != 0 || expected_low != 0x4fu ||
+                parse_byte(fields[5], &expected_high) != 0 || expected_high != 0x50u ||
+                parse_decimal(fields[6], &sample_index) != 0 || sample_index != i + 1u) {
+                return serial_oracle_fail(text, "serial oracle: malformed timers2 timing sample");
+            }
+            operation = strcmp(fields[2], "read") == 0 ? 1u : 2u;
+            out->timing_sample_operation[i] = operation;
+            out->timing_sample_value[i] = (uint8_t)sample_index;
+            if (copy_field(out->timing_sample_register[i], sizeof out->timing_sample_register[i], fields[3]) != 0) {
+                return serial_oracle_fail(text, "serial oracle: malformed timers2 timing register");
+            }
+        }
+        out->timing_sample_control[0] = 0x4fu;
+        out->timing_sample_control[1] = 0x50u;
+        out->timing_sample_count = SERIAL_TIMING_SAMPLES;
+    } else {
+        uint32_t declared;
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u ||
+            strcmp(fields[0], "result_count") != 0 || parse_decimal(fields[1], &declared) != 0 ||
+            declared != result_counts[suite]) {
+            return serial_oracle_fail(text, "serial oracle: result count mismatch");
+        }
+        out->result_count = (uint8_t)declared;
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 2u ||
+            strcmp(fields[0], "meaningful") != 0 || parse_decimal(fields[1], &declared) != 0 ||
+            declared != meaningful_counts[suite]) {
+            return serial_oracle_fail(text, "serial oracle: meaningful result count mismatch");
+        }
+        out->meaningful = (uint8_t)declared;
+        out->group_count = group_counts[suite];
+        for (i = 0u; i < group_counts[suite]; i++) {
+            uint32_t index;
+            uint32_t start;
+            uint32_t span;
+            if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+                (count = split_fields(line, fields, SERIAL_FIELD_MAX)) != 5u ||
+                strcmp(fields[0], "group") != 0 || parse_decimal(fields[1], &index) != 0 || index != i ||
+                parse_decimal(fields[2], &start) != 0 || start != group_starts[suite][i] ||
+                parse_decimal(fields[3], &span) != 0 || span != group_lengths[suite][i] || span == 0u ||
+                copy_field(out->group_name[i], sizeof out->group_name[i], fields[4]) != 0) {
+                return serial_oracle_fail(text, "serial oracle: malformed source group row");
+            }
+            out->group_start[i] = (uint8_t)start;
+            out->group_length[i] = (uint8_t)span;
+            for (size_t prior = 0u; prior < i; prior++) {
+                if (strcmp(out->group_name[prior], out->group_name[i]) == 0) {
+                    return serial_oracle_fail(text, "serial oracle: duplicate source group label");
+                }
+            }
+        }
+        for (i = 0u; i < SERIAL_RESULTS_MAX; i++) {
+            uint32_t index;
+            uint32_t accepted;
+            uint8_t expected_kind = serial_expected_result_kind(suite, (uint32_t)i);
+            size_t j;
+            size_t value_offset;
+            size_t group_offset;
+            if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+                (count = split_fields(line, fields, SERIAL_FIELD_MAX)) < 7u ||
+                strcmp(fields[0], "result") != 0 || parse_decimal(fields[1], &index) != 0 || index != i ||
+                strcmp(fields[2], serial_result_kind_name(expected_kind)) != 0 ||
+                parse_decimal(fields[3], &accepted) != 0 || accepted == 0u || accepted > EXPECT_VALUES_MAX ||
+                count != 6u + accepted) {
+                return serial_oracle_fail(text, "serial oracle: malformed or reordered result row");
+            }
+            out->result_kind[i] = expected_kind;
+            out->result_value_count[i] = (uint8_t)accepted;
+            value_offset = 4u;
+            group_offset = 4u + (size_t)accepted;
+            for (j = 0u; j < accepted; j++) {
+                uint8_t value;
+                size_t prior;
+                if (parse_byte(fields[value_offset + j], &value) != 0) {
+                    return serial_oracle_fail(text, "serial oracle: malformed or duplicate result alternative");
+                }
+                for (prior = 0u; prior < j; prior++) {
+                    if (out->result_values[i][prior] == value) {
+                        return serial_oracle_fail(text, "serial oracle: malformed or duplicate result alternative");
+                    }
+                }
+                out->result_values[i][j] = value;
+            }
+            if (expected_kind == SERIAL_RESULT_CHECKED) {
+                uint32_t group_index;
+                if (parse_decimal(fields[group_offset], &group_index) != 0 || group_index >= group_counts[suite] ||
+                    i < out->group_start[group_index] ||
+                    i >= (uint32_t)out->group_start[group_index] + out->group_length[group_index] ||
+                    strcmp(fields[group_offset + 1u], out->group_name[group_index]) != 0) {
+                    return serial_oracle_fail(text, "serial oracle: checked result has invalid group mapping");
+                }
+                out->result_group[i] = (uint8_t)group_index;
+                if (copy_field(out->result_group_name[i], sizeof out->result_group_name[i],
+                               fields[group_offset + 1u]) != 0) {
+                    return serial_oracle_fail(text, "serial oracle: malformed checked result label");
+                }
+                covered[i] = 1u;
+            } else if (strcmp(fields[group_offset], "-") != 0 || strcmp(fields[group_offset + 1u], "-") != 0) {
+                return serial_oracle_fail(text, "serial oracle: ungrouped result carries a source group");
+            } else {
+                out->result_group[i] = UINT8_MAX;
+                if (copy_field(out->result_group_name[i], sizeof out->result_group_name[i],
+                               fields[group_offset + 1u]) != 0) {
+                    return serial_oracle_fail(text, "serial oracle: malformed ungrouped result label");
+                }
+            }
+        }
+        for (i = 0u; i < group_counts[suite]; i++) {
+            uint32_t j;
+            for (j = out->group_start[i]; j < (uint32_t)out->group_start[i] + out->group_length[i]; j++) {
+                if (covered[j] != 1u || out->result_group[j] != i) {
+                    return serial_oracle_fail(text, "serial oracle: source group does not cover unique checked rows");
+                }
+                covered[j] = 2u;
+            }
+        }
+        for (i = 0u; i < SERIAL_RESULTS_MAX; i++) {
+            if ((out->result_kind[i] == SERIAL_RESULT_CHECKED && covered[i] != 2u) ||
+                (out->result_kind[i] != SERIAL_RESULT_CHECKED && covered[i] != 0u)) {
+                return serial_oracle_fail(text, "serial oracle: incomplete source result coverage");
+            }
+        }
+    }
+    if (offset != length) return serial_oracle_fail(text, "serial oracle: trailing or extra rows");
+    free(text);
+    return 0;
+}
+
 static int parse_audio_oracle(const char *legacy_path, const char *extended_path,
                               suite_audio_oracle *out)
 {
@@ -1563,7 +1919,7 @@ static int pin_marker_matches(const char *stamp, size_t length, const char *expe
            memcmp(stamp, expected, 64u) == 0;
 }
 
-static int verify_pinned_revision(const suite_oracle *oracle)
+static int verify_pinned_revision(const char *expected_revision, const char *expected_archive)
 {
     char pins_path[4096];
     char stamp_path[4096];
@@ -1595,17 +1951,17 @@ static int verify_pinned_revision(const suite_oracle *oracle)
             archive_sha = strtok_r(NULL, " \t", &save);
             if (version == NULL || url == NULL || archive_sha == NULL ||
                 strtok_r(NULL, " \t", &save) != NULL ||
-                strcmp(archive_sha, oracle->archive) != 0 ||
+                strcmp(archive_sha, expected_archive) != 0 ||
                 (revision = strstr(url, "/archive/")) == NULL) goto bad;
             revision += 9;
             if (strlen(revision) != 47u || strcmp(revision + 40u, ".tar.gz") != 0 ||
-                memcmp(revision, oracle->revision, 40u) != 0) goto bad;
+                memcmp(revision, expected_revision, 40u) != 0) goto bad;
             found = 1;
             break;
         }
         offset = end + 1u;
     }
-    if (found == 0 || !pin_marker_matches(stamp, stamp_length, oracle->archive)) goto bad;
+    if (found == 0 || !pin_marker_matches(stamp, stamp_length, expected_archive)) goto bad;
     free(pins);
     free(stamp);
     return 0;
@@ -1645,6 +2001,35 @@ static int verify_suite_build_artifacts(const char *directory, const char *suite
     return 0;
 }
 
+static int verify_serial_oracle_sources(const suite_serial_oracle *oracle)
+{
+    const char *const files[] = {
+        "fixtures/manifests/serial-tests.manifest",
+        "fixtures/suites/serial-wrapper.s",
+        "fixtures/suites/bll.cfg"
+    };
+    const char *const hashes[] = {oracle->manifest_sha256, oracle->wrapper_sha256, oracle->layout_sha256};
+    char source[32];
+    char path[4096];
+    char actual[65];
+
+    if (verify_pinned_revision(oracle->revision, oracle->archive) != 0 ||
+        snprintf(source, sizeof source, "%s/main.c", oracle->suite) >= (int)sizeof source ||
+        verify_pinned_source(source, oracle->main_sha256) != 0 ||
+        snprintf(source, sizeof source, "%s/tests.s", oracle->suite) >= (int)sizeof source ||
+        verify_pinned_source(source, oracle->assembly_sha256) != 0 ||
+        verify_pinned_source("LICENSE", oracle->license_sha256) != 0) {
+        return fail("serial oracle: pinned source mismatch");
+    }
+    for (size_t i = 0u; i < sizeof files / sizeof files[0]; i++) {
+        if (checked_join(path, sizeof path, LYNX_PROJECT_ROOT, files[i]) != 0 ||
+            file_sha256(path, actual) != 0 || strcmp(actual, hashes[i]) != 0) {
+            return fail("serial oracle: fixture recipe mismatch");
+        }
+    }
+    return 0;
+}
+
 static int read_build_identity(const char *directory, const suite_oracle *oracle)
 {
     char path[4096];
@@ -1665,7 +2050,7 @@ static int read_build_identity(const char *directory, const suite_oracle *oracle
     CHECK_RECORD("timers_source_sha256", oracle->timers_asm);
     CHECK_RECORD("license_sha256", oracle->license);
 #undef CHECK_RECORD
-    if (verify_pinned_revision(oracle) != 0 ||
+    if (verify_pinned_revision(oracle->revision, oracle->archive) != 0 ||
         verify_pinned_source("cpu/main.c", oracle->cpu_main) != 0 ||
         verify_pinned_source("cpu/tests.s", oracle->cpu_asm) != 0 ||
         verify_pinned_source("timers/main.c", oracle->timers_main) != 0 ||
@@ -1856,7 +2241,6 @@ static int verify_math_memio_build_identity(const char *directory,
     static const char *const suites[SOURCE_SUITE_COUNT] = {"math", "memio"};
     static const char *const main_keys[SOURCE_SUITE_COUNT] = {"math_main_sha256", "memio_main_sha256"};
     static const char *const asm_keys[SOURCE_SUITE_COUNT] = {"math_source_sha256", "memio_source_sha256"};
-    suite_oracle pinned = {0};
     char record_path[4096];
     char path[4096];
     char expected[128];
@@ -1870,16 +2254,14 @@ static int verify_math_memio_build_identity(const char *directory,
     if (checked_join(record_path, sizeof record_path, directory, "build-record.txt") != 0) {
         return fail("math/memio build record path too long");
     }
-    (void)snprintf(pinned.archive, sizeof pinned.archive, "%s", oracle->archive);
-    (void)snprintf(pinned.revision, sizeof pinned.revision, "%s", oracle->revision);
-    (void)snprintf(pinned.license, sizeof pinned.license, "%s", oracle->license);
     if (record_value(record_path, "lynx_tests_pin", expected, sizeof expected) != 0 ||
         strcmp(expected, oracle->archive) != 0 ||
         record_value(record_path, "lynx_tests_revision", expected, sizeof expected) != 0 ||
         strcmp(expected, oracle->revision) != 0 ||
         record_value(record_path, "license_sha256", expected, sizeof expected) != 0 ||
         strcmp(expected, oracle->license) != 0 ||
-        verify_pinned_revision(&pinned) != 0 || verify_pinned_source("LICENSE", oracle->license) != 0) {
+        verify_pinned_revision(oracle->revision, oracle->archive) != 0 ||
+        verify_pinned_source("LICENSE", oracle->license) != 0) {
         return fail("math/memio build record pin/license identity mismatch");
     }
     for (suite = 0u; suite < SOURCE_SUITE_COUNT; suite++) {
@@ -6681,6 +7063,12 @@ static int validate_cpu_record_mode(const char *selected_profile,
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "validate-serial-oracle") == 0) {
+        suite_serial_oracle oracle;
+        if (parse_serial_oracle(argv[2], &oracle) != 0 || verify_serial_oracle_sources(&oracle) != 0) return 1;
+        printf("serial oracle: exact %s rows, source identities and result categories valid\n", oracle.suite);
+        return 0;
+    }
     if (argc == 3 && strcmp(argv[1], "validate-math-memio-oracle") == 0) {
         suite_source_oracle oracle;
         if (parse_math_memio_oracle(argv[2], &oracle) != 0) return 1;
@@ -6851,6 +7239,7 @@ int main(int argc, char **argv)
     }
     fprintf(stderr,
         "usage: lynx-test-suites COMMAND ...\n"
+        "  validate-serial-oracle ORACLE\n"
         "  validate-page-mode-oracle ORACLE\n"
         "  validate-page-mode-build RUN_DIRECTORY BUILDDIR ORACLE\n"
         "  observe page-mode PROFILE RUN_DIRECTORY BUILDDIR ORACLE RECORD [control]\n"
