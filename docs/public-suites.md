@@ -101,61 +101,19 @@ The private `--test-source-shape-only` option is used only by negative controls 
 
 `sh scripts/build-page-mode.sh --out build/check/scratch/<new-owned-output>` assembles the unchanged pinned `page-mode/tests.s` into a temporary tier-A BS93 object. The companion `sh scripts/generate-page-mode-oracle.sh --source build/pins/lynx-tests --out build/check/scratch/<new-oracle.tsv>` derives six expected bytes from pinned `main.c` and `tests.s`: `35 41 69 81 74|75 81`, with offsets `0..5`, one byte per test, and a six-byte result extent. Together with their artifact records, the builder and oracle bind the exact page-mode source, upstream notice, cc65 tools, wrapper, BLL layout, recipe, labels and object identities; existing CPU and timer outputs and descriptors remain independent.
 
-The page wrapper keeps `WaitVBlank`, the MAPCTL accesses, Timer6 measurements and SERCTL trigger writes from upstream source. It configures the source-declared Timer0/Timer2 wait chain and uses the explicit unverified `VIDEO_POLICY1` policy in the host harness. Display DMA remains disabled. This source build establishes assembly and oracle provenance only; it does not claim runtime completion, expected-byte agreement, hardware accuracy or profile qualification.
+The wrapper sets up Timer 0 and Timer 2 for the original vertical blank wait
+and leaves display DMA off. The enabled harness selects UART and
+VIDEO_POLICY2 and observes all six result bytes. The software report retains
+the per-profile bytes and signed comparisons from the frozen source rules.
+[Page-mode observations](page-mode-observations.md)
 
-## Page-mode runtime blocker
-
-The registered suite.page_mode.observation.lynx1 and
-suite.page_mode.observation.lynx2 cases each create a fresh BS93 instance,
-probe the guest model independently, select VIDEO_POLICY1, and execute the
-unchanged source until its first unsupported request. Both reach the initial
-TriggerPulse before the first page-mode test body can write a result:
-SERCTL address $FD8C, write value $06. The harness stops there and emits the
-exact LYNX-SKIP: page-mode source requires unavailable SERCTL write at $FD8C
-signal. These are declared CTest skips, with matching rows in
-tests/inventory/skips.txt; the JUnit inventory gate rejects undeclared skips
-and stale declarations.
-
-| Profile | Guest ticks | Probe / marker | Progress / done | First unsupported request | Result evidence |
-| --- | ---: | --- | --- | --- | --- |
-| lynx1 | 267,429 | 01 / a1 | 1 / 00 | write $06 to $FD8C | 0 meaningful bytes; raw observation missing; comparison not run |
-| lynx2 | 267,414 | 00 / a2 | 1 / 00 | write $06 to $FD8C | 0 meaningful bytes; raw observation missing; comparison not run |
-
-The 40,000-tick minimum is a software-model bound derived from the wrapper's
-Timer0 backup 158 and Timer2 backup 104 wait chain: it exceeds two complete
-(158 + 1) × (104 + 1) timer periods. The finite maximum is 50,000,000 guest
-ticks. The controls also hold a fresh machine for the minimum time before
-releasing it, then prove that the same exact SERCTL request is reached. Timer
-setup remains Timer0 backup/control 9e/18 and Timer2 68/1f; MAPCTL is 0c,
-timing policy is VIDEO_POLICY1, and display DMA remains disabled. The MAPCTL
-reads inside the six tests, their Timer6 measurements, test completion, and
-all six result writes are not reached.
-
-The exact source, build, tool, oracle and runtime-record identities were
-validated before the invocation-owned scratch was removed:
-
-| Artifact | SHA-256 |
-| --- | --- |
-| Pinned Lynx tests revision | b583dc43d532d3c41563a6fa35420614fbcead89 |
-| page-mode/main.c | 4504f1c9ebe9fc0a414f245bcb45193b2a90e5025f912b23c9443624b95acce7 |
-| page-mode/tests.s | 929d0f032a5f1cf36ff55b163abec388adb08159304e56cf25516c705e6410f4 |
-| Upstream notice | 5473029e68513703f857ffcac8194be3edae89469a71143499b9579d9a3ec2e3 |
-| cc65 ca65 | aae8906856e0a07e3eb138ed83fd52c1f20ae0b21c35000ce774c896f1785967 |
-| cc65 ld65 | e74938752aabfe22609d7cf3009a525630f1d4dc279a53bad569360b42b3ffd6 |
-| Page-mode BLL object | 63ba7bc2778a4d9f1f78de1307e21e91781109aa82ae102c3636bd080183f2c6 |
-| Page-mode labels | ca6f3e4f695fe574e039a4489a630a86e5aebf20a259ea9301b65353d3a9825e |
-| Six-row source oracle | 38f96b51601edab5e927f64e59b1bf2ca57a84fca6eaa68d84550099a1cf9d26 |
-| Page-mode build record | 21ec422b3e905c588cc3ee20efa00eec6910e9ef9d0be2d1369aea05089056d4 |
-| Wrapper | 8e8d403eb5b58db1914d3e105a2c5da4ebada05c8aa2a74c7953507e00e4d18d |
-| BLL layout | f00dbf7ea1b9c47a1e20f658bb4b981149c7def2db886985c5b44f6b295422e6 |
-| Fixture manifest | 54ef001c06b44b620350941ed246e9bf409baa8cd7f56865f41f7163708c4ce3 |
-| Page-mode builder recipe | 163a5ba66568eda1e04b452a35280810ec19218fffccf6fdfe413f6b1b317af7 |
-| Page-mode oracle recipe | faa03ce3f05904259d1fd99d98145a277bc2b027a00a7151f8724d6254bb6fea |
-| Lynx I blocker record | dbf4288b48020c09a187878423d38972fef066bb2e301de86d02ba662aa258c1 |
-| Lynx II blocker record | f0328a044b9d562e7ace6fcf4a0dd81d9f6aeab2335c2eda6c3c20306bfbbf5a |
-
-Neither skip is a source-oracle agreement, raw frame, input response, hardware
-result, or profile qualification. EVD-02 remains open.
+`suite.page_mode.controls` also runs the original VIDEO_POLICY1 capability
+control with UART disabled. Both profiles must reach the exact first write
+of `$06` to SERCTL at `$FD8C`. The no-run control holds and then releases a
+fresh instance before checking the same request. The registered observations
+execute and have no declared skips. The fixture and record controls exercise
+changed-source identity, incomplete rows and comparisons that disagree with
+their raw inputs.
 
 ## Timer observations and the pending source row
 
@@ -177,9 +135,8 @@ documented in [the Phase 5 revisit report](timer-video-revisit.md). Its strict
 comparison returns success only for 16 source agreements and returns 1 for any
 mismatch. The two profiles currently agree on 15 rows; each produces `0f` at
 index 14 against the pinned `0d`, so both strict observations exit 1. This
-different result does not inherit D-10's legacy `0c` exception. The current
-model accepts only DISPCTL bit 0; the CRT's `0d` setting and hardware accuracy
-remain unresolved.
+different result does not inherit D-10's legacy `0c` exception. This VIDEO_POLICY1 comparison selects DISPCTL `01` and remains a
+software result. VIDEO_POLICY2 has its own timing and register settings.
 
 `timer-cascade-model` verifies the linked Test6 setup and poll opcodes, operands, addressing modes and branch targets against the unchanged pinned assembly. It derives 14-cycle no-IRQ and 24-cycle IRQ paths, yielding 70/120 tick poll intervals, then independently enumerates all64 first-edge delays over the source-declared 192 polls. The executable proof reports12 acknowledgments and final poll offset13990 for every phase, and binds those results to the actual BLL, labels, raw bytes, run record, comparison, oracle and pending descriptor. This matches the current bounded guest result without modifying its timing or the oracle. The pending row is scheduled for Phase5 review; global EVD-02 remains open.
 
@@ -216,7 +173,8 @@ current result are recorded in the qualification ledger.
 
 The timer controls `suite.timers.model_controls`, `suite.timers.result_controls`, and `suite.timers.pending_controls` also require exact named refusals. A wrong selected profile is an actual guest execution and is bracketed by fresh observations for both profiles. Captured-result, record, descriptor and companion mutations use private copies of an immutable baseline captured from fresh Lynx1/Lynx2 observations at the start of each control-test invocation; both baseline records are positively revalidated and their hashes checked before and after every individual mutation. Each batch ends with fresh observations for both profiles. The EXPECT alternative-set cases validate a separately labelled captured comparator corpus, not guest execution. `video_revisit_controls` similarly freezes both fresh profile baselines, checks exact source/tool/object/core/layout/policy identity and all 16 rows, rejects legacy-descriptor inheritance and malformed rows, and brackets the controls with new observations. Its manufactured agreeing comparison and accepted tick candidates are labelled as comparator/parser evidence, not guest execution. Its uninterrupted, sliced and watched runs must agree at common guest ticks. These controls do not accept another mismatch, alter D-10's pending row, or qualify the profiles.
 
-The Timer2 suite is source-only at this stage. Page-mode timing, audio, and the later audio2 suite remain deferred for scoped future work; none of these source or software observations resolves physical, firmware, rights, publication or release stops.
+The Phase 4 checkpoint treated Timer2, page-mode, and audio as future
+software evidence. Its capture contracts remain historical records.
 
 ## Linked symbols and bounded completion
 
@@ -283,7 +241,7 @@ and ring status lifetime. Those are repaired and documented in `docs/audio.md`;
 the authored hot-volume/event checks now verify output latching until a clock.
 Focused audio, snapshot, sliced/restored transcript and timer regressions pass
 natively. Strict timer row 14 remains legacy `0c` versus source `0d` and video
-policy 1 `0f` versus source `0d`. The existing page-mode blockers and unresolved
+policy 1 `0f` versus source `0d`. At Phase 6 close, the page-mode blockers and unresolved
 O1/model qualification remain unchanged.
 
 `suite.audio.controls` and `suite.audio2.controls` use fresh immutable baselines
@@ -303,7 +261,7 @@ script and checks the exact mode/profile registration plus one fast-inventory
 entry for the ten CPU, timer, page-mode, audio and audio2 observations and three
 audio controls. `suite.selection_controls` independently validates the exact
 ten observation and eight control IDs. The scoped native selector passed;
-page-mode still has exactly its two inherited skips because the source reaches
+page-mode had two declared skips at that checkpoint because the source reached
 an unsupported SERCTL write at `$FD8C`. The expanded scoped selector also
 passed on GNU 13.3; in each build, fourteen selected cases ran and passed while
 the same two page-mode observations remained skipped. Final Phase 6

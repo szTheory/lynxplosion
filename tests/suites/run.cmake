@@ -2360,13 +2360,15 @@ else()
 endif()
 
 if(FAILURE STREQUAL "" AND MODE STREQUAL "page_mode_observation")
-  set(all_run_out "")
   set(record "${WORK}/page-mode-run-${PROFILE}.txt")
-  expect_success("LYNX-SKIP: page-mode source requires unavailable SERCTL write at $FD8C"
-    "${TEST_BINARY}" observe page-mode "${PROFILE}" "${WORK}" "${SUITE_BUILD}" "${ORACLE}" "${record}")
-  expect_success("page-mode record: exact SERCTL blocker and missing six-byte observation valid for ${PROFILE}"
-    "${TEST_BINARY}" validate-page-mode-record "${PROFILE}" "${WORK}" "${SUITE_BUILD}" "${ORACLE}" "${record}")
-  string(APPEND all_run_out "LYNX-SKIP: page-mode source requires unavailable SERCTL write at $FD8C\n")
+  execute_process(COMMAND "${TEST_BINARY}" observe page-mode "${PROFILE}" "${WORK}" "${SUITE_BUILD}" "${ORACLE}" "${record}"
+    TIMEOUT 45 RESULT_VARIABLE page_rc OUTPUT_VARIABLE all_run_out ERROR_VARIABLE page_error)
+  if(NOT page_rc STREQUAL "0" OR NOT all_run_out MATCHES "page-mode observation: ${PROFILE} completed")
+    message(FATAL_ERROR "suite_driver: page-mode completion failed: ${page_rc} ${all_run_out} ${page_error}")
+  endif()
+  expect_success("page-mode rows: six ordered observations and three signed comparisons verified"
+    "${TEST_BINARY}" validate-page-mode-rows "${ORACLE}"
+    "${WORK}/page-mode-raw-${PROFILE}.tsv" "${WORK}/page-mode-pairs-${PROFILE}.tsv")
 elseif(FAILURE STREQUAL "" AND MODE STREQUAL "audio_observation")
   set(all_run_out "")
   expect_success("audio observation complete: suite=${SUITE} profile=${PROFILE}"
@@ -2500,19 +2502,12 @@ elseif(FAILURE STREQUAL "" AND MODE STREQUAL "audio_source_controls")
     endif()
   endforeach()
   file(STRINGS "${ROOT}/tests/inventory/skips.txt" audio_skip_rows REGEX "^suite\\.page_mode\\.observation\\.")
-  list(LENGTH audio_skip_rows audio_skip_count)
-  string(ASCII 9 skip_tab)
-  set(skip_reason "page-mode source reaches unsupported SERCTL write $FD8C before tests")
-  set(skip_one "suite.page_mode.observation.lynx1${skip_tab}${skip_reason}")
-  set(skip_two "suite.page_mode.observation.lynx2${skip_tab}${skip_reason}")
-  list(FIND audio_skip_rows "${skip_one}" skip_one_index)
-  list(FIND audio_skip_rows "${skip_two}" skip_two_index)
-  if(NOT audio_skip_count EQUAL 2 OR skip_one_index EQUAL -1 OR skip_two_index EQUAL -1)
-    message(FATAL_ERROR "suite_driver: inherited page-mode skip inventory changed")
+  if(audio_skip_rows)
+    message(FATAL_ERROR "suite_driver: enabled page-mode observations must run without declared skips")
   endif()
   expect_success_timeout("audio script controls: source identity, object and label controls passed" 180
     sh "${ROOT}/tests/gates/audio-script-controls.sh")
-    string(APPEND all_run_out "audio source controls: 13 required observation/control CTests have exact intended modes/profiles and occur once in the fast inventory; only the two inherited SERCTL skips remain; direct isolated builder/oracle source controls passed\n")
+    string(APPEND all_run_out "audio source controls: 13 required observation/control CTests have exact intended modes/profiles and occur once in the fast inventory; both page-mode observations must run; direct isolated builder/oracle source controls passed\n")
 elseif(FAILURE STREQUAL "" AND MODE STREQUAL "math_source_controls")
   set(all_run_out "")
   expect_success_timeout("math script controls: 14 unique source/build identity subcases passed" 180
@@ -2882,6 +2877,30 @@ elseif(FAILURE STREQUAL "" AND MODE STREQUAL "page_mode_controls")
   set(all_run_out "")
   foreach(profile lynx1 lynx2)
     set(record "${WORK}/page-mode-run-${profile}.txt")
+    set(raw "${WORK}/page-mode-raw-${profile}.tsv")
+    set(pairs "${WORK}/page-mode-pairs-${profile}.tsv")
+    expect_success("page-mode observation: ${profile} completed"
+      "${TEST_BINARY}" observe page-mode "${profile}" "${WORK}" "${SUITE_BUILD}" "${ORACLE}" "${record}")
+    expect_success("page-mode rows: six ordered observations and three signed comparisons verified"
+      "${TEST_BINARY}" validate-page-mode-rows "${ORACLE}" "${raw}" "${pairs}")
+
+    file(READ "${raw}" raw_baseline)
+    file(APPEND "${raw}" "result\t6\tff\n")
+    expect_failure("page-mode raw rows contain extra records"
+      "${TEST_BINARY}" validate-page-mode-rows "${ORACLE}" "${raw}" "${pairs}")
+    string(REGEX REPLACE "result\t0\t[0-9a-f][0-9a-f]\n" "" raw_missing "${raw_baseline}")
+    file(WRITE "${raw}" "${raw_missing}")
+    expect_failure("page-mode raw row missing, malformed or out of order"
+      "${TEST_BINARY}" validate-page-mode-rows "${ORACLE}" "${raw}" "${pairs}")
+    file(WRITE "${raw}" "${raw_baseline}")
+
+    file(READ "${pairs}" pair_baseline)
+    string(REGEX REPLACE "pair\t0\t-?[0-9]+\t" "pair\t0\t1\t" pair_mutant "${pair_baseline}")
+    file(WRITE "${pairs}" "${pair_mutant}")
+    expect_failure("page-mode comparison disagrees with raw rows and source rules"
+      "${TEST_BINARY}" validate-page-mode-rows "${ORACLE}" "${raw}" "${pairs}")
+    file(WRITE "${pairs}" "${pair_baseline}")
+
     expect_success("page-mode control: exact SERCTL write blocker at $FD8C"
       "${TEST_BINARY}" observe page-mode "${profile}" "${WORK}" "${SUITE_BUILD}" "${ORACLE}" "${record}" control)
     expect_success("page-mode record: exact SERCTL blocker and missing six-byte observation valid for ${profile}"

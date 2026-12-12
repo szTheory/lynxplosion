@@ -3426,9 +3426,9 @@ static int timer_companion_validate(const char *profile, const char *directory,
     return 0;
 }
 
-static int machine_create_with_policy(machine_instance *instance, const uint8_t *bll,
-                                     size_t bll_length, uint32_t profile,
-                                     uint32_t timing_policy)
+static int machine_create_selected(machine_instance *instance, const uint8_t *bll,
+                                   size_t bll_length, uint32_t profile,
+                                   uint32_t timing_policy, uint32_t features)
 {
     lynx_config config;
     memset(instance, 0, sizeof *instance);
@@ -3442,8 +3442,9 @@ static int machine_create_with_policy(machine_instance *instance, const uint8_t 
     lynx_config_default(&config);
     config.profile = profile;
     config.timing_policy = timing_policy;
-    if (lynx_machine_init(instance->storage, lynx_machine_size(), &config,
-                          &instance->machine) != LYNX_OK ||
+    const lynx_machine_options options = {sizeof options, features};
+    if (lynx_machine_init_ex(instance->storage, lynx_machine_size(), &config, &options,
+                             &instance->machine) != LYNX_OK ||
         lynx_load_bll(instance->machine, bll, bll_length) != LYNX_OK) {
         if (instance->machine != NULL) lynx_machine_deinit(instance->machine);
         free(instance->storage);
@@ -3451,6 +3452,12 @@ static int machine_create_with_policy(machine_instance *instance, const uint8_t 
         return fail("public BS93 load failed");
     }
     return 0;
+}
+
+static int machine_create_with_policy(machine_instance *instance, const uint8_t *bll,
+                                      size_t bll_length, uint32_t profile, uint32_t timing_policy)
+{
+    return machine_create_selected(instance, bll, bll_length, profile, timing_policy, 0u);
 }
 
 static int machine_create(machine_instance *instance, const uint8_t *bll, size_t bll_length,
@@ -6551,6 +6558,144 @@ done:
     return result;
 }
 
+static bool page_value_matches(const page_mode_oracle *oracle, size_t i, uint8_t byte)
+{
+    return byte == oracle->values[i][0] ||
+           (oracle->counts[i] == 2u && byte == oracle->values[i][1]);
+}
+
+static int page_pair_line(char *line, size_t size, const page_mode_oracle *oracle,
+                          const uint8_t bytes[PAGE_MODE_RESULT_COUNT], size_t pair)
+{
+    const size_t on = pair * 2u, off = on + 1u;
+    const int delta = bytes[on] - bytes[off];
+    const int expected = oracle->values[on][0] - oracle->values[off][0];
+    const int alternate = oracle->values[on][oracle->counts[on] - 1u] - oracle->values[off][0];
+    const int length = snprintf(line, size, "pair\t%zu\t%d\t%d\t%d\t%s\t%s",
+        pair, delta, expected, alternate,
+        page_value_matches(oracle, on, bytes[on]) ? "match" : "mismatch",
+        page_value_matches(oracle, off, bytes[off]) ? "match" : "mismatch");
+    return length < 0 || (size_t)length >= size;
+}
+
+static int validate_page_rows(const char *raw_path, const char *pair_path, const page_mode_oracle *oracle)
+{
+    char *text = NULL;
+    char line[128], expected[128];
+    char *fields[4];
+    size_t length = 0u, offset = 0u;
+    uint8_t bytes[PAGE_MODE_RESULT_COUNT];
+    if (read_text(raw_path, &text, &length, 1024u) != 0) return fail("page-mode raw rows unreadable");
+    for (uint32_t i = 0u; i < PAGE_MODE_RESULT_COUNT; i++) {
+        uint32_t index;
+        if (next_line(text, length, &offset, line, sizeof line) != 0 ||
+            split_fields(line, fields, 4u) != 3u || strcmp(fields[0], "result") != 0 ||
+            parse_decimal(fields[1], &index) != 0 || index != i || parse_byte(fields[2], &bytes[i]) != 0) {
+            free(text);
+            return fail("page-mode raw row missing, malformed or out of order");
+        }
+    }
+    free(text);
+    if (offset != length) return fail("page-mode raw rows contain extra records");
+
+    offset = 0u;
+    if (read_text(pair_path, &text, &length, 1024u) != 0) return fail("page-mode comparison rows unreadable");
+    for (size_t pair = 0u; pair < PAGE_MODE_RESULT_COUNT / 2u; pair++) {
+        if (page_pair_line(expected, sizeof expected, oracle, bytes, pair) != 0 ||
+            next_line(text, length, &offset, line, sizeof line) != 0 || strcmp(line, expected) != 0) {
+            free(text);
+            return fail("page-mode comparison disagrees with raw rows and source rules");
+        }
+    }
+    free(text);
+    return offset == length ? 0 : fail("page-mode comparison rows contain extra records");
+}
+
+static int write_enabled_page_observation(const char *profile, const char *directory, const char *path,
+                                           const page_mode_oracle *oracle, const page_mode_build_identity *identity,
+                                           const uint8_t bytes[PAGE_MODE_RESULT_COUNT], uint64_t serial_ticks,
+                                           uint64_t ticks, uint32_t pc)
+{
+    char name[64], raw[4096], pairs[4096], raw_sha[65], pair_sha[65], line[128];
+    atomic_output output = {0};
+    if (snprintf(name, sizeof name, "page-mode-raw-%s.tsv", profile) >= (int)sizeof name ||
+        checked_join(raw, sizeof raw, directory, name) != 0 ||
+        snprintf(name, sizeof name, "page-mode-pairs-%s.tsv", profile) >= (int)sizeof name ||
+        checked_join(pairs, sizeof pairs, directory, name) != 0 ||
+        atomic_output_begin(raw, &output) != 0) return 1;
+
+    unsigned matches = 0u;
+    for (size_t i = 0u; i < PAGE_MODE_RESULT_COUNT; i++) {
+        (void)fprintf(output.stream, "result\t%zu\t%02x\n", i, bytes[i]);
+        matches += page_value_matches(oracle, i, bytes[i]) ? 1u : 0u;
+    }
+    if (atomic_output_commit(&output) != 0 || atomic_output_begin(pairs, &output) != 0) return 1;
+    for (size_t pair = 0u; pair < PAGE_MODE_RESULT_COUNT / 2u; pair++) {
+        if (page_pair_line(line, sizeof line, oracle, bytes, pair) != 0) {
+            atomic_output_abort(&output);
+            return 1;
+        }
+        (void)fprintf(output.stream, "%s\n", line);
+    }
+    if (atomic_output_commit(&output) != 0 || validate_page_rows(raw, pairs, oracle) != 0 ||
+        file_sha256(raw, raw_sha) != 0 || file_sha256(pairs, pair_sha) != 0 ||
+        atomic_output_begin(path, &output) != 0) return 1;
+
+    (void)fprintf(output.stream,
+        "schema=lynx-page-mode-observation-v1\nmachine_profile=%s\ndetected_model=%s\nstartup_tier=BS93-A\n"
+        "timing_policy=video-policy2\nuart=selected\ndisplay_dma=disabled\nsource_revision=%s\n"
+        "bll_sha256=%s\nlabels_sha256=%s\noracle_sha256=%s\nbuild_record_sha256=%s\n"
+        "raw_sha256=%s\ncomparison_sha256=%s\nserial_watch_ticks=%" PRIu64 "\ncompletion_ticks=%" PRIu64 "\n"
+        "return_pc=%04x\nstack=ff\nprogress=8\ncompletion=a5\nraw_count=6\npair_count=3\nsource_matches=%u\n"
+        "hardware_accuracy=unverified\nprofile_qualification=unresolved\n",
+        profile, profile, oracle->revision, identity->object_sha256, identity->labels_sha256,
+        identity->oracle_sha256, identity->build_record_sha256, raw_sha, pair_sha,
+        serial_ticks, ticks, pc, matches);
+    if (atomic_output_commit(&output) != 0) return 1;
+    printf("page-mode observation: %s completed at %" PRIu64 " ticks, %u of 6 source matches\n",
+           profile, ticks, matches);
+    return 0;
+}
+
+static int observe_enabled_page(machine_instance *instance, const suite_symbols *symbols,
+                                const page_mode_oracle *oracle, const page_mode_build_identity *identity,
+                                const char *profile, const char *directory, const char *path)
+{
+    lynx_machine *m = instance->machine;
+    uint64_t serial_ticks = 0u, used = 0u, ticks = 0u;
+    lynx_stop_reason stop;
+    lynx_watch_event watch;
+    uint32_t selected, pc, stack;
+    uint8_t bytes[PAGE_MODE_RESULT_COUNT];
+    if (profile_index(profile, &selected) != 0 || symbols->found[13] == 0u ||
+        lynx_watch_configure(m, 0xFD8Cu, 1u) != LYNX_OK ||
+        lynx_advance(m, PAGE_MODE_MAX_TICKS, &serial_ticks, &stop) != LYNX_OK ||
+        stop != LYNX_STOP_WATCH || lynx_watch_get(m, &watch) != LYNX_OK || watch.hit != 1u ||
+        watch.address != 0xFD8Cu || watch.value != 0x06u || watch.return_tick != serial_ticks ||
+        watch.hit_tick + 1u != serial_ticks || serial_ticks < PAGE_MODE_MIN_TICKS ||
+        serial_ticks >= PAGE_MODE_MAX_TICKS || m->ram[symbols->value[4]] != 1u ||
+        m->ram[symbols->value[6]] != 0u || m->video.dispctl != 0u || m->mapctl != 0x0Cu ||
+        probe_model(m->ram[symbols->value[11]], m->ram[symbols->value[5]]) != (int)selected) {
+        return fail("page-mode observation lacks source SERCTL, selected model or DMA-off setup");
+    }
+    if (lynx_watch_configure(m, symbols->value[6], 1u) != LYNX_OK ||
+        lynx_advance(m, PAGE_MODE_MAX_TICKS - serial_ticks, &used, &stop) != LYNX_OK ||
+        stop != LYNX_STOP_WATCH || lynx_guest_ticks(m, &ticks) != LYNX_OK || used == 0u ||
+        ticks != serial_ticks + used || ticks > PAGE_MODE_MAX_TICKS ||
+        lynx_watch_get(m, &watch) != LYNX_OK || watch.hit != 1u ||
+        watch.address != symbols->value[6] || watch.value != 0xA5u || watch.return_tick != ticks ||
+        watch.hit_tick + 1u != ticks || lynx_read_register(m, LYNX_REG_PC, &pc) != LYNX_OK ||
+        pc != symbols->value[13] + 10u || lynx_read_register(m, LYNX_REG_S, &stack) != LYNX_OK ||
+        stack != 0xFFu || m->ram[symbols->value[4]] != 8u || m->ram[symbols->value[6]] != 0xA5u ||
+        m->video.dispctl != 0u ||
+        probe_model(m->ram[symbols->value[11]], m->ram[symbols->value[5]]) != (int)selected ||
+        lynx_read_memory(m, symbols->value[2], bytes, sizeof bytes) != LYNX_OK) {
+        return fail("page-mode observation lacks source return, completion watch or six results");
+    }
+    return write_enabled_page_observation(profile, directory, path, oracle, identity,
+                                          bytes, serial_ticks, ticks, pc);
+}
+
 static int run_page_mode(const char *profile, const char *run_directory,
                          const char *build_directory, const char *oracle_path,
                          const char *record_path, int no_run, int control_mode)
@@ -6592,6 +6737,9 @@ static int run_page_mode(const char *profile, const char *run_directory,
         return fail("page-mode runner source/build identity or invocation mismatch");
     }
     machine_profile = profile_number == 0u ? LYNX_PROFILE_LYNX1 : LYNX_PROFILE_LYNX2;
+    const uint32_t timing_policy = control_mode == 0 ?
+                                    LYNX_TIMING_POLICY_VIDEO_POLICY2 : LYNX_TIMING_POLICY_VIDEO_POLICY1;
+    const uint32_t features = control_mode == 0 ? LYNX_MACHINE_UART : 0u;
     if (checked_join(bll_path, sizeof bll_path, build_directory, "page-mode.bll") != 0 ||
         checked_join(labels_path, sizeof labels_path, build_directory, "page-mode.lbl") != 0 ||
         read_file(bll_path, &bll, &bll_length, 65536u) != 0 ||
@@ -6606,21 +6754,25 @@ static int run_page_mode(const char *profile, const char *run_directory,
         (void)fail("page-mode symbols, result extent or build identity mismatch");
         goto done;
     }
-    if (machine_create_with_policy(&instance, bll, bll_length, machine_profile,
-                                   LYNX_TIMING_POLICY_VIDEO_POLICY1) != 0 ||
+    if (machine_create_selected(&instance, bll, bll_length, machine_profile, timing_policy, features) != 0 ||
         lynx_get_identity(instance.machine, &public_identity) != LYNX_OK ||
         public_identity.has_content != 1u || public_identity.content_format != LYNX_CONTENT_BS93 ||
         public_identity.startup_tier != LYNX_STARTUP_A ||
         public_identity.entry_addr != symbols.value[0] || public_identity.object_len != bll_length ||
         symbols.value[7] < BLL_HEADER_SIZE || symbols.value[7] - 0x01F6u != bll_length ||
-        instance.machine->cfg.timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
+        instance.machine->cfg.timing_policy != timing_policy ||
         instance.machine->mapctl != 0u ||
-        instance.machine->video.timing_policy != LYNX_TIMING_POLICY_VIDEO_POLICY1) {
-        (void)fail("page-mode public BS93 identity or VIDEO_POLICY1 environment mismatch");
+        instance.machine->video.timing_policy != timing_policy) {
+        (void)fail("page-mode public BS93 identity or timing environment mismatch");
         goto done;
     }
     if (lynx__machine_set_bus_hold(instance.machine, 0u) != LYNX_OK) {
         (void)fail("page-mode runner could not establish released bus state");
+        goto done;
+    }
+    if (control_mode == 0) {
+        result = observe_enabled_page(&instance, &symbols, &oracle, &identity,
+                                      profile, run_directory, record_path);
         goto done;
     }
     if (no_run != 0) {
@@ -6713,13 +6865,9 @@ static int run_page_mode(const char *profile, const char *run_directory,
         if (atomic_output_commit(&output) != 0) goto done;
     }
     if (page_mode_record_check(record_path, profile, &identity, (uint32_t)guest_ticks) != 0) goto done;
-    if (control_mode != 0) {
-        printf("page-mode control: exact SERCTL write blocker at $FD8C after %" PRIu64
-               " guest ticks; profile=%s progress=1 missing-results=6 no-run=%s\n",
-               guest_ticks, profile, hold_verified != 0 ? "verified" : "not-requested");
-    } else {
-        puts("LYNX-SKIP: page-mode source requires unavailable SERCTL write at $FD8C");
-    }
+    printf("page-mode control: exact SERCTL write blocker at $FD8C after %" PRIu64
+           " guest ticks; profile=%s progress=1 missing-results=6 no-run=%s\n",
+           guest_ticks, profile, hold_verified != 0 ? "verified" : "not-requested");
     result = 0;
 done:
     machine_destroy(&instance);
@@ -7222,8 +7370,15 @@ int main(int argc, char **argv)
     if (argc == 5 && strcmp(argv[1], "validate-page-mode-build") == 0) {
         return validate_page_mode_build_mode(argv[2], argv[3], argv[4]);
     }
-    if ((argc == 8 || argc == 9) && strcmp(argv[1], "observe") == 0 &&
-        strcmp(argv[2], "page-mode") == 0) {
+    if (argc == 5 && strcmp(argv[1], "validate-page-mode-rows") == 0) {
+        page_mode_oracle oracle;
+        if (parse_page_mode_oracle(argv[2], &oracle) != 0 ||
+            validate_page_rows(argv[3], argv[4], &oracle) != 0) return 1;
+        puts("page-mode rows: six ordered observations and three signed comparisons verified");
+        return 0;
+    }
+    if ((argc == 8 || (argc == 9 && strcmp(argv[8], "control") == 0)) &&
+        strcmp(argv[1], "observe") == 0 && strcmp(argv[2], "page-mode") == 0) {
         return run_page_mode(argv[3], argv[4], argv[5], argv[6], argv[7], 0,
                              argc == 9 && strcmp(argv[8], "control") == 0);
     }
@@ -7324,6 +7479,7 @@ int main(int argc, char **argv)
         "  serial-legacy-control PROFILE BUILDDIR\n"
         "  validate-page-mode-oracle ORACLE\n"
         "  validate-page-mode-build RUN_DIRECTORY BUILDDIR ORACLE\n"
+        "  validate-page-mode-rows ORACLE RAW PAIRS\n"
         "  observe page-mode PROFILE RUN_DIRECTORY BUILDDIR ORACLE RECORD [control]\n"
         "  no-run page-mode PROFILE RUN_DIRECTORY BUILDDIR ORACLE RECORD\n"
         "  validate-page-mode-record PROFILE RUN_DIRECTORY BUILDDIR ORACLE RECORD\n"
