@@ -3798,34 +3798,368 @@ static int case_fault_wait(void)
             progress = bw_step(live.machine, 1u);
         }
         CHECK_NAMED(progress && live.machine->suzy.operation == 0u &&
-                    live.machine->suzy.registers[0x12u] == 0xA5u,
+                        live.machine->suzy.registers[0x12u] == 0xA5u,
                     "suzy.fault.busy-write-held-until-completion");
     }
     destroy_live_machine(&live);
     return check_failures == 0 ? 0 : 1;
 }
 
+static bool fault_advance_exact(lynx_machine *machine, uint64_t ticks)
+{
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    return machine != NULL && lynx_advance(machine, ticks, &consumed, &stop) == LYNX_OK &&
+           consumed == ticks && stop == LYNX_STOP_BUDGET;
+}
+
+static bool fault_wait_for_write(lynx_machine *machine, uint16_t address, uint8_t value,
+                                 uint64_t budget)
+{
+    if (machine == NULL || lynx_watch_configure(machine, address, 1u) != LYNX_OK)
+        return false;
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    if (lynx_advance(machine, budget, &consumed, &stop) != LYNX_OK || stop != LYNX_STOP_WATCH)
+        return false;
+    lynx_watch_event event;
+    memset(&event, 0, sizeof event);
+    return lynx_watch_get(machine, &event) == LYNX_OK && event.hit == 1u &&
+           event.address == address && event.value == value;
+}
+
+static suzy_live_machine fault_phase9_guest(const suzy_write *writes, size_t count)
+{
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    suzy_live_machine live = load_guest_writes(LYNX_PROFILE_LYNX1, writes, count);
+    test_timing_policy = previous_policy;
+    return live;
+}
+
+static void fault_install_cycle_scb(lynx_machine *machine, uint16_t scb)
+{
+    uint8_t bytes[11] = {0xC0u, 0x88u, 0x20u, (uint8_t)scb, (uint8_t)(scb >> 8), 0x00u, 0x04u, 0u,
+                         0u,    0u,    0u};
+    memcpy(machine->ram + scb, bytes, sizeof bytes);
+    machine->ram[0x0400u] = 0u;
+}
+
+static int case_fault_phase9(const char *selected)
+{
+#define RUN_PHASE9(name) (selected == NULL || strcmp(selected, (name)) == 0)
+    const suzy_write start_bus_off[] = {
+        {0xFC10u, 0x00u}, {0xFC11u, 0x03u}, {0xFC90u, 0x00u}, {0xFC91u, 0x01u}};
+    if (RUN_PHASE9("launch_busy"))
+    {
+        suzy_live_machine launch =
+            fault_phase9_guest(start_bus_off, sizeof start_bus_off / sizeof start_bus_off[0]);
+        const bool launched = fault_wait_for_write(launch.machine, 0xFC91u, 0x01u, 1000u);
+        CHECK_NAMED(launched && launch.machine != NULL && launch.machine->sprite.busy == 1u,
+                    "suzy.fault.phase9.launch-latches-busy");
+        destroy_live_machine(&launch);
+    }
+
+    if (RUN_PHASE9("sprgo_clear"))
+    {
+        const suzy_write clear_go[] = {{0xFC10u, 0x00u},
+                                       {0xFC11u, 0x03u},
+                                       {0xFC90u, 0x00u},
+                                       {0xFC91u, 0x01u},
+                                       {0xFC91u, 0x00u}};
+        suzy_live_machine clear =
+            fault_phase9_guest(clear_go, sizeof clear_go / sizeof clear_go[0]);
+        const bool started_before_clear =
+            fault_wait_for_write(clear.machine, 0xFC91u, 0x01u, 1000u) &&
+            clear.machine->sprite.busy == 1u;
+        const bool cleared_write = fault_wait_for_write(clear.machine, 0xFC91u, 0x00u, 1000u);
+        CHECK_NAMED(started_before_clear && cleared_write && clear.machine != NULL &&
+                        clear.machine->sprite.busy == 0u &&
+                        clear.machine->sprite.done_pending == 0u,
+                    "suzy.fault.phase9.sprgo-clear-cancels-without-done");
+        destroy_live_machine(&clear);
+    }
+
+    if (RUN_PHASE9("stop_boundary"))
+    {
+        const suzy_write stop_guest[] = {{0xFC10u, 0x00u}, {0xFC11u, 0x03u}, {0xFC90u, 0x00u},
+                                         {0xFC91u, 0x01u}, {0xFC92u, 0x02u}, {0xFC90u, 0x01u},
+                                         {0xFD91u, 0x00u}};
+        suzy_live_machine stop =
+            fault_phase9_guest(stop_guest, sizeof stop_guest / sizeof stop_guest[0]);
+        if (stop.machine != NULL)
+        {
+            fault_install_cycle_scb(stop.machine, 0x0300u);
+            fault_install_cycle_scb(stop.machine, 0x0320u);
+            stop.machine->ram[0x0303u] = 0x20u;
+            stop.machine->ram[0x0304u] = 0x03u;
+        }
+        const bool stopped_budget = fault_advance_exact(stop.machine, 300u);
+        CHECK_NAMED(stopped_budget && stop.machine != NULL && stop.machine->sprite.busy == 0u &&
+                        stop.machine->sprite.done_pending == 1u &&
+                        stop.machine->sprite.chain_counter < 100u,
+                    "suzy.fault.phase9.sprsys-stop-takes-effect-at-current-boundary");
+        destroy_live_machine(&stop);
+    }
+
+    if (RUN_PHASE9("bus_off_pause"))
+    {
+        suzy_live_machine pause =
+            fault_phase9_guest(start_bus_off, sizeof start_bus_off / sizeof start_bus_off[0]);
+        if (pause.machine != NULL)
+        {
+            fault_install_cycle_scb(pause.machine, 0x0300u);
+            pause.machine->ram[0x0303u] = 0u;
+            pause.machine->ram[0x0304u] = 0u;
+        }
+        const bool pause_launch = fault_wait_for_write(pause.machine, 0xFC91u, 0x01u, 1000u);
+        if (pause.machine != NULL)
+            pause.machine->sprite.cpu_sleeping = 1u;
+        const bool disabled_hold = fault_advance_exact(pause.machine, 20u) &&
+                                   pause.machine->sprite.busy == 1u &&
+                                   pause.machine->sprite.chain_counter == 0u;
+        if (pause.machine != NULL)
+            pause.machine->sprite.bus_enabled = 1u;
+        bool got_grant = false;
+        for (uint32_t step = 0u; pause.machine != NULL && step < 8u && !got_grant; step++)
+        {
+            got_grant =
+                fault_advance_exact(pause.machine, 1u) && pause.machine->sprite.grant_kind == 1u;
+        }
+        const uint32_t at_pause = pause.machine != NULL ? pause.machine->sprite.chain_counter : 0u;
+        if (pause.machine != NULL)
+            pause.machine->sprite.bus_enabled = 0u;
+        const bool paused = got_grant && fault_advance_exact(pause.machine, 12u) &&
+                            pause.machine->sprite.chain_counter == at_pause &&
+                            pause.machine->sprite.grant_kind == 0u;
+        if (pause.machine != NULL)
+            pause.machine->sprite.bus_enabled = 1u;
+        const bool resumed = fault_advance_exact(pause.machine, 300u) &&
+                             pause.machine->sprite.busy == 0u &&
+                             pause.machine->sprite.done_pending == 1u;
+        CHECK_NAMED(pause_launch && disabled_hold && paused && resumed,
+                    "suzy.fault.phase9.bus-off-launch-pause-resume");
+        destroy_live_machine(&pause);
+    }
+
+    if (RUN_PHASE9("done_sticky"))
+    {
+        suzy_live_machine sticky =
+            fault_phase9_guest(start_bus_off, sizeof start_bus_off / sizeof start_bus_off[0]);
+        if (sticky.machine != NULL)
+            sticky.machine->sprite.done_pending = 1u;
+        const bool sticky_launch = fault_wait_for_write(sticky.machine, 0xFC91u, 0x01u, 1000u);
+        const bool sticky_budget = fault_advance_exact(sticky.machine, 100u);
+        CHECK_NAMED(sticky_launch && sticky_budget && sticky.machine != NULL &&
+                        sticky.machine->sprite.busy == 1u &&
+                        sticky.machine->sprite.done_pending == 1u,
+                    "suzy.fault.phase9.launch-preserves-sticky-done");
+        destroy_live_machine(&sticky);
+    }
+
+    if (RUN_PHASE9("ack_value"))
+    {
+        const suzy_write acknowledge[] = {{0xFD90u, 0xA5u}};
+        suzy_live_machine ack =
+            fault_phase9_guest(acknowledge, sizeof acknowledge / sizeof acknowledge[0]);
+        if (ack.machine != NULL)
+            ack.machine->sprite.done_pending = 1u;
+        const bool ack_budget = fault_advance_exact(ack.machine, 100u);
+        CHECK_NAMED(ack_budget && ack.machine != NULL && ack.machine->sprite.done_pending == 0u,
+                    "suzy.fault.phase9.acknowledgement-ignores-data");
+        destroy_live_machine(&ack);
+    }
+
+    if (RUN_PHASE9("irq_wake_resleep"))
+    {
+        /* A timer IRQ wakes a masked guest; after its pending latch is cleared,
+           the same busy sprite permits the guest to sleep again. */
+        static const suzy_write irq_setup[] = {{0xFC10u, 0x00u}, {0xFC11u, 0x03u}, {0xFC90u, 0x01u},
+                                               {0xFC91u, 0x01u}, {0xFD00u, 0x04u}, {0xFD02u, 0x04u},
+                                               {0xFD01u, 0x88u}};
+        uint8_t irq_program[128];
+        size_t irq_length = 0u;
+        for (size_t i = 0u; i < sizeof irq_setup / sizeof irq_setup[0]; i++)
+        {
+            (void)emit_write(irq_program, &irq_length, irq_setup[i].addr, irq_setup[i].value);
+        }
+        append(irq_program, &irq_length, 0x78u); /* SEI: IRQ wakes without vector entry. */
+        append(irq_program, &irq_length, 0x9Cu);
+        append(irq_program, &irq_length, 0x91u);
+        append(irq_program, &irq_length, 0xFDu); /* first CPUSLEEP */
+        append(irq_program, &irq_length, 0xA9u);
+        append(irq_program, &irq_length, 0xA5u);
+        append(irq_program, &irq_length, 0x8Du);
+        append(irq_program, &irq_length, 0x00u);
+        append(irq_program, &irq_length, 0x04u); /* wake marker */
+        append(irq_program, &irq_length, 0x9Cu);
+        append(irq_program, &irq_length, 0x91u);
+        append(irq_program, &irq_length, 0xFDu); /* second CPUSLEEP */
+        const uint16_t irq_loop = (uint16_t)(0x0200u + (uint16_t)irq_length);
+        append(irq_program, &irq_length, 0x4Cu);
+        append(irq_program, &irq_length, (uint8_t)irq_loop);
+        append(irq_program, &irq_length, (uint8_t)(irq_loop >> 8));
+        const uint32_t previous_policy = test_timing_policy;
+        test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+        suzy_live_machine irq = load_guest_program(LYNX_PROFILE_LYNX1, irq_program, irq_length);
+        test_timing_policy = previous_policy;
+        if (irq.machine != NULL)
+            fault_install_cycle_scb(irq.machine, 0x0300u);
+        const bool irq_woke = fault_wait_for_write(irq.machine, 0x0400u, 0xA5u, 1000u);
+        bool reslept = false;
+        if (irq_woke && irq.machine != NULL)
+        {
+            irq.machine->timer_bank.pending = 0u;
+            irq.machine->wake_pending = 0u;
+            if (irq.machine->sprite.busy == 0u)
+            {
+                irq.machine->sprite.busy = 1u;
+                irq.machine->sprite.bus_enabled = 1u;
+                irq.machine->sprite.phase = 1u;
+                irq.machine->sprite.scb = 0x0300u;
+                irq.machine->sprite.scb_length = 11u;
+            }
+            reslept = fault_wait_for_write(irq.machine, 0xFD91u, 0u, 100u) &&
+                      irq.machine->sprite.cpu_sleeping == 1u;
+        }
+        CHECK_NAMED(irq_woke && reslept, "suzy.fault.phase9.irq-wake-and-re-sleep");
+        destroy_live_machine(&irq);
+    }
+
+    if (RUN_PHASE9("pending_irq_i_set"))
+    {
+        uint8_t sleep_program[16];
+        size_t sleep_length = 0u;
+        append(sleep_program, &sleep_length, 0x9Cu);
+        append(sleep_program, &sleep_length, 0x91u);
+        append(sleep_program, &sleep_length, 0xFDu);
+        append(sleep_program, &sleep_length, 0x4Cu);
+        append(sleep_program, &sleep_length, 0x05u);
+        append(sleep_program, &sleep_length, 0x02u);
+        const uint32_t sleep_policy = test_timing_policy;
+        test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+        suzy_live_machine pending =
+            load_guest_program(LYNX_PROFILE_LYNX1, sleep_program, sleep_length);
+        test_timing_policy = sleep_policy;
+        if (pending.machine != NULL)
+        {
+            fault_install_cycle_scb(pending.machine, 0x0300u);
+            pending.machine->sprite.busy = 1u;
+            pending.machine->sprite.bus_enabled = 1u;
+            pending.machine->sprite.phase = 1u;
+            pending.machine->sprite.scb = 0x0300u;
+            pending.machine->sprite.scb_length = 11u;
+            pending.machine->cpu.p = (uint8_t)(pending.machine->cpu.p | 0x04u);
+            pending.machine->timer_bank.pending = 1u;
+            pending.machine->wake_pending = 1u;
+        }
+        const bool pending_write = fault_wait_for_write(pending.machine, 0xFD91u, 0u, 100u);
+        if (pending.machine != NULL)
+        {
+            pending.machine->sprite.cpu_sleeping = 1u;
+            (void)lynx__machine_set_bus_hold(pending.machine, pending.machine->bus_hold);
+        }
+        CHECK_NAMED(pending_write && pending.machine != NULL &&
+                        pending.machine->sprite.cpu_sleeping == 0u &&
+                        pending.machine->timer_bank.pending == 1u &&
+                        (pending.machine->cpu.p & 0x04u) != 0u,
+                    "suzy.fault.phase9.pending-irq-with-I-set-blocks-sleep");
+        destroy_live_machine(&pending);
+    }
+
+    if (RUN_PHASE9("idle_sleep"))
+    {
+        uint8_t idle_program[16];
+        size_t idle_length = 0u;
+        append(idle_program, &idle_length, 0x78u);
+        append(idle_program, &idle_length, 0x9Cu);
+        append(idle_program, &idle_length, 0x91u);
+        append(idle_program, &idle_length, 0xFDu);
+        const uint32_t idle_policy = test_timing_policy;
+        test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+        suzy_live_machine idle = load_guest_program(LYNX_PROFILE_LYNX1, idle_program, idle_length);
+        test_timing_policy = idle_policy;
+        if (idle.machine != NULL)
+            idle.machine->sprite.bus_enabled = 1u;
+        const bool idle_write = fault_wait_for_write(idle.machine, 0xFD91u, 0u, 100u);
+        CHECK_NAMED(idle_write && idle.machine != NULL && idle.machine->sprite.cpu_sleeping == 0u,
+                    "suzy.fault.phase9.idle-sleep-falls-through");
+        destroy_live_machine(&idle);
+    }
+
+    if (RUN_PHASE9("bus_off_sleep"))
+    {
+        uint8_t bus_off_program[16];
+        size_t bus_off_length = 0u;
+        append(bus_off_program, &bus_off_length, 0x78u);
+        append(bus_off_program, &bus_off_length, 0x9Cu);
+        append(bus_off_program, &bus_off_length, 0x91u);
+        append(bus_off_program, &bus_off_length, 0xFDu);
+        const uint32_t bus_off_policy = test_timing_policy;
+        test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+        suzy_live_machine bus_off =
+            load_guest_program(LYNX_PROFILE_LYNX1, bus_off_program, bus_off_length);
+        test_timing_policy = bus_off_policy;
+        if (bus_off.machine != NULL)
+        {
+            fault_install_cycle_scb(bus_off.machine, 0x0300u);
+            bus_off.machine->sprite.busy = 1u;
+            bus_off.machine->sprite.bus_enabled = 0u;
+            bus_off.machine->sprite.phase = 1u;
+            bus_off.machine->sprite.scb = 0x0300u;
+            bus_off.machine->sprite.scb_length = 11u;
+        }
+        const bool bus_off_write = fault_wait_for_write(bus_off.machine, 0xFD91u, 0u, 100u);
+        CHECK_NAMED(bus_off_write && bus_off.machine != NULL &&
+                        bus_off.machine->sprite.cpu_sleeping == 0u,
+                    "suzy.fault.phase9.bus-off-sleep-falls-through");
+        destroy_live_machine(&bus_off);
+    }
+#undef RUN_PHASE9
+    if (selected != NULL && strcmp(selected, "launch_busy") != 0 &&
+        strcmp(selected, "sprgo_clear") != 0 && strcmp(selected, "stop_boundary") != 0 &&
+        strcmp(selected, "bus_off_pause") != 0 && strcmp(selected, "done_sticky") != 0 &&
+        strcmp(selected, "ack_value") != 0 && strcmp(selected, "irq_wake_resleep") != 0 &&
+        strcmp(selected, "pending_irq_i_set") != 0 && strcmp(selected, "idle_sleep") != 0 &&
+        strcmp(selected, "bus_off_sleep") != 0)
+    {
+        fprintf(stderr, "unknown phase-9 fault control '%s'\n", selected);
+        return 2;
+    }
+    return check_failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2 || argv[1] == NULL || argv[1][0] == '\0') {
+    if (argc != 2 || argv[1] == NULL || argv[1][0] == '\0')
+    {
         fprintf(stderr, "usage: lynx-test-suzy <case>\n");
         return 2;
+    }
+    const char *phase9_selected = NULL;
+    if (strncmp(argv[1], "fault_phase9_", 13u) == 0)
+    {
+        phase9_selected = argv[1] + 13u;
     }
     if (strcmp(argv[1], "tracer") != 0 && strcmp(argv[1], "snapshot_tracer") != 0 &&
         strcmp(argv[1], "arithmetic") != 0 && strcmp(argv[1], "flags") != 0 &&
         strcmp(argv[1], "registers") != 0 && strcmp(argv[1], "lifecycle") != 0 &&
-        strcmp(argv[1], "snapshot_refusal") != 0 &&
-        strcmp(argv[1], "fault_decoder") != 0 && strcmp(argv[1], "fault_result") != 0 &&
-        strcmp(argv[1], "fault_completion") != 0 && strcmp(argv[1], "fault_snapshot") != 0 &&
-        strcmp(argv[1], "reset_load") != 0 && strcmp(argv[1], "coarse_deadline") != 0 &&
-        strcmp(argv[1], "busy_wait") != 0 && strcmp(argv[1], "fault_wait") != 0) {
+        strcmp(argv[1], "snapshot_refusal") != 0 && strcmp(argv[1], "fault_decoder") != 0 &&
+        strcmp(argv[1], "fault_result") != 0 && strcmp(argv[1], "fault_completion") != 0 &&
+        strcmp(argv[1], "fault_snapshot") != 0 && strcmp(argv[1], "reset_load") != 0 &&
+        strcmp(argv[1], "coarse_deadline") != 0 && strcmp(argv[1], "busy_wait") != 0 &&
+        strcmp(argv[1], "fault_wait") != 0 && strcmp(argv[1], "fault_phase9") != 0 &&
+        phase9_selected == NULL)
+    {
         fprintf(stderr, "lynx-test-suzy: unknown case '%s'\n", argv[1]);
         return 2;
     }
     printf("TAP version 13\n1..1\n");
     int result = 0;
-    if (strcmp(argv[1], "snapshot_tracer") == 0) result = case_snapshot_tracer();
-    else if (strcmp(argv[1], "arithmetic") == 0) result = case_arithmetic();
+    if (strcmp(argv[1], "snapshot_tracer") == 0)
+        result = case_snapshot_tracer();
+    else if (strcmp(argv[1], "arithmetic") == 0)
+        result = case_arithmetic();
     else if (strcmp(argv[1], "flags") == 0) result = case_flags();
     else if (strcmp(argv[1], "registers") == 0) result = case_registers();
     else if (strcmp(argv[1], "lifecycle") == 0) result = case_lifecycle();
@@ -3838,6 +4172,8 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "coarse_deadline") == 0) result = case_coarse_deadline();
     else if (strcmp(argv[1], "busy_wait") == 0) result = case_busy_wait();
     else if (strcmp(argv[1], "fault_wait") == 0) result = case_fault_wait();
+    else if (strcmp(argv[1], "fault_phase9") == 0) result = case_fault_phase9(NULL);
+    else if (phase9_selected != NULL) result = case_fault_phase9(phase9_selected);
     else result = case_tracer();
     printf("%s 1 - suzy.%s\n", result == 0 ? "ok" : "not ok", argv[1]);
     return result;
