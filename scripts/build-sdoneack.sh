@@ -9,6 +9,7 @@ SUITES_DIR=$ROOT/build/pins/lynx-tests
 WRAPPER=$ROOT/fixtures/suites/sdoneack-wrapper.s
 MANIFEST=$ROOT/fixtures/manifests/sdoneack-tests.manifest
 LAYOUT=$ROOT/fixtures/suites/bll.cfg
+ORACLE_SCRIPT=$ROOT/scripts/generate-sdoneack-oracle.sh
 MODE=
 OUT_ARG=
 CREATED_OUT=0
@@ -162,7 +163,7 @@ expect_record() {
 validate_build_record() {
   if ! awk -F= '
     BEGIN {
-      required = "format lynx_tests_version lynx_tests_revision lynx_tests_pin lynx_archive_url lynx_main_sha256 lynx_assembly_sha256 lynx_shared_sprites_sha256 license_sha256 cc65_pin cc65_revision cc65_archive_url cc65_build_record_sha256 cc65_build_files_sha256 ca65_tool_sha256 ld65_tool_sha256 lynx_include_sha256 wrapper_sha256 linker_layout_sha256 manifest_sha256 fixture_notice_sha256 builder_sha256 object_sha256 labels_sha256 notice_sha256"
+      required = "format lynx_tests_version lynx_tests_revision lynx_tests_pin lynx_archive_url lynx_main_sha256 lynx_assembly_sha256 lynx_shared_sprites_sha256 license_sha256 cc65_pin cc65_revision cc65_archive_url cc65_build_record_sha256 cc65_build_files_sha256 ca65_tool_sha256 ld65_tool_sha256 lynx_include_sha256 wrapper_sha256 linker_layout_sha256 manifest_sha256 fixture_notice_sha256 builder_sha256 oracle_script_sha256 oracle_sha256 object_sha256 labels_sha256 notice_sha256"
       expected = split(required, keys, " ")
       for (i = 1; i <= expected; i++) known[keys[i]] = 1
     }
@@ -264,6 +265,7 @@ verify_inputs() {
   MANIFEST_SHA=$(sha256 "$MANIFEST")
   FIXTURE_NOTICE_SHA=$(sha256 "$ROOT/fixtures/suites/NOTICE")
   BUILDER_SHA=$(sha256 "$ROOT/scripts/build-sdoneack.sh")
+  ORACLE_SCRIPT_SHA=$(sha256 "$ORACLE_SCRIPT")
   expect_manifest sha256 "$ASM_SHA"
   expect_manifest wrapper_sha256 "$WRAPPER_SHA"
   expect_manifest revision "$LYNX_REVISION (archive SHA-256 $LYNX_PIN)"
@@ -370,7 +372,7 @@ if [ "$MODE" = verify ]; then
     printf 'sdoneack build: build record missing or aliased\n' >&2
     exit 1
   }
-  for relative in sdoneack.bll sdoneack.lbl sdoneack-tests.manifest NOTICE; do
+  for relative in sdoneack.bll sdoneack.lbl sdoneack-tests.manifest sdoneack.oracle NOTICE; do
     [ -f "$OUT/$relative" ] && [ ! -L "$OUT/$relative" ] || {
       printf 'sdoneack build: output artifact missing or aliased: %s\n' "$relative" >&2
       exit 1
@@ -379,7 +381,7 @@ if [ "$MODE" = verify ]; then
   for artifact in "$OUT"/*; do
     [ -e "$artifact" ] || continue
     case "${artifact##*/}" in
-      build-record.txt|sdoneack.bll|sdoneack.lbl|sdoneack-tests.manifest|NOTICE) ;;
+      build-record.txt|sdoneack.bll|sdoneack.lbl|sdoneack-tests.manifest|sdoneack.oracle|NOTICE) ;;
       *) printf 'sdoneack build: unexpected stale artifact: %s\n' "${artifact##*/}" >&2; exit 1 ;;
     esac
   done
@@ -391,9 +393,10 @@ if [ "$MODE" = verify ]; then
     printf 'sdoneack build: copied fixture manifest mismatch\n' >&2
     exit 1
   }
+  sh "$ORACLE_SCRIPT" --verify "$OUT/sdoneack.oracle"
   validate_build_record
   validate_artifacts "$OUT"
-  expect_record format 1
+  expect_record format 2
   expect_record lynx_tests_version "$LYNX_VERSION"
   expect_record lynx_tests_revision "$LYNX_REVISION"
   expect_record lynx_tests_pin "$LYNX_PIN"
@@ -415,12 +418,14 @@ if [ "$MODE" = verify ]; then
   expect_record manifest_sha256 "$MANIFEST_SHA"
   expect_record fixture_notice_sha256 "$FIXTURE_NOTICE_SHA"
   expect_record builder_sha256 "$BUILDER_SHA"
+  expect_record oracle_script_sha256 "$ORACLE_SCRIPT_SHA"
+  expect_record oracle_sha256 "$(sha256 "$OUT/sdoneack.oracle")"
   expect_record object_sha256 "$(sha256 "$OUT/sdoneack.bll")"
   expect_record labels_sha256 "$(sha256 "$OUT/sdoneack.lbl")"
   expect_record notice_sha256 "$(sha256 "$OUT/NOTICE")"
 else
-  for relative in build-record.txt sdoneack-tests.manifest NOTICE sdoneack.bll \
-    sdoneack.lbl sdoneack.o; do
+  for relative in build-record.txt sdoneack-tests.manifest sdoneack.oracle NOTICE \
+    sdoneack.bll sdoneack.lbl sdoneack.o; do
     if [ -e "$OUT/$relative" ] || [ -L "$OUT/$relative" ]; then
       printf 'sdoneack build: refusing to overwrite existing output: %s\n' "$relative" >&2
       exit 1
@@ -454,8 +459,10 @@ else
     printf 'sdoneack build: pinned source or tool changed while assembling\n' >&2
     exit 1
   fi
+  sh "$ORACLE_SCRIPT" --out "$OUT/sdoneack.oracle"
+  sh "$ORACLE_SCRIPT" --verify "$OUT/sdoneack.oracle"
   {
-    printf 'format=1\n'
+    printf 'format=2\n'
     printf 'lynx_tests_version=%s\n' "$LYNX_VERSION"
     printf 'lynx_tests_revision=%s\n' "$LYNX_REVISION"
     printf 'lynx_tests_pin=%s\n' "$LYNX_PIN"
@@ -477,6 +484,8 @@ else
     printf 'manifest_sha256=%s\n' "$MANIFEST_SHA"
     printf 'fixture_notice_sha256=%s\n' "$FIXTURE_NOTICE_SHA"
     printf 'builder_sha256=%s\n' "$BUILDER_SHA"
+    printf 'oracle_script_sha256=%s\n' "$ORACLE_SCRIPT_SHA"
+    printf 'oracle_sha256=%s\n' "$(sha256 "$OUT/sdoneack.oracle")"
     printf 'object_sha256=%s\n' "$(sha256 "$OUT/sdoneack.bll")"
     printf 'labels_sha256=%s\n' "$(sha256 "$OUT/sdoneack.lbl")"
     printf 'notice_sha256=%s\n' "$(sha256 "$OUT/NOTICE")"
@@ -486,4 +495,4 @@ fi
 
 trap - EXIT HUP INT TERM
 CREATED_OUT=0
-printf 'sdoneack build: verified pinned BLL, direct return, result span, source identities and MIT notice\n'
+printf 'sdoneack build: verified pinned BLL, source oracle, direct return, result span and MIT notice\n'
