@@ -18,6 +18,8 @@
    public content format and can only be selected by the test adapter below. */
 #define LYNX__CONTENT_TEST_FLAT 1u
 enum {
+    SUZY_SPRINIT = 0xFC83u,
+    SUZY_BUS_ENABLE = 0xFC90u,
     SUZY_SPRGO = 0xFC91u,
     SUZY_SPRSYS = 0xFC92u,
     SUZY_SPRSYS_NO_COLLIDE = 0x20u,
@@ -140,9 +142,16 @@ static void machine_set_guest_tick_after_device(struct lynx_machine *m, uint64_t
 
 static void machine_update_wake_request(struct lynx_machine *m)
 {
+    const bool was_sleeping = m->sprite.cpu_sleeping != 0u;
     m->wake_pending = m->timer_bank.pending != 0u ||
                        lynx__uart_irq_pending(m) != 0u ? 1u : 0u;
-    if (m->wake_pending != 0u) m->sprite.cpu_sleeping = 0u;
+    if (m->wake_pending != 0u) {
+        m->sprite.cpu_sleeping = 0u;
+        if (was_sleeping) {
+            lynx__cpu_poll_irq_wake(&m->cpu, lynx__cpu_table(m->cpu.profile),
+                                    (uint8_t)LYNX__LINE_IRQ);
+        }
+    }
 }
 
 void lynx__power_on(lynx_machine *m)
@@ -519,62 +528,61 @@ static void sprite_begin(struct lynx_machine *m, uint8_t mode)
     if (start == 0u) sprite_finish(m, true);
 }
 
-static bool suzy_sprite_control_available(const lynx_machine *m, uint16_t addr)
+static bool suzy_sprite_control_write_available(const lynx_machine *m, uint16_t addr)
 {
-    return suzy_policy_enabled(m) && (addr == 0xFC90u || addr == SUZY_SPRGO);
-}
-
-static uint8_t suzy_sprite_control_peek(const lynx_machine *m, uint16_t addr)
-{
-    if (addr == 0xFC90u) return m->sprite.bus_enabled;
-    if (addr == SUZY_SPRGO) return m->sprite.busy != 0u ? 1u : 0u;
-    return 0u;
+    return suzy_policy_enabled(m) &&
+           (addr == SUZY_SPRINIT || addr == SUZY_BUS_ENABLE || addr == SUZY_SPRGO);
 }
 
 static bool suzy_sprite_control_write(struct lynx_machine *m, uint16_t addr,
                                       uint8_t value)
 {
-    if (!suzy_sprite_control_available(m, addr)) return false;
-    if (addr == 0xFC90u) {
+    if (!suzy_sprite_control_write_available(m, addr)) return false;
+    if (addr == SUZY_SPRINIT) {
+        m->sprite.sprinit = value;
+        return true;
+    }
+    if (addr == SUZY_BUS_ENABLE) {
         if (value > 1u) return false;
         m->sprite.bus_enabled = value;
         return true;
     }
-    if (value == 0u) {
-        sprite_finish(m, false);
-        return true;
+    if ((value & (uint8_t)~0x05u) != 0u) return false;
+    /* Either state of SPRGO bit zero clears a queued stop request. A zero
+       value also forces off the currently running sprite engine without
+       latching completion, matching the hardware register contract. */
+    m->sprite.stop_requested = 0u;
+    if ((value & 0x01u) != 0u) {
+        sprite_begin(m, value);
+    } else {
+        m->sprite.latched_mode_bits = (uint8_t)(value & 0x04u);
+        if (m->sprite.busy != 0u) sprite_finish(m, false);
     }
-    if (value != 1u && value != 5u) return false;
-    sprite_begin(m, value);
     return true;
 }
 
-static bool mikey_control_available(const lynx_machine *m, uint16_t addr)
+static bool mikey_control_write_available(const lynx_machine *m, uint16_t addr)
 {
     return suzy_policy_enabled(m) && (addr == 0xFD90u || addr == 0xFD91u);
-}
-
-static uint8_t mikey_control_peek(const lynx_machine *m, uint16_t addr)
-{
-    if (addr == 0xFD90u) return m->sprite.done_pending;
-    if (addr == 0xFD91u) return m->sprite.cpu_sleeping;
-    return 0u;
 }
 
 static bool mikey_control_write(struct lynx_machine *m, uint16_t addr,
                                 uint8_t value)
 {
-    (void)value;
-    if (!mikey_control_available(m, addr)) return false;
+    if (!mikey_control_write_available(m, addr)) return false;
     if (addr == 0xFD90u) {
         /* SDONEACK ignores its data and only clears the sticky completion. */
         m->sprite.done_pending = 0u;
         return true;
     }
-    /* A pending IRQ or an unacknowledged completion prevents the sleep latch
-       from taking effect. IRQ wake is independent of CPU I and done state. */
-    m->sprite.cpu_sleeping =
-        (m->wake_pending == 0u && m->sprite.done_pending == 0u) ? 1u : 0u;
+    /* CPUSLEEP is a zero-write request. Sleep only while Suzy can actually
+       make progress; pending IRQ and unacknowledged completion wake the CPU
+       independently of the CPU I flag. */
+    if (value == 0u) {
+        m->sprite.cpu_sleeping =
+            (m->sprite.busy != 0u && m->sprite.bus_enabled != 0u &&
+             m->wake_pending == 0u && m->sprite.done_pending == 0u) ? 1u : 0u;
+    }
     return true;
 }
 
@@ -720,7 +728,7 @@ static bool suzy_system_write(struct lynx_machine *m, uint8_t value)
         m->sprite.collision_inhibit =
             (value & SUZY_SPRSYS_NO_COLLIDE) != 0u ? 1u : 0u;
         m->sprite.latched_mode_bits = (uint8_t)(value & SUZY_SPRSYS_VSTRETCH);
-        m->sprite.stop_requested = (value & SUZY_SPRSYS_STOP) != 0u ? 1u : 0u;
+        if ((value & SUZY_SPRSYS_STOP) != 0u) m->sprite.stop_requested = 1u;
     }
     if ((value & 0x04u) != 0u) {
         m->suzy.unsafe = 0u;
@@ -759,10 +767,6 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         *result = m->ram[addr];
         return true;
     case LYNX__BUS_ROUTE_MIKEY:
-        if (mikey_control_available(m, addr)) {
-            *result = mikey_control_peek(m, addr);
-            return true;
-        }
         if (lynx__video_available(addr)) {
             *result = lynx__video_peek(&m->video, addr);
             return true;
@@ -786,10 +790,6 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
     case LYNX__BUS_ROUTE_SUZY:
         if (addr == SUZY_SPRSYS) {
             *result = suzy_system_peek(m);
-            return true;
-        }
-        if (suzy_sprite_control_available(m, addr)) {
-            *result = suzy_sprite_control_peek(m, addr);
             return true;
         }
         if (lynx__input_available(addr)) {
@@ -824,13 +824,16 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
         return true;
     }
     if (route == LYNX__BUS_ROUTE_MIKEY) {
-        return mikey_control_available(m, addr) || lynx__timer_available(addr) ||
+        return (((flags & LYNX__CF_WRITE) != 0u) &&
+                mikey_control_write_available(m, addr)) || lynx__timer_available(addr) ||
                lynx__video_available(addr) ||
                lynx__audio_available(addr) || lynx__uart_available(m, addr);
     }
     if (route == LYNX__BUS_ROUTE_SUZY) {
-        return suzy_sprite_control_available(m, addr) || lynx__input_available(addr) ||
-               lynx__suzy_available(addr);
+        return addr == SUZY_SPRSYS ||
+               (((flags & LYNX__CF_WRITE) != 0u) &&
+                suzy_sprite_control_write_available(m, addr)) ||
+               lynx__input_available(addr) || lynx__suzy_available(addr);
     }
     return route == LYNX__BUS_ROUTE_MAPCTL &&
            ((flags & LYNX__CF_WRITE) != 0u || mapctl_read_available(m));
@@ -875,7 +878,8 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         *result = data;
         return true;
     case LYNX__BUS_ROUTE_MIKEY:
-        if (!mikey_control_available(m, addr) && !lynx__timer_available(addr) &&
+        if (!(write && mikey_control_write_available(m, addr)) &&
+            !lynx__timer_available(addr) &&
             !lynx__video_available(addr) &&
             !lynx__audio_available(addr) && !lynx__uart_available(m, addr)) {
             return false;
@@ -913,13 +917,9 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
             }
             return true;
         }
-        if (mikey_control_available(m, addr)) {
-            if (write) {
-                if (!mikey_control_write(m, addr, data)) return false;
-                *result = data;
-            } else {
-                *result = mikey_control_peek(m, addr);
-            }
+        if (write && mikey_control_write_available(m, addr)) {
+            if (!mikey_control_write(m, addr, data)) return false;
+            *result = data;
             return true;
         }
         if (write) {
@@ -951,13 +951,9 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
             }
             return true;
         }
-        if (suzy_sprite_control_available(m, addr)) {
-            if (write) {
-                if (!suzy_sprite_control_write(m, addr, data)) return false;
-                *result = data;
-            } else {
-                *result = suzy_sprite_control_peek(m, addr);
-            }
+        if (write && suzy_sprite_control_write_available(m, addr)) {
+            if (!suzy_sprite_control_write(m, addr, data)) return false;
+            *result = data;
             return true;
         }
         if (lynx__input_available(addr)) {
@@ -1692,12 +1688,12 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         const lynx__bus_route route = lynx__bus_decode(m->mapctl, current);
         if (route != LYNX__BUS_ROUTE_RAM &&
             !((route == LYNX__BUS_ROUTE_MIKEY &&
-               (mikey_control_available(m, current) || lynx__timer_available(current) ||
+               (lynx__timer_available(current) ||
                 lynx__video_available(current) ||
                 lynx__audio_available(current) || lynx__uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
-               (suzy_sprite_control_available(m, current) ||
-                lynx__input_available(current) || lynx__suzy_available(current))) ||
+               (current == SUZY_SPRSYS || lynx__input_available(current) ||
+                lynx__suzy_available(current))) ||
               (route == LYNX__BUS_ROUTE_MAPCTL && mapctl_read_available(m)))) {
             return LYNX_ERR_UNAVAILABLE;
         }
@@ -1713,15 +1709,11 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         } else if (route == LYNX__BUS_ROUTE_SUZY) {
             if (current == SUZY_SPRSYS) {
                 out[i] = suzy_system_peek(m);
-            } else if (suzy_sprite_control_available(m, current)) {
-                out[i] = suzy_sprite_control_peek(m, current);
             } else if (lynx__input_available(current)) {
                 out[i] = lynx__input_peek(&m->video, current);
             } else {
                 out[i] = lynx__suzy_peek(&m->suzy, current);
             }
-        } else if (mikey_control_available(m, current)) {
-            out[i] = mikey_control_peek(m, current);
         } else if (lynx__video_available(current)) {
             out[i] = lynx__video_peek(&m->video, current);
         } else if (lynx__audio_available(current)) {

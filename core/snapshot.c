@@ -503,7 +503,7 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         s->pending_pixel_value != 0u || s->collision_data != 0u ||
         s->collision_mask != 0u || s->pending_pixel_address != 0u ||
         s->pending_collision_address != 0u || s->quadrant_origin_x != 0u ||
-        s->quadrant_origin_y != 0u || s->row_repeat_count != 0u || s->sprinit != 0u ||
+        s->quadrant_origin_y != 0u || s->row_repeat_count != 0u ||
         !bytes_zero(s->pens, sizeof s->pens) ||
         !bytes_zero(s->output_latch, sizeof s->output_latch) ||
         (s->cpu_sleeping != 0u && (irq_pending || s->done_pending != 0u)) ||

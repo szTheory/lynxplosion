@@ -793,6 +793,22 @@ void lynx__cpu_complete(lynx__cpu *c, const lynx__cpu_decode *t, uint8_t data, u
     lynx__cpu_repost(c, t);
 }
 
+void lynx__cpu_poll_irq_wake(lynx__cpu *c, const lynx__cpu_decode *t, uint8_t lines)
+{
+    if (c == NULL || t == NULL || (lines & LYNX__LINE_IRQ) == 0u ||
+        !lynx__cpu_at_boundary(c) || c->req_kind != LYNX__CK_OPCODE) {
+        return;
+    }
+    poll(c, lines);
+    if ((c->flags & (LYNX__CS_IRQ_TAKE | LYNX__CS_NMI_TAKE)) != 0u) {
+        /* Discard the suspended opcode fetch only when the ordinary poll
+           rules actually select an interrupt. A masked IRQ merely wakes the
+           bus request and leaves the guest instruction in program order. */
+        finish(c);
+        lynx__cpu_repost(c, t);
+    }
+}
+
 /* ---- setup and validation ---------------------------------------------- */
 
 void lynx__cpu_start_at(lynx__cpu *c, const lynx__cpu_decode *t, uint16_t pc)

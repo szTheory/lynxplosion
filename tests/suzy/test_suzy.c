@@ -948,6 +948,239 @@ static void check_deadline_case(uint32_t profile, const suzy_write *writes,
     destroy_live_machine(&live);
 }
 
+static bool control_wait_for_guest_write(lynx_machine *machine, uint16_t addr,
+                                         uint8_t value, const char *assertion)
+{
+    CHECK_EQ_U64(lynx_watch_configure(machine, addr, 1u), LYNX_OK);
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    const lynx_status status = lynx_advance(machine, 1000000u, &consumed, &stop);
+    if (status != LYNX_OK || stop != LYNX_STOP_WATCH) {
+        fprintf(stderr, "suzy lifecycle failure: guest did not reach write $%04X (status=%u stop=%u)\n",
+                (unsigned)addr, (unsigned)status, (unsigned)stop);
+        CHECK_NAMED(false, assertion);
+        return false;
+    }
+    lynx_watch_event event;
+    memset(&event, 0, sizeof event);
+    CHECK_EQ_U64(lynx_watch_get(machine, &event), LYNX_OK);
+    const bool matched = event.hit == 1u && event.address == addr && event.value == value;
+    CHECK_NAMED(matched, assertion);
+    return matched;
+}
+
+static void run_suzy_control_transitions(uint32_t profile)
+{
+    static const suzy_write writes[] = {
+        /* One literal SCB row and a terminal quadrant marker. */
+        {0x0300u, 0x00u}, {0x0301u, 0x80u}, {0x0302u, 0x20u},
+        {0x0303u, 0x00u}, {0x0304u, 0x00u},
+        {0x0305u, 0x10u}, {0x0306u, 0x03u},
+        {0x0307u, 0x00u}, {0x0308u, 0x00u},
+        {0x0309u, 0x00u}, {0x030Au, 0x00u},
+        {0x0310u, 0x02u}, {0x0311u, 0xA5u}, {0x0312u, 0x00u},
+        {0xFC10u, 0x00u}, {0xFC11u, 0x03u},
+        {0xFC83u, 0xF3u}, {0xFC92u, 0x20u},
+        /* Launch first with the bus disabled, then start math before any grant. */
+        {0xFC52u, 0x02u}, {0xFC53u, 0x00u}, {0xFC54u, 0x03u},
+        {0xFC91u, 0x01u}, {0xFC55u, 0x00u}, {0x0400u, 0xA1u},
+        {0xFC90u, 0x01u}, {0xFD91u, 0x00u}, {0x0401u, 0xA2u},
+        /* Sticky done makes repeated sleep writes fall through immediately. */
+        {0xFD91u, 0x00u}, {0x0402u, 0xA3u},
+        {0xFD91u, 0x00u}, {0x0403u, 0xA4u},
+        {0xFD90u, 0xA5u}, {0x0404u, 0xA5u},
+        /* Idle sleep must also fall through. */
+        {0xFD91u, 0x00u}, {0x0405u, 0xA6u},
+        /* A bus-off launch stays busy but cannot sleep or make progress. */
+        {0xFC90u, 0x00u}, {0xFC91u, 0x01u},
+        {0xFD91u, 0x00u}, {0x0406u, 0xA7u},
+        {0xFC90u, 0x01u}, {0xFD91u, 0x00u}, {0x0407u, 0xA8u}
+    };
+
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    suzy_live_machine live = load_guest_writes(profile, writes,
+                                                sizeof writes / sizeof writes[0]);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        test_timing_policy = previous_policy;
+        return;
+    }
+
+    static const uint16_t write_only[] = {
+        0xFC83u, 0xFC90u, 0xFC91u, 0xFD90u, 0xFD91u
+    };
+    for (size_t i = 0u; i < sizeof write_only / sizeof write_only[0]; i++) {
+        uint8_t value = 0xA5u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(live.machine, write_only[i], &value, 1u),
+                     LYNX_ERR_UNAVAILABLE);
+        CHECK_EQ_HEX(value, 0xA5u);
+    }
+    uint8_t status = 0u;
+    CHECK_EQ_U64(lynx_read_cpu_memory(live.machine, 0xFC92u, &status, 1u), LYNX_OK);
+
+    /* The math command is watched after SPRGO, so both busy states are seen
+       before either operation completes. */
+    const bool launch_seen = control_wait_for_guest_write(
+        live.machine, 0xFC55u, 0x00u, "suzy.lifecycle.guest-launch-write");
+    CHECK_EQ_U64(live.machine->sprite.sprinit, 0xF3u);
+    CHECK_EQ_U64(live.machine->sprite.bus_enabled, 0u);
+    CHECK_EQ_U64(live.machine->sprite.busy, 1u);
+    CHECK_EQ_U64(live.machine->suzy.operation, 1u);
+    CHECK_NAMED((read_sprsys(live.machine) & 0x81u) == 0x81u,
+                "suzy.lifecycle.math-and-sprite-busy-are-independent");
+
+    size_t snapshot_size = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(live.machine, &snapshot_size), LYNX_OK);
+    uint8_t *snapshot = malloc(snapshot_size);
+    CHECK(snapshot != NULL);
+    if (snapshot != NULL) {
+        size_t written = 0u;
+        CHECK_EQ_U64(lynx_snapshot_save(live.machine, snapshot, snapshot_size, &written),
+                     LYNX_OK);
+        CHECK_EQ_U64(written, snapshot_size);
+        suzy_live_machine restored = load_guest_writes(
+            profile, writes, sizeof writes / sizeof writes[0]);
+        if (restored.machine != NULL) {
+            CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, snapshot_size),
+                         LYNX_OK);
+            CHECK_NAMED(restored.machine->sprite.sprinit == 0xF3u &&
+                        restored.machine->sprite.busy == 1u &&
+                        restored.machine->sprite.bus_enabled == 0u &&
+                        restored.machine->suzy.operation == 1u,
+                        "suzy.lifecycle.v10-restores-launch-and-sprinit");
+        }
+        destroy_live_machine(&restored);
+    }
+    free(snapshot);
+
+    const bool first_done = control_wait_for_guest_write(
+        live.machine, 0x0401u, 0xA2u, "suzy.lifecycle.sleep-until-sprite-done");
+    CHECK_NAMED(first_done && live.machine->sprite.busy == 0u &&
+                live.machine->sprite.done_pending == 1u &&
+                live.machine->sprite.bus_enabled == 1u &&
+                live.machine->sprite.cpu_sleeping == 0u,
+                "suzy.lifecycle.completion-wakes-and-latches-done");
+    CHECK_NAMED(control_wait_for_guest_write(live.machine, 0x0402u, 0xA3u,
+                                             "suzy.lifecycle.done-survives-first-resleep") &&
+                live.machine->sprite.done_pending == 1u &&
+                live.machine->sprite.cpu_sleeping == 0u,
+                "suzy.lifecycle.done-survives-first-resleep");
+    CHECK_NAMED(control_wait_for_guest_write(live.machine, 0x0403u, 0xA4u,
+                                             "suzy.lifecycle.done-survives-second-resleep") &&
+                live.machine->sprite.done_pending == 1u &&
+                live.machine->sprite.cpu_sleeping == 0u,
+                "suzy.lifecycle.done-survives-second-resleep");
+    CHECK_NAMED(control_wait_for_guest_write(live.machine, 0x0404u, 0xA5u,
+                                             "suzy.lifecycle.value-ignored-ack") &&
+                live.machine->sprite.done_pending == 0u &&
+                live.machine->sprite.bus_enabled == 1u &&
+                live.machine->sprite.busy == 0u,
+                "suzy.lifecycle.value-ignored-ack-clears-only-done");
+    CHECK_NAMED(control_wait_for_guest_write(live.machine, 0x0405u, 0xA6u,
+                                             "suzy.lifecycle.idle-sleep-does-not-yield") &&
+                live.machine->sprite.cpu_sleeping == 0u,
+                "suzy.lifecycle.idle-sleep-does-not-yield");
+    CHECK_NAMED(control_wait_for_guest_write(live.machine, 0x0406u, 0xA7u,
+                                             "suzy.lifecycle.bus-off-sleep-does-not-yield") &&
+                live.machine->sprite.busy == 1u &&
+                live.machine->sprite.bus_enabled == 0u &&
+                live.machine->sprite.cpu_sleeping == 0u &&
+                live.machine->sprite.grant_kind == 0u,
+                "suzy.lifecycle.bus-off-sleep-does-not-yield");
+    const uint32_t raw_before_peek = live.machine->sprite.chain_counter;
+    const uint8_t sleep_before_peek = live.machine->sprite.cpu_sleeping;
+    for (size_t i = 0u; i < sizeof write_only / sizeof write_only[0]; i++) {
+        uint8_t value = 0xA5u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(live.machine, write_only[i], &value, 1u),
+                     LYNX_ERR_UNAVAILABLE);
+    }
+    CHECK_NAMED(live.machine->sprite.chain_counter == raw_before_peek &&
+                live.machine->sprite.cpu_sleeping == sleep_before_peek,
+                "suzy.lifecycle.pure-peek-has-no-control-effects");
+    CHECK_NAMED(control_wait_for_guest_write(live.machine, 0x0407u, 0xA8u,
+                                             "suzy.lifecycle.bus-resume-completes") &&
+                live.machine->sprite.busy == 0u &&
+                live.machine->sprite.done_pending == 1u,
+                "suzy.lifecycle.bus-resume-completes");
+    CHECK(launch_seen);
+    destroy_live_machine(&live);
+    test_timing_policy = previous_policy;
+}
+
+static void run_suzy_irq_sleep_wake(uint32_t profile, bool masked)
+{
+    enum { LOAD_ADDRESS = 0x0200u, IRQ_HANDLER = 0x0500u };
+    static const suzy_write setup[] = {
+        {0x0300u, 0x00u}, {0x0301u, 0x80u}, {0x0302u, 0x20u},
+        {0x0303u, 0x00u}, {0x0304u, 0x00u},
+        {0x0305u, 0x10u}, {0x0306u, 0x03u},
+        {0x0307u, 0x00u}, {0x0308u, 0x00u},
+        {0x0309u, 0x00u}, {0x030Au, 0x00u},
+        {0x0310u, 0x02u}, {0x0311u, 0xA5u}, {0x0312u, 0x00u},
+        {0xFC10u, 0x00u}, {0xFC11u, 0x03u},
+        {0xFC83u, 0xF3u}, {0xFC90u, 0x01u}, {0xFC91u, 0x01u},
+        {0xFFF9u, 0x08u}, {0xFFFEu, (uint8_t)IRQ_HANDLER},
+        {0xFFFFu, (uint8_t)(IRQ_HANDLER >> 8)},
+        /* Timer 0's four source-0 counts expire 64 ticks after this write. */
+        {0xFD00u, 0x04u}, {0xFD02u, 0x04u}, {0xFD01u, 0x88u}
+    };
+    uint8_t program[512];
+    size_t length = 0u;
+    for (size_t i = 0u; i < sizeof setup / sizeof setup[0]; i++) {
+        (void)emit_write(program, &length, setup[i].addr, setup[i].value);
+    }
+    append(program, &length, masked ? 0x78u : 0x58u); /* SEI or CLI before sleep. */
+    append(program, &length, 0x9Cu); /* STZ CPUSLEEP */
+    append(program, &length, 0x91u);
+    append(program, &length, 0xFDu);
+    if (masked) {
+        append(program, &length, 0xA9u); append(program, &length, 0x5Au);
+        append(program, &length, 0x8Du); append(program, &length, 0x01u);
+        append(program, &length, 0x04u); /* store wake marker at $0401 */
+    } else {
+        append(program, &length, 0x78u); /* IRQ must enter before this SEI fetch. */
+    }
+    const uint16_t loop = (uint16_t)(LOAD_ADDRESS + (uint16_t)length);
+    append(program, &length, 0x4Cu);
+    append(program, &length, (uint8_t)loop);
+    append(program, &length, (uint8_t)(loop >> 8));
+
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    suzy_live_machine live = load_guest_program(profile, program, length);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        test_timing_policy = previous_policy;
+        return;
+    }
+    static const uint8_t irq_handler[] = {0xA9u, 0xA5u, 0x8Du, 0x00u, 0x04u, 0x40u};
+    memcpy(live.machine->ram + IRQ_HANDLER, irq_handler, sizeof irq_handler);
+
+    const uint16_t marker = masked ? 0x0401u : 0x0400u;
+    const uint8_t marker_value = masked ? 0x5Au : 0xA5u;
+    const bool woke = control_wait_for_guest_write(
+        live.machine, marker, marker_value,
+        masked ? "suzy.lifecycle.masked-irq-wakes-without-vector" :
+                 "suzy.lifecycle.unmasked-irq-enters-before-sei");
+    if (masked) {
+        CHECK_NAMED(woke && live.machine->sprite.cpu_sleeping == 0u &&
+                    live.machine->timer_bank.pending != 0u &&
+                    (live.machine->cpu.p & 0x04u) != 0u &&
+                    live.machine->ram[0x0400u] == 0u,
+                    "suzy.lifecycle.masked-irq-wakes-without-vector");
+    } else {
+        CHECK_NAMED(woke && live.machine->sprite.cpu_sleeping == 0u &&
+                    live.machine->timer_bank.pending != 0u &&
+                    live.machine->cpu.pc == IRQ_HANDLER + 5u &&
+                    live.machine->cpu.req_kind == LYNX__CK_OPCODE &&
+                    (live.machine->cpu.p & 0x04u) != 0u,
+                    "suzy.lifecycle.unmasked-irq-enters-before-sei");
+    }
+    destroy_live_machine(&live);
+    test_timing_policy = previous_policy;
+}
+
 static bool bw_step(lynx_machine *machine, uint64_t ticks);
 static bool bw_same(const lynx_machine *a, const lynx_machine *b);
 
@@ -1236,6 +1469,12 @@ static int case_lifecycle(void)
                                 0xFC63u, duration, 0xFC52u, quotient);
         }
     }
+    run_suzy_control_transitions(LYNX_PROFILE_LYNX1);
+    run_suzy_control_transitions(LYNX_PROFILE_LYNX2);
+    run_suzy_irq_sleep_wake(LYNX_PROFILE_LYNX1, false);
+    run_suzy_irq_sleep_wake(LYNX_PROFILE_LYNX2, false);
+    run_suzy_irq_sleep_wake(LYNX_PROFILE_LYNX1, true);
+    run_suzy_irq_sleep_wake(LYNX_PROFILE_LYNX2, true);
     (void)case_completion_read_tie();
     (void)case_reset_load();
     (void)case_busy_backing_refusal();

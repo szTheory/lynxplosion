@@ -152,6 +152,9 @@ void lynx__cpu_start_reset(lynx__cpu *c, const lynx__cpu_decode *t);
    post the next request. */
 void lynx__cpu_complete(lynx__cpu *c, const lynx__cpu_decode *t, uint8_t data, uint8_t lines);
 
+/* A real IRQ wake polls a suspended opcode boundary before its next fetch. */
+void lynx__cpu_poll_irq_wake(lynx__cpu *c, const lynx__cpu_decode *t, uint8_t lines);
+
 bool lynx__cpu_at_boundary(const lynx__cpu *c);
 
 /* True for a state that real execution can reach (snapshot restore gate). */
