@@ -292,6 +292,42 @@ static uint8_t read_sprsys(const lynx_machine *machine)
     return value;
 }
 
+static void compare_public_snapshot_observations(const lynx_machine *left,
+                                                 const lynx_machine *right,
+                                                 const char *name)
+{
+    uint8_t left_digest[32], right_digest[32];
+    CHECK_EQ_U64(lynx_state_digest(left, left_digest), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(right, right_digest), LYNX_OK);
+    CHECK_NAMED(memcmp(left_digest, right_digest, sizeof left_digest) == 0, name);
+
+    for (uint32_t reg = 0u; reg < LYNX_REG_COUNT; reg++) {
+        uint32_t left_value = UINT32_MAX, right_value = UINT32_MAX;
+        CHECK_EQ_U64(lynx_read_register(left, reg, &left_value), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_register(right, reg, &right_value), LYNX_OK);
+        CHECK_NAMED(left_value == right_value, name);
+    }
+
+    uint8_t *left_ram = malloc(LYNX_ADDRESS_SPACE);
+    uint8_t *right_ram = malloc(LYNX_ADDRESS_SPACE);
+    CHECK(left_ram != NULL && right_ram != NULL);
+    if (left_ram != NULL && right_ram != NULL) {
+        CHECK_EQ_U64(lynx_read_memory(left, 0u, left_ram, LYNX_ADDRESS_SPACE), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_memory(right, 0u, right_ram, LYNX_ADDRESS_SPACE), LYNX_OK);
+        CHECK_NAMED(memcmp(left_ram, right_ram, LYNX_ADDRESS_SPACE) == 0, name);
+    }
+    free(left_ram);
+    free(right_ram);
+}
+
+static bool scaled_sleep_row_checkpoint(const lynx_machine *machine)
+{
+    const lynx__sprite_state *sprite = &machine->sprite;
+    return sprite->busy != 0u && sprite->cpu_sleeping != 0u &&
+           sprite->phase == 4u && sprite->grant_kind == 2u && sprite->row == 1u &&
+           sprite->source == 0x0002u;
+}
+
 static void run_snapshot_profile(uint32_t profile)
 {
     uint8_t object[138];
@@ -499,10 +535,14 @@ static void run_suzy_sprite_tracer(uint32_t profile)
         CHECK_EQ_U64(status, LYNX_OK);
         CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
         CHECK_EQ_U64(consumed, 1u);
-        found_in_flight = source.machine->sprite.grant_kind != 0u;
+        found_in_flight = source.machine->sprite.grant_kind == 1u;
     }
-    CHECK_NAMED(found_in_flight,
-                "suzy.tracer guest reaches a resumable raw-RAM grant");
+    CHECK_NAMED(found_in_flight && source.machine->sprite.grant_addr != 0u &&
+                source.machine->sprite.grant_release_tick ==
+                    source.machine->sprite.grant_start_tick + 5u &&
+                source.machine->guest_ticks >= source.machine->sprite.grant_start_tick &&
+                source.machine->guest_ticks < source.machine->sprite.grant_release_tick,
+                "suzy.tracer guest reaches a live five-tick raw-RAM grant");
     CHECK_EQ_U64(source.machine->cfg.timing_policy, LYNX_TIMING_POLICY_SUZY1);
     CHECK_EQ_U64(source.machine->video.timing_policy,
                  LYNX_TIMING_POLICY_VIDEO_POLICY2);
@@ -531,6 +571,12 @@ static void run_suzy_sprite_tracer(uint32_t profile)
                                                snapshot_size), LYNX_OK);
             CHECK_EQ_U64(restored.machine->sprite.grant_kind,
                          source.machine->sprite.grant_kind);
+            CHECK_EQ_U64(restored.machine->sprite.grant_addr,
+                         source.machine->sprite.grant_addr);
+            CHECK_EQ_U64(restored.machine->sprite.grant_start_tick,
+                         source.machine->sprite.grant_start_tick);
+            CHECK_EQ_U64(restored.machine->sprite.grant_release_tick,
+                         source.machine->sprite.grant_release_tick);
             uint8_t source_digest[32], restored_digest[32];
             CHECK_EQ_U64(lynx_state_digest(source.machine, source_digest), LYNX_OK);
             CHECK_EQ_U64(lynx_state_digest(restored.machine, restored_digest), LYNX_OK);
@@ -644,6 +690,8 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
     CHECK_NAMED(found_scaled_grant,
                 "suzy.tracer.scaled-literal-row-prices-wrapped-raw-ram-work");
     if (found_scaled_grant) {
+        CHECK_NAMED(scaled_sleep_row_checkpoint(source.machine),
+                    "suzy.tracer.sleeping-scaled-row-grant-is-reachable");
         CHECK_NAMED(source.machine->sprite.scb_length == 15u &&
                     source.machine->sprite.horizontal_scale == 0x0200u &&
                     source.machine->sprite.vertical_scale == 0x0300u,
@@ -663,27 +711,104 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
             CHECK_EQ_U64(lynx_snapshot_save(source.machine, snapshot, snapshot_size,
                                             &written), LYNX_OK);
             CHECK_EQ_U64(written, snapshot_size);
+
+            /* A watched launch is a host-only observation. Catch it through the
+               public write-watch seam, then bring the guest to the same sleeping,
+               in-flight row tick as the checkpoint above. */
+            suzy_live_machine watched = load_scaled_sprite_guest(
+                profile, 0x0200u, 0x0300u, rows, sizeof rows);
+            if (watched.machine != NULL) {
+                CHECK_EQ_U64(lynx_watch_configure(watched.machine, 0xFC91u, 1u), LYNX_OK);
+                bool watch_hit = false;
+                for (uint32_t step = 0u; step < 5000u && !watch_hit; step++) {
+                    uint64_t one_tick = 0u;
+                    lynx_stop_reason watch_stop = LYNX_STOP_UNAVAILABLE;
+                    CHECK_EQ_U64(lynx_advance(watched.machine, 1u, &one_tick,
+                                              &watch_stop), LYNX_OK);
+                    CHECK_EQ_U64(one_tick, 1u);
+                    if (watch_stop == LYNX_STOP_WATCH) {
+                        lynx_watch_event event;
+                        memset(&event, 0, sizeof event);
+                        CHECK_EQ_U64(lynx_watch_get(watched.machine, &event), LYNX_OK);
+                        CHECK_EQ_U64(event.hit, 1u);
+                        CHECK_EQ_U64(event.address, 0xFC91u);
+                        watch_hit = true;
+                    } else {
+                        CHECK_EQ_U64(watch_stop, LYNX_STOP_BUDGET);
+                    }
+                }
+                CHECK_NAMED(watch_hit, "suzy.tracer.snapshot-watch-observes-launch-write");
+                CHECK_EQ_U64(lynx_watch_clear(watched.machine), LYNX_OK);
+                while (watched.machine->guest_ticks < source.machine->guest_ticks) {
+                    uint64_t one_tick = 0u;
+                    lynx_stop_reason watch_stop = LYNX_STOP_UNAVAILABLE;
+                    CHECK_EQ_U64(lynx_advance(watched.machine, 1u, &one_tick,
+                                              &watch_stop), LYNX_OK);
+                    CHECK_EQ_U64(watch_stop, LYNX_STOP_BUDGET);
+                    CHECK_EQ_U64(one_tick, 1u);
+                }
+                CHECK_EQ_U64(watched.machine->guest_ticks, source.machine->guest_ticks);
+                CHECK_NAMED(scaled_sleep_row_checkpoint(watched.machine),
+                            "suzy.tracer.watched-path-reaches-common-row-tick");
+                compare_public_snapshot_observations(
+                    source.machine, watched.machine,
+                    "suzy.tracer.watched-and-unwatched-common-tick");
+            }
+
             suzy_live_machine restored = load_scaled_sprite_guest(
                 profile, 0x0200u, 0x0300u, rows, sizeof rows);
             if (restored.machine != NULL) {
                 CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot,
                                                    snapshot_size), LYNX_OK);
+                CHECK_NAMED(scaled_sleep_row_checkpoint(restored.machine),
+                            "suzy.tracer.restore-keeps-sleeping-row-grant");
+                CHECK_EQ_U64(restored.machine->sprite.grant_kind,
+                             source.machine->sprite.grant_kind);
+                CHECK_EQ_U64(restored.machine->sprite.grant_addr,
+                             source.machine->sprite.grant_addr);
+                CHECK_EQ_U64(restored.machine->sprite.grant_start_tick,
+                             source.machine->sprite.grant_start_tick);
+                CHECK_EQ_U64(restored.machine->sprite.grant_release_tick,
+                             source.machine->sprite.grant_release_tick);
+                compare_public_snapshot_observations(
+                    source.machine, restored.machine,
+                    "suzy.tracer.restored-and-source-common-checkpoint");
+
+                /* Repeat the restore through fresh storage so the saved record is
+                   independently reusable and never depends on prior application. */
+                suzy_live_machine repeated = load_scaled_sprite_guest(
+                    profile, 0x0200u, 0x0300u, rows, sizeof rows);
+                if (repeated.machine != NULL) {
+                    CHECK_EQ_U64(lynx_snapshot_restore(repeated.machine, snapshot,
+                                                       snapshot_size), LYNX_OK);
+                    compare_public_snapshot_observations(
+                        restored.machine, repeated.machine,
+                        "suzy.tracer.repeated-fresh-restore-equals-first");
+                }
+
                 uint64_t source_consumed = 0u;
                 uint64_t restored_consumed = 0u;
                 lynx_stop_reason source_stop = LYNX_STOP_UNAVAILABLE;
                 lynx_stop_reason restored_stop = LYNX_STOP_UNAVAILABLE;
                 CHECK_EQ_U64(lynx_advance(source.machine, 2000u, &source_consumed,
                                           &source_stop), LYNX_OK);
-                for (uint32_t slice = 0u; slice < 2000u; slice++) {
-                    uint64_t one_tick = 0u;
-                    CHECK_EQ_U64(lynx_advance(restored.machine, 1u, &one_tick,
-                                              &restored_stop), LYNX_OK);
-                    CHECK_EQ_U64(one_tick, 1u);
-                    restored_consumed += one_tick;
+                static const uint8_t slice_sizes[] = {1u, 3u, 2u, 7u, 1u, 5u};
+                uint64_t remaining = 2000u;
+                size_t slice_index = 0u;
+                while (remaining != 0u) {
+                    uint64_t chunk = slice_sizes[slice_index++ %
+                        (sizeof slice_sizes / sizeof slice_sizes[0])];
+                    if (chunk > remaining) chunk = remaining;
+                    CHECK_EQ_U64(lynx_advance(restored.machine, chunk,
+                                              &restored_consumed, &restored_stop), LYNX_OK);
+                    CHECK_EQ_U64(restored_stop, LYNX_STOP_BUDGET);
+                    CHECK_EQ_U64(restored_consumed, chunk);
+                    remaining -= restored_consumed;
                 }
                 CHECK_EQ_U64(source_stop, LYNX_STOP_BUDGET);
                 CHECK_EQ_U64(source_consumed, 2000u);
-                CHECK_EQ_U64(restored_consumed, 2000u);
+                CHECK_EQ_U64(restored.machine->sprite.busy, 0u);
+                CHECK_EQ_U64(source.machine->sprite.busy, 0u);
                 CHECK_NAMED(source.machine->sprite.busy == 0u &&
                             source.machine->sprite.done_pending == 1u &&
                             source.machine->sprite.chain_counter == 70u,
@@ -694,6 +819,13 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
                 CHECK_NAMED(memcmp(source_digest, restored_digest,
                                    sizeof source_digest) == 0,
                             "suzy.tracer.scaled-work-snapshot-and-slicing-match");
+                CHECK_EQ_U64(source.machine->sprite.chain_counter,
+                             restored.machine->sprite.chain_counter);
+                CHECK_EQ_U64(source.machine->sprite.row, restored.machine->sprite.row);
+                CHECK_EQ_U64(source.machine->sprite.source, restored.machine->sprite.source);
+                compare_public_snapshot_observations(
+                    source.machine, restored.machine,
+                    "suzy.tracer.continuous-and-sliced-common-completion");
                 CHECK_NAMED(source.machine->ram[0x9000u] == 0u &&
                             restored.machine->ram[0x9000u] == 0u,
                             "suzy.tracer.scaled-work-does-not-paint-video");
@@ -732,8 +864,10 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
                                 "suzy.tracer.snapshot-unsigned-refusal-is-atomic");
                     free(malformed);
                 }
+                destroy_live_machine(&repeated);
                 destroy_live_machine(&restored);
             }
+            destroy_live_machine(&watched);
             free(snapshot);
         }
     }
