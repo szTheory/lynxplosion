@@ -1480,7 +1480,8 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
        adjacent boundary: the earlier owner releases as the next one starts. */
     if (sprite_cand.grant_kind != 0u &&
         (video_cand.dma_busy_until > sprite_cand.grant_start_tick ||
-         video_cand.refresh_busy_until > sprite_cand.grant_start_tick)) {
+         video_cand.refresh_busy_until > sprite_cand.grant_start_tick ||
+         (ready > ticks && sprite_cand.grant_start_tick < ready))) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* Apply: one step, field by field, no failure path. The pending bus

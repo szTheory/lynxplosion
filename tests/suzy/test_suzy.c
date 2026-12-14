@@ -920,6 +920,28 @@ static void exercise_suzy_snapshot_malformations(const uint8_t *snapshot,
                 "suzy.snapshot_refusal.cross-owner-refresh-overlap-atomic");
     CHECK_EQ_U64(lynx_snapshot_restore(target, snapshot, snapshot_size), LYNX_OK);
 
+    /* A future CPU cycle release is also a bus owner. Keep the CPU/video
+       candidate independently valid, then prove it cannot coexist with the
+       sprite grant in the same public snapshot. */
+    memcpy(mutant, snapshot, snapshot_size);
+    write_test_le(mutant + LYNX__SNAPSHOT_HEADER_LEN + 24u, ticks + 1u, 8u);
+    rehash_snapshot_payload(mutant);
+    memcpy(caller_before, mutant, snapshot_size);
+    memset(mutant + record, 0, LYNX__SUZY_SPRITE_SNAPSHOT_LEN);
+    rehash_snapshot_payload(mutant);
+    CHECK_NAMED(lynx_snapshot_restore(target, mutant, snapshot_size) == LYNX_OK,
+                "suzy.snapshot_refusal.overlap-cpu-control-is-valid");
+    CHECK_EQ_U64(lynx_snapshot_restore(target, snapshot, snapshot_size), LYNX_OK);
+    memcpy(mutant, caller_before, snapshot_size);
+    memcpy(machine_before, target, sizeof *target);
+    const lynx_status cpu_overlap_status = lynx_snapshot_restore(
+        target, mutant, snapshot_size);
+    CHECK_NAMED(cpu_overlap_status == LYNX_ERR_SNAPSHOT_INVALID &&
+                memcmp(machine_before, target, sizeof *target) == 0 &&
+                memcmp(caller_before, mutant, snapshot_size) == 0,
+                "suzy.snapshot_refusal.cpu-grant-overlap-atomic");
+    CHECK_EQ_U64(lynx_snapshot_restore(target, snapshot, snapshot_size), LYNX_OK);
+
     free(machine_before);
     free(caller_before);
     free(mutant);
