@@ -4222,7 +4222,32 @@ static void uart_snapshot_refusal(void)
 
 static void check_timing_snapshot_matrix(void)
 {
-    enum { MODES = 4, WIRE_SIZE = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN };
+    enum { MODES = 6, WIRE_SIZE = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN };
+    static const struct {
+        uint32_t timing_policy;
+        uint32_t feature_mask;
+        uint32_t format;
+        size_t payload_size;
+        uint8_t page_mode;
+        uint8_t uart;
+        uint8_t suzy;
+    } modes[MODES] = {
+        {LYNX_TIMING_POLICY_LEGACY_FLAT5, 0u, 8u, LYNX__SNAPSHOT_PAYLOAD_LEN, 0u, 0u, 0u},
+        {LYNX_TIMING_POLICY_LEGACY_FLAT5, LYNX__SNAPSHOT_FEATURE_UART, 9u,
+         LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN, 0u, 1u, 0u},
+        {LYNX_TIMING_POLICY_VIDEO_POLICY2, LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2, 9u,
+         LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN, 1u, 0u, 0u},
+        {LYNX_TIMING_POLICY_VIDEO_POLICY2,
+         LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2 | LYNX__SNAPSHOT_FEATURE_UART, 9u,
+         LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN, 1u, 1u, 0u},
+        {LYNX_TIMING_POLICY_SUZY1,
+         LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2 | LYNX__SNAPSHOT_FEATURE_SUZY, 10u,
+         LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN, 1u, 0u, 1u},
+        {LYNX_TIMING_POLICY_SUZY1,
+         LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2 | LYNX__SNAPSHOT_FEATURE_SUZY |
+             LYNX__SNAPSHOT_FEATURE_UART,
+         10u, LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN, 1u, 1u, 1u},
+    };
     static const uint8_t program[] = {0x03u, 0xA2u, 0x11u, 0x4Cu, 0x00u, 0x02u};
     const size_t extension = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_FEATURE_OFFSET;
     const size_t uart_offset = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_UART_OFFSET;
@@ -4242,37 +4267,51 @@ static void check_timing_snapshot_matrix(void)
     config.profile = LYNX_PROFILE_LYNX2;
     for (unsigned mode = 0u; mode < MODES; mode++) {
         lynx_machine *machine = NULL;
-        const int page_mode = (mode & LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2) != 0u;
-        const int uart = (mode & LYNX__SNAPSHOT_FEATURE_UART) != 0u;
+        const int page_mode = modes[mode].page_mode != 0u;
+        const int uart = modes[mode].uart != 0u;
         options.flags = uart ? LYNX_MACHINE_UART : 0u;
-        config.timing_policy = page_mode ? LYNX_TIMING_POLICY_VIDEO_POLICY2 : LYNX_TIMING_POLICY_LEGACY_FLAT5;
+        config.timing_policy = modes[mode].timing_policy;
         CHECK_EQ_U64(lynx_machine_init_ex(machine_buf, MSIZE, &config, &options, &machine), LYNX_OK);
         if (machine == NULL) goto done;
+        CHECK_EQ_U64(machine->feature_flags, uart ? LYNX_MACHINE_UART : 0u);
+        if (modes[mode].suzy != 0u) {
+            CHECK_EQ_U64(machine->video.timing_policy, LYNX_TIMING_POLICY_VIDEO_POLICY2);
+        }
         CHECK_EQ_U64(load_bll_at(machine, program, sizeof program, 0x0200u), LYNX_OK);
         advance_ticks(machine, 1u); /* first opcode granted, next byte pending */
         CHECK_EQ_U64(machine->cpu_page_stream_open, page_mode ? 1u : 0u);
+        const size_t expected_size = (size_t)LYNX__SNAPSHOT_HEADER_LEN +
+                                     modes[mode].payload_size;
         CHECK_EQ_U64(lynx_snapshot_save(machine, wire[mode], WIRE_SIZE, &written[mode]), LYNX_OK);
-        CHECK_EQ_U64(written[mode], mode == 0u ? SNAP_TOTAL : WIRE_SIZE);
-        CHECK_EQ_U64(get_le(wire[mode] + 8u, 4u), mode == 0u ? 8u : 9u);
+        CHECK_EQ_U64(written[mode], expected_size);
+        CHECK_EQ_U64(get_le(wire[mode] + 8u, 4u), modes[mode].format);
         CHECK_EQ_U64(lynx_state_digest(machine, digest[mode]), LYNX_OK);
         for (unsigned before = 0u; before < mode; before++) {
             CHECK(memcmp(digest[before], digest[mode], sizeof digest[mode]) != 0);
         }
-        if (mode != 0u) {
-            CHECK_EQ_U64(get_le(wire[mode] + extension, LYNX__SNAPSHOT_FEATURE_MASK_LEN), mode);
+        if (modes[mode].format != 8u) {
+            CHECK_EQ_U64(get_le(wire[mode] + extension, LYNX__SNAPSHOT_FEATURE_MASK_LEN),
+                         modes[mode].feature_mask);
             CHECK_EQ_U64(wire[mode][video_offset], page_mode ? 1u : 0u);
             if (!uart) CHECK(all_bytes_equal(wire[mode] + uart_offset, LYNX__UART_SNAPSHOT_LEN, 0u));
-            if (!page_mode) CHECK(all_bytes_equal(wire[mode] + video_offset, LYNX__VIDEO_POLICY2_SNAPSHOT_LEN, 0u));
+            if (!page_mode) CHECK(all_bytes_equal(wire[mode] + video_offset,
+                                                  LYNX__VIDEO_POLICY2_SNAPSHOT_LEN, 0u));
+        }
+        if (modes[mode].suzy != 0u) {
+            const size_t sprite_offset = LYNX__SNAPSHOT_HEADER_LEN +
+                                         LYNX__SNAPSHOT_SUZY_OFFSET;
+            CHECK(all_bytes_equal(wire[mode] + sprite_offset,
+                                  LYNX__SUZY_SPRITE_SNAPSHOT_LEN, 0u));
         }
     }
 
     for (unsigned mode = 0u; mode < MODES; mode++) {
         lynx_machine *machine = NULL;
         uint8_t restored_digest[32];
-        const int page_mode = (mode & LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2) != 0u;
-        const int uart = (mode & LYNX__SNAPSHOT_FEATURE_UART) != 0u;
+        const int page_mode = modes[mode].page_mode != 0u;
+        const int uart = modes[mode].uart != 0u;
         options.flags = uart ? LYNX_MACHINE_UART : 0u;
-        config.timing_policy = page_mode ? LYNX_TIMING_POLICY_VIDEO_POLICY2 : LYNX_TIMING_POLICY_LEGACY_FLAT5;
+        config.timing_policy = modes[mode].timing_policy;
         CHECK_EQ_U64(lynx_machine_init_ex(buf_b, MSIZE, &config, &options, &machine), LYNX_OK);
         if (machine == NULL) goto done;
         CHECK_EQ_U64(load_bll_at(machine, program, sizeof program, 0x0200u), LYNX_OK);
@@ -4286,10 +4325,10 @@ static void check_timing_snapshot_matrix(void)
                 CHECK_UNCHANGED(machine, snap_b);
             }
         }
-        if (mode != 0u) {
+        if (modes[mode].format != 8u) {
             memcpy(mutant, wire[mode], written[mode]);
             mutant[video_offset] = page_mode ? 2u : 1u;
-            rehash_payload_len(mutant, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN);
+            rehash_payload_len(mutant, modes[mode].payload_size);
             RESTORE_EXPECT(machine, mutant, written[mode], LYNX_ERR_SNAPSHOT_INVALID, snap_b);
         }
         if (page_mode && !uart) {
@@ -9456,6 +9495,64 @@ static void case_video_page_mode(void)
         lynx_machine_deinit(m);
     }
 
+    /* SUZY1 composes the existing Video Policy 2 page-mode behavior and
+       accepts its normal DISPCTL color/DMA forms on both CPU profiles. */
+    static const uint8_t dispctl_guest[] = {
+        0xA9u, 0x00u,                         /* LDA #$00 */
+        0x8Du, 0x92u, 0xFDu,                 /* STA DISPCTL: blank */
+        0xADu, 0x92u, 0xFDu,                 /* LDA DISPCTL */
+        0x8Du, 0x00u, 0x04u,                 /* STA $0400 */
+        0xA9u, 0x0Cu,                         /* LDA #$0C: normal color, DMA off */
+        0x8Du, 0x92u, 0xFDu,
+        0xADu, 0x92u, 0xFDu,
+        0x8Du, 0x01u, 0x04u,
+        0xA9u, 0x0Du,                         /* LDA #$0D: normal color, DMA on */
+        0x8Du, 0x92u, 0xFDu,
+        0xADu, 0x92u, 0xFDu,
+        0x8Du, 0x02u, 0x04u,
+        0x4Cu, 0x21u, 0x02u                  /* JMP $0221 */
+    };
+    for (size_t profile_index = 0u;
+         profile_index < sizeof profiles / sizeof profiles[0]; profile_index++) {
+        lynx_config suzy_cfg;
+        lynx_config_default(&suzy_cfg);
+        suzy_cfg.profile = profiles[profile_index];
+        suzy_cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+        lynx_machine *suzy = init_in(machine_buf, &suzy_cfg);
+        if (suzy == NULL) continue;
+        CHECK_EQ_U64(suzy->video.timing_policy, LYNX_TIMING_POLICY_VIDEO_POLICY2);
+        CHECK_EQ_U64(load_bll_at(suzy, program, sizeof program, 0x0200u), LYNX_OK);
+        suzy->mapctl = 0u;
+        lynx__cpu_start_at(&suzy->cpu, lynx__cpu_table(suzy->cpu.profile), 0x0200u);
+        suzy->cpu_ready_at = suzy->guest_ticks;
+        video_page_expect_grant(suzy, suzy->guest_ticks, 0x0200u,
+                                LYNX__CK_OPCODE, 5u,
+                                "SUZY1 initial opcode uses the Video Policy 2 cycle");
+        video_page_expect_next(suzy, 0x0201u, LYNX__CK_DUMMY_STREAM, 5u,
+                               "SUZY1 dummy stream keeps the full CPU cycle");
+        video_page_expect_next(suzy, 0x0201u, LYNX__CK_OPCODE, 4u,
+                               "SUZY1 eligible page fetch uses Video Policy 2 price");
+
+        CHECK_EQ_U64(lynx_reset(suzy), LYNX_OK);
+        CHECK_EQ_U64(suzy->cfg.timing_policy, LYNX_TIMING_POLICY_SUZY1);
+        CHECK_EQ_U64(suzy->video.timing_policy, LYNX_TIMING_POLICY_VIDEO_POLICY2);
+        CHECK_EQ_U64(load_bll_at(suzy, dispctl_guest, sizeof dispctl_guest,
+                                 0x0200u), LYNX_OK);
+        ADVANCE_EXPECT(suzy, 1000u, 1000u, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(suzy->ram[0x0400u], 0x00u);
+        CHECK_EQ_U64(suzy->ram[0x0401u], 0x0Cu);
+        CHECK_EQ_U64(suzy->ram[0x0402u], 0x0Du);
+        CHECK_EQ_U64(suzy->video.dispctl, 0x0Du);
+        uint8_t mapped_dispctl = 0u;
+        uint8_t raw_dispctl = 0xA5u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(suzy, 0xFD92u,
+                                          &mapped_dispctl, 1u), LYNX_OK);
+        CHECK_EQ_U64(mapped_dispctl, 0x0Du);
+        CHECK_EQ_U64(lynx_read_memory(suzy, 0xFD92u, &raw_dispctl, 1u), LYNX_OK);
+        CHECK_EQ_U64(raw_dispctl, 0u);
+        lynx_machine_deinit(suzy);
+    }
+
     /* The legacy flat5 control remains unchanged even with MAPCTL bit 7 set. */
     lynx_config legacy_cfg;
     lynx_config_default(&legacy_cfg);
@@ -11623,6 +11720,108 @@ static void check_first_sync_is_clean(lynx_machine *m)
                 "video_reset_load.watch-state-is-cleared");
 }
 
+static const uint8_t suzy_sprite_lifecycle_guest[] = {
+    0xA9u, 0x00u,                         /* LDA #0: SCBNEXT low */
+    0x8Du, 0x10u, 0xFCu,                 /* STA $FC10 */
+    0xA9u, 0x03u,                         /* LDA #3: SCBNEXT high */
+    0x8Du, 0x11u, 0xFCu,                 /* STA $FC11 */
+    0xA9u, 0x01u,
+    0x8Du, 0x90u, 0xFCu,                 /* STA SUZYBUSEN */
+    0xA9u, 0x20u,
+    0x8Du, 0x92u, 0xFCu,                 /* STA SPRSYS: no-collision */
+    0xA9u, 0x01u,
+    0x8Du, 0x91u, 0xFCu,                 /* STA SPRGO */
+    0xA9u, 0x00u,
+    0x8Du, 0x91u, 0xFDu,                 /* STA CPUSLEEP */
+    0x4Cu, 0x1Eu, 0x02u                  /* JMP $021E after wake */
+};
+
+static void install_suzy_sprite_fixture(lynx_machine *m)
+{
+    static const uint8_t scb[LYNX__SUZY_SPRITE_SCB_BYTES] = {
+        0x00u, 0x80u, 0x20u, 0x00u, 0x00u, 0x10u, 0x03u,
+        0x00u, 0x00u, 0x00u, 0x00u
+    };
+    static const uint8_t row[] = {0x02u, 0xA5u, 0x00u};
+    memcpy(m->ram + 0x0300u, scb, sizeof scb);
+    memcpy(m->ram + 0x0310u, row, sizeof row);
+}
+
+static bool advance_until_suzy_grant(lynx_machine *m)
+{
+    for (uint32_t step = 0u; step < 5000u; step++) {
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(m, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(consumed, 1u);
+        if (m->sprite.grant_kind != 0u) return true;
+    }
+    return false;
+}
+
+static void check_suzy_reset_load_profile(uint32_t profile)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.profile = profile;
+    cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) return;
+
+    CHECK_EQ_U64(load_bll_at(m, suzy_sprite_lifecycle_guest,
+                             sizeof suzy_sprite_lifecycle_guest, 0x0200u), LYNX_OK);
+    install_suzy_sprite_fixture(m);
+    bool found_grant = advance_until_suzy_grant(m);
+    CHECK_NAMED(found_grant, "video_reset_load.SUZY1 grant is active before reset");
+    if (found_grant) {
+        const uint64_t cpu_ready_before = m->cpu_ready_at;
+        uint32_t before = 0u;
+        uint32_t after = 0u;
+        CHECK_EQ_U64(lynx_read_register(m, LYNX_REG_CPU_STATE, &before), LYNX_OK);
+        CHECK_EQ_U64((before >> 24) & 0xFFu,
+                     cpu_ready_before > m->guest_ticks ?
+                         cpu_ready_before - m->guest_ticks : 0u);
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(m, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        const uint64_t cpu_ready_after = m->cpu_ready_at;
+        CHECK_EQ_U64(lynx_read_register(m, LYNX_REG_CPU_STATE, &after), LYNX_OK);
+        CHECK_EQ_U64((after >> 24) & 0xFFu,
+                     cpu_ready_after > m->guest_ticks ?
+                         cpu_ready_after - m->guest_ticks : 0u);
+        CHECK_NAMED(((before >> 24) & 0xFFu) <= 5u &&
+                        ((after >> 24) & 0xFFu) <= 5u &&
+                        m->sprite.grant_kind != 0u,
+                    "video_reset_load.SUZY1 grant preserves the CPU remaining-cycle latch");
+    }
+
+    CHECK_EQ_U64(lynx_reset(m), LYNX_OK);
+    CHECK_EQ_U64(m->cfg.timing_policy, LYNX_TIMING_POLICY_SUZY1);
+    CHECK_EQ_U64(m->video.timing_policy, LYNX_TIMING_POLICY_VIDEO_POLICY2);
+    CHECK(all_bytes_equal((const uint8_t *)(const void *)&m->sprite,
+                          sizeof m->sprite, 0u));
+    CHECK_EQ_U64(m->has_content, 0u);
+    CHECK_EQ_U64(m->guest_ticks, 0u);
+
+    /* A successful reload also abandons a real in-flight raw-RAM grant. */
+    CHECK_EQ_U64(load_bll_at(m, suzy_sprite_lifecycle_guest,
+                             sizeof suzy_sprite_lifecycle_guest, 0x0200u), LYNX_OK);
+    install_suzy_sprite_fixture(m);
+    found_grant = advance_until_suzy_grant(m);
+    CHECK_NAMED(found_grant, "video_reset_load.SUZY1 grant is active before reload");
+    if (found_grant) {
+        CHECK_EQ_U64(load_bll_at(m, churn_loop, sizeof churn_loop, 0x0200u), LYNX_OK);
+        CHECK(all_bytes_equal((const uint8_t *)(const void *)&m->sprite,
+                              sizeof m->sprite, 0u));
+        CHECK_EQ_U64(m->has_content, 1u);
+        CHECK_EQ_U64(m->guest_ticks, 0u);
+    }
+    lynx_machine_deinit(m);
+}
+
 static void case_video_reset_load(void)
 {
     const int failures_before = check_failures;
@@ -11701,6 +11900,8 @@ static void case_video_reset_load(void)
     check_first_sync_is_clean(other);
     lynx_machine_deinit(m);
     lynx_machine_deinit(other);
+    check_suzy_reset_load_profile(LYNX_PROFILE_LYNX1);
+    check_suzy_reset_load_profile(LYNX_PROFILE_LYNX2);
 
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.video_reset_load\n",

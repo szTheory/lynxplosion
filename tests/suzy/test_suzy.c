@@ -435,7 +435,7 @@ static int case_tracer(void)
         lynx_config config;
         lynx_config_default(&config);
         config.profile = LYNX_PROFILE_LYNX1;
-        config.timing_policy = 3u;
+        config.timing_policy = LYNX_TIMING_POLICY_SUZY1;
         const size_t size = lynx_machine_size();
         const size_t alignment = lynx_machine_align();
         const size_t allocated_size = (size + alignment - 1u) & ~(alignment - 1u);
@@ -471,7 +471,7 @@ static void run_suzy_sprite_tracer(uint32_t profile)
         {0xFC90u, 0x01u}, {0xFC92u, 0x20u},
         {0xFC91u, 0x01u}, {0xFD91u, 0x00u}
     };
-    test_timing_policy = 3u;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
     suzy_live_machine source = load_guest_writes(
         profile, workload, sizeof workload / sizeof workload[0]);
     if (source.machine == NULL) {
@@ -492,7 +492,7 @@ static void run_suzy_sprite_tracer(uint32_t profile)
     }
     CHECK_NAMED(found_in_flight,
                 "suzy.tracer guest reaches a resumable raw-RAM grant");
-    CHECK_EQ_U64(source.machine->cfg.timing_policy, 3u);
+    CHECK_EQ_U64(source.machine->cfg.timing_policy, LYNX_TIMING_POLICY_SUZY1);
     CHECK_EQ_U64(source.machine->video.timing_policy,
                  LYNX_TIMING_POLICY_VIDEO_POLICY2);
 

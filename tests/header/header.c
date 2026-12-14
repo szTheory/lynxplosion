@@ -40,6 +40,7 @@ _Static_assert(LYNX_PROFILE_LYNX2 == 2, "profile id lynx2");
 _Static_assert(LYNX_TIMING_POLICY_LEGACY_FLAT5 == 0, "legacy timing policy id");
 _Static_assert(LYNX_TIMING_POLICY_VIDEO_POLICY1 == 1, "Video Policy 1 id");
 _Static_assert(LYNX_TIMING_POLICY_VIDEO_POLICY2 == 2, "Video Policy 2 id");
+_Static_assert(LYNX_TIMING_POLICY_SUZY1 == 3, "SUZY1 timing policy id");
 _Static_assert(LYNX_REG_CPU_STATE == 6, "register id CPU_STATE");
 _Static_assert(LYNX_REG_CPU_LATCH == 7, "register id CPU_LATCH");
 _Static_assert(LYNX_REG_MAPCTL == 8, "register id MAPCTL");

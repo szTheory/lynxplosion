@@ -9,7 +9,9 @@ describe calibrated Lynx hardware timing.
 The default `LEGACY_FLAT5` policy uses five-tick CPU cycles and leaves the
 bus available to the CPU and Suzy without video or refresh grants. Select
 `VIDEO_POLICY1` for single-byte DMA or `VIDEO_POLICY2` for display groups and
-a wider CPU instruction stream. Each selection has its own timing identity.
+a wider CPU instruction stream. `SUZY1` is a separate opt-in identity that
+composes the `VIDEO_POLICY2` behavior with a first resumable sprite-fetch path.
+Each selection has its own timing identity.
 
 `VIDEO_POLICY1` is a deterministic software schedule:
 
@@ -110,6 +112,32 @@ Sources for the group schedule, instruction stream and normal color mode.
 [Pinned MIT video timing guide](https://github.com/drhelius/lynx-tests/blob/b583dc43d532d3c41563a6fa35420614fbcead89/lynx-video-timing.md),
 [pinned MIT page-mode guide](https://github.com/drhelius/lynx-tests/blob/b583dc43d532d3c41563a6fa35420614fbcead89/lynx-page-mode.md),
 [Epyx display chapter](https://www.monlynx.de/lynx/lynx5.html).
+
+## SUZY1
+
+`SUZY1` keeps the `VIDEO_POLICY2` display, DISPCTL and CPU page-mode rules.
+It adds a fourth exclusive bus master for sprite fetch. One raw-RAM byte
+micro-operation holds the bus for five guest ticks, matching the core's
+existing five-tick RAM-cycle price. Eligible equal-tick video and refresh
+requests retain their earlier priority, followed by CPU and then sprite work.
+This is a bounded software schedule; the numeric cost and exact physical grant
+timing have not been measured on hardware.
+
+The current path stages the SCBNEXT input, reads an SCB and its row stream from
+raw RAM, follows the SCB chain and reports terminal completion. The saved
+continuation preserves an in-flight grant across a host return and snapshot
+restore. Rendering pixels and collision output remain outside this first
+sprite-fetch slice.
+
+Format 10 appends a fixed 176-byte sprite continuation to the unchanged
+format-9 payload. It uses a new SUZY feature bit and guest digest v6 only when
+`SUZY1` is selected. The existing optional UART record stays independently
+controlled by the machine options; selecting `SUZY1` alone does not enable
+UART.
+
+The profile and timing identity report what the caller selected. A shared
+video implementation may normalize `SUZY1` to `VIDEO_POLICY2` internally for
+display scheduling without changing that configured identity.
 
 ## Evidence boundary
 
