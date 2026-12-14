@@ -4,6 +4,9 @@
 
 .include "tests.s"
 
+.segment "ZEROPAGE"
+suite_probe_result: .res 1
+
 .segment "BLL"
 .import __DATA_RUN__, __DATA_SIZE__
 .export suite_end
@@ -84,4 +87,3 @@ suite_default_irq:
 suite_progress:    .res 1
 suite_model:       .res 1
 suite_done:        .res 1
-suite_probe_result: .res 1

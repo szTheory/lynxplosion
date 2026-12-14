@@ -325,8 +325,7 @@ validate_artifacts() {
       witnesses[1] = "suite_progress"
       witnesses[2] = "suite_model"
       witnesses[3] = "suite_done"
-      witnesses[4] = "suite_probe_result"
-      for (i = 1; i <= 4; i++) {
+      for (i = 1; i <= 3; i++) {
         name = witnesses[i]
         if (address[name] < 32768 || address[name] >= 49152 ||
             (address[name] >= address["suite_result_begin"] &&
@@ -335,8 +334,15 @@ validate_artifacts() {
           if (address[name] == address[witnesses[j]]) bad = 1
         }
       }
+      # The upstream sdoneack source reserves thirteen zero-page bytes. The
+      # independent RMB0 profile probe follows those bytes and must stay in ZP.
+      probe = address["suite_probe_result"]
+      if (probe < 13 || probe >= 256) bad = 1
+      for (i = 1; i <= 3; i++) {
+        if (probe == address[witnesses[i]]) bad = 1
+      }
       if (bad) {
-        print "sdoneack build: labels do not prove a bounded BLL, return witness and disjoint 20-byte result span" > "/dev/stderr"
+        print "sdoneack build: labels do not prove a bounded BLL, return witness, disjoint result span and unique zero-page profile probe" > "/dev/stderr"
         exit 1
       }
       print address["suite_test_entry"], address["suite_test_return"], address["suite_after_tests"],
