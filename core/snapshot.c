@@ -1474,6 +1474,15 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
                            payload[P_MAPCTL], cpu_page_latch)) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
+    /* Video/refresh and sprite grants share the same exclusive bus. Their
+       release timestamps are enough to identify an overlap because every
+       active sprite grant also carries its start tick. Equality is the legal
+       adjacent boundary: the earlier owner releases as the next one starts. */
+    if (sprite_cand.grant_kind != 0u &&
+        (video_cand.dma_busy_until > sprite_cand.grant_start_tick ||
+         video_cand.refresh_busy_until > sprite_cand.grant_start_tick)) {
+        return LYNX_ERR_SNAPSHOT_INVALID;
+    }
     /* Apply: one step, field by field, no failure path. The pending bus
        request is recomputed from the restored state. */
     m->cpu.pc = cand.pc;

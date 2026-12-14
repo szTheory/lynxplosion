@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -464,6 +465,7 @@ static void run_snapshot_profile(uint32_t profile)
 
 static void run_suzy_sprite_tracer(uint32_t profile);
 static void run_suzy_scaled_sprite_work(uint32_t profile);
+static void run_suzy_snapshot_field_sensitivity(uint32_t profile);
 static void run_suzy_sprite_cpu_release(uint32_t profile);
 static void run_suzy_video_refresh_sprite_order(uint32_t profile);
 
@@ -657,6 +659,272 @@ static suzy_live_machine load_scaled_sprite_guest(uint32_t profile,
     return live;
 }
 
+typedef struct suzy_snapshot_probe {
+    const char *name;
+    size_t state_offset;
+    size_t wire_offset;
+    size_t width;
+    uint64_t value;
+} suzy_snapshot_probe;
+
+/* The wire offsets below are an independent fixture for the fixed format-10
+   record. This deliberately sets dormant painter-ready fields through the
+   internal codec boundary; it does not select unfinished painter stages in a
+   guest program. */
+#define SUZY_PROBE(field, wire, bytes, raw) \
+    {#field, offsetof(lynx__sprite_state, field), (wire), (bytes), (raw)}
+static const suzy_snapshot_probe suzy_snapshot_probes[] = {
+    SUZY_PROBE(busy, 0u, 1u, 1u),
+    SUZY_PROBE(bus_enabled, 1u, 1u, 1u),
+    SUZY_PROBE(stop_requested, 2u, 1u, 1u),
+    SUZY_PROBE(done_pending, 3u, 1u, 1u),
+    SUZY_PROBE(cpu_sleeping, 4u, 1u, 1u),
+    SUZY_PROBE(collision_inhibit, 5u, 1u, 1u),
+    SUZY_PROBE(grant_kind, 6u, 1u, 1u),
+    SUZY_PROBE(phase, 7u, 1u, 1u),
+    SUZY_PROBE(grant_addr, 8u, 2u, 0x1234u),
+    SUZY_PROBE(grant_data, 10u, 1u, 0xA5u),
+    SUZY_PROBE(read_latch, 11u, 1u, 0x5Au),
+    SUZY_PROBE(scb_cursor, 12u, 1u, 1u),
+    SUZY_PROBE(scb_length, 13u, 1u, 1u),
+    SUZY_PROBE(quadrant, 14u, 1u, 1u),
+    SUZY_PROBE(bit_count, 15u, 1u, 1u),
+    SUZY_PROBE(grant_start_tick, 16u, 8u, 0x0102030405060708u),
+    SUZY_PROBE(grant_release_tick, 24u, 8u, 0x1112131415161718u),
+    SUZY_PROBE(scb, 32u, 2u, 0x1234u),
+    SUZY_PROBE(next_scb, 34u, 2u, 0x2345u),
+    SUZY_PROBE(source, 36u, 2u, 0x3456u),
+    SUZY_PROBE(destination, 38u, 2u, 0x4567u),
+    SUZY_PROBE(collision, 40u, 2u, 0x5678u),
+    SUZY_PROBE(depository, 42u, 2u, 0x6789u),
+    SUZY_PROBE(row, 44u, 2u, 0x789Au),
+    SUZY_PROBE(column, 46u, 2u, 0x89ABu),
+    SUZY_PROBE(horizontal_scale, 48u, 2u, 0x2345u),
+    SUZY_PROBE(vertical_scale, 50u, 2u, 0x3456u),
+    SUZY_PROBE(stretch, 52u, 2u, 0x4567u),
+    SUZY_PROBE(tilt, 54u, 2u, 0x5678u),
+    SUZY_PROBE(x, 56u, 2u, 0x1234u),
+    SUZY_PROBE(y, 58u, 2u, 0x2345u),
+    SUZY_PROBE(row_end, 60u, 2u, 0x3456u),
+    SUZY_PROBE(row_source_start, 62u, 2u, 0x4567u),
+    SUZY_PROBE(horizontal_accumulator, 64u, 4u, 0x12345678u),
+    SUZY_PROBE(vertical_accumulator, 68u, 4u, 0x23456789u),
+    SUZY_PROBE(stretch_accumulator, 72u, 4u, 0x3456789Au),
+    SUZY_PROBE(tilt_accumulator, 76u, 4u, 0x456789ABu),
+    SUZY_PROBE(decoder_shift, 80u, 4u, 0x56789ABCu),
+    SUZY_PROBE(chain_counter, 84u, 4u, 0x6789ABCDu),
+    SUZY_PROBE(scb_staging, 88u, 1u, 0x12u),
+    SUZY_PROBE(pens, 120u, 1u, 0x02u),
+    SUZY_PROBE(packed_source_latch, 136u, 1u, 0x34u),
+    SUZY_PROBE(output_latch, 144u, 1u, 0x56u),
+    SUZY_PROBE(input_cursor, 152u, 1u, 1u),
+    SUZY_PROBE(input_length, 153u, 1u, 1u),
+    SUZY_PROBE(output_cursor, 154u, 1u, 1u),
+    SUZY_PROBE(output_length, 155u, 1u, 1u),
+    SUZY_PROBE(pending_pixel_value, 156u, 1u, 0x78u),
+    SUZY_PROBE(collision_data, 157u, 1u, 0x9Au),
+    SUZY_PROBE(collision_mask, 158u, 1u, 0xBCu),
+    SUZY_PROBE(pending_operation, 159u, 1u, 1u),
+    SUZY_PROBE(pending_pixel_address, 160u, 2u, 0x1234u),
+    SUZY_PROBE(pending_collision_address, 162u, 2u, 0x2345u),
+    SUZY_PROBE(quadrant_origin_x, 164u, 2u, 0x3456u),
+    SUZY_PROBE(quadrant_origin_y, 166u, 2u, 0x4567u),
+    SUZY_PROBE(row_repeat_count, 168u, 2u, 0x0102u),
+    SUZY_PROBE(row_source_length, 170u, 2u, 0x0304u),
+    SUZY_PROBE(sprinit, 172u, 1u, 0xA5u),
+    SUZY_PROBE(latched_mode_bits, 173u, 1u, 0x14u),
+    SUZY_PROBE(row_end_seen, 174u, 1u, 1u)
+};
+#undef SUZY_PROBE
+
+static void set_suzy_snapshot_probe(lynx__sprite_state *sprite,
+                                    const suzy_snapshot_probe *probe)
+{
+    uint8_t *field = (uint8_t *)sprite + probe->state_offset;
+    switch (probe->width) {
+    case 1u: {
+        const uint8_t value = (uint8_t)probe->value;
+        memcpy(field, &value, sizeof value);
+        break;
+    }
+    case 2u: {
+        const uint16_t value = (uint16_t)probe->value;
+        memcpy(field, &value, sizeof value);
+        break;
+    }
+    case 4u: {
+        const uint32_t value = (uint32_t)probe->value;
+        memcpy(field, &value, sizeof value);
+        break;
+    }
+    case 8u:
+        memcpy(field, &probe->value, sizeof probe->value);
+        break;
+    default:
+        CHECK(0 && "unsupported format-10 probe width");
+        break;
+    }
+}
+
+static void run_suzy_snapshot_field_sensitivity(uint32_t profile)
+{
+    static const uint8_t loop[] = {0x4Cu, 0x00u, 0x02u};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    suzy_live_machine base = load_guest_program(profile, loop, sizeof loop);
+    if (base.machine == NULL) {
+        destroy_live_machine(&base);
+        test_timing_policy = previous_policy;
+        return;
+    }
+
+    size_t snapshot_size = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(base.machine, &snapshot_size), LYNX_OK);
+    uint8_t *snapshot = malloc(snapshot_size);
+    CHECK(snapshot != NULL);
+    uint8_t baseline[32];
+    CHECK_EQ_U64(lynx_state_digest(base.machine, baseline), LYNX_OK);
+    const size_t record = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_OFFSET;
+    if (snapshot != NULL) {
+        for (size_t i = 0u;
+             i < sizeof suzy_snapshot_probes / sizeof suzy_snapshot_probes[0]; i++) {
+            const suzy_snapshot_probe *probe = &suzy_snapshot_probes[i];
+            lynx_machine *copy = malloc(sizeof *copy);
+            CHECK(copy != NULL);
+            if (copy == NULL) continue;
+            memcpy(copy, base.machine, sizeof *copy);
+            set_suzy_snapshot_probe(&copy->sprite, probe);
+
+            uint8_t digest[32];
+            CHECK_EQ_U64(lynx_state_digest(copy, digest), LYNX_OK);
+            CHECK_NAMED(memcmp(digest, baseline, sizeof digest) != 0,
+                        probe->name);
+            size_t written = 0u;
+            CHECK_EQ_U64(lynx_snapshot_save(copy, snapshot, snapshot_size,
+                                            &written), LYNX_OK);
+            CHECK_EQ_U64(written, snapshot_size);
+            for (size_t byte = 0u; byte < probe->width; byte++) {
+                CHECK_NAMED(snapshot[record + probe->wire_offset + byte] ==
+                                (uint8_t)(probe->value >> (byte * 8u)),
+                            probe->name);
+            }
+            free(copy);
+        }
+    }
+    free(snapshot);
+    destroy_live_machine(&base);
+    test_timing_policy = previous_policy;
+}
+
+typedef struct suzy_snapshot_corruption {
+    const char *name;
+    size_t offset;
+    size_t width;
+    uint64_t value;
+} suzy_snapshot_corruption;
+
+static void write_test_le(uint8_t *bytes, uint64_t value, size_t width)
+{
+    for (size_t i = 0u; i < width; i++) {
+        bytes[i] = (uint8_t)(value >> (i * 8u));
+    }
+}
+
+static uint64_t read_test_le(const uint8_t *bytes, size_t width)
+{
+    uint64_t value = 0u;
+    for (size_t i = 0u; i < width; i++) {
+        value |= (uint64_t)bytes[i] << (i * 8u);
+    }
+    return value;
+}
+
+static void exercise_suzy_snapshot_malformations(const uint8_t *snapshot,
+                                                 size_t snapshot_size,
+                                                 lynx_machine *target,
+                                                 uint32_t profile)
+{
+    const size_t record = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_OFFSET;
+    const size_t pending_mask = LYNX__SNAPSHOT_HEADER_LEN + 32u +
+                                LYNX_ADDRESS_SPACE + LYNX__TIMER_COUNT * 4u;
+    const size_t absent_uart = LYNX__SNAPSHOT_HEADER_LEN +
+                               LYNX__SNAPSHOT_FEATURE_OFFSET +
+                               LYNX__SNAPSHOT_FEATURE_MASK_LEN;
+    const suzy_snapshot_corruption cases[] = {
+        {"phase-tag", record + 7u, 1u, 5u},
+        {"grant-role", record + 6u, 1u, 3u},
+        {"scb-length", record + 13u, 1u, 4u},
+        {"scb-cursor", record + 12u, 1u, UINT8_MAX},
+        {"grant-operation", record + 159u, 1u, 0u},
+        {"grant-release", record + 24u, 8u, 0u},
+        {"sleep-boolean", record + 4u, 1u, 2u},
+        {"sleep-with-pending-irq", pending_mask, 1u, 1u},
+        {"absent-pixel-work", record + 156u, 1u, 1u},
+        {"reserved-byte", record + 175u, 1u, 1u},
+        {"absent-uart-record", absent_uart, 1u, 1u}
+    };
+    uint8_t *mutant = malloc(snapshot_size);
+    uint8_t *caller_before = malloc(snapshot_size);
+    uint8_t *machine_before = malloc(sizeof *target);
+    CHECK(mutant != NULL && caller_before != NULL && machine_before != NULL);
+    if (mutant == NULL || caller_before == NULL || machine_before == NULL) {
+        free(mutant);
+        free(caller_before);
+        free(machine_before);
+        return;
+    }
+
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        memcpy(mutant, snapshot, snapshot_size);
+        write_test_le(mutant + cases[i].offset, cases[i].value, cases[i].width);
+        rehash_snapshot_payload(mutant);
+        memcpy(caller_before, mutant, snapshot_size);
+        memcpy(machine_before, target, sizeof *target);
+        const lynx_status status = lynx_snapshot_restore(target, mutant, snapshot_size);
+        char assertion[128];
+        (void)snprintf(assertion, sizeof assertion,
+                       "suzy.snapshot_refusal.%s-profile-%u-atomic",
+                       cases[i].name, profile);
+        CHECK_NAMED(status == LYNX_ERR_SNAPSHOT_INVALID &&
+                    memcmp(machine_before, target, sizeof *target) == 0 &&
+                    memcmp(caller_before, mutant, snapshot_size) == 0,
+                    assertion);
+    }
+
+    /* A refresh that released on this public boundary is individually valid,
+       but it cannot overlap the real sprite column grant that began one tick
+       earlier. First prove that the video record is valid without the sprite
+       owner, then restore the original and test cross-owner refusal. */
+    const size_t video = LYNX__SNAPSHOT_HEADER_LEN + 65604u;
+    const uint64_t ticks = read_test_le(
+        snapshot + LYNX__SNAPSHOT_HEADER_LEN + 16u, 8u);
+    memcpy(mutant, snapshot, snapshot_size);
+    write_test_le(mutant + video + 32u, ((ticks / 256u) + 1u) * 256u, 8u);
+    write_test_le(mutant + video + 40u, ticks, 8u);
+    write_test_le(mutant + record + 16u, ticks - 1u, 8u);
+    write_test_le(mutant + record + 24u, ticks, 8u);
+    rehash_snapshot_payload(mutant);
+    memcpy(caller_before, mutant, snapshot_size);
+    memset(mutant + record, 0, LYNX__SUZY_SPRITE_SNAPSHOT_LEN);
+    rehash_snapshot_payload(mutant);
+    CHECK_NAMED(lynx_snapshot_restore(target, mutant, snapshot_size) == LYNX_OK,
+                "suzy.snapshot_refusal.overlap-video-control-is-valid");
+    CHECK_EQ_U64(lynx_snapshot_restore(target, snapshot, snapshot_size), LYNX_OK);
+    memcpy(mutant, caller_before, snapshot_size);
+    memcpy(machine_before, target, sizeof *target);
+    const lynx_status overlap_status = lynx_snapshot_restore(target, mutant,
+                                                              snapshot_size);
+    CHECK_NAMED(overlap_status == LYNX_ERR_SNAPSHOT_INVALID &&
+                memcmp(machine_before, target, sizeof *target) == 0 &&
+                memcmp(caller_before, mutant, snapshot_size) == 0,
+                "suzy.snapshot_refusal.cross-owner-refresh-overlap-atomic");
+    CHECK_EQ_U64(lynx_snapshot_restore(target, snapshot, snapshot_size), LYNX_OK);
+
+    free(machine_before);
+    free(caller_before);
+    free(mutant);
+}
+
 static void run_suzy_scaled_sprite_work(uint32_t profile)
 {
     static const uint8_t rows[] = {
@@ -773,6 +1041,8 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
                 compare_public_snapshot_observations(
                     source.machine, restored.machine,
                     "suzy.tracer.restored-and-source-common-checkpoint");
+                exercise_suzy_snapshot_malformations(snapshot, snapshot_size,
+                                                     restored.machine, profile);
 
                 /* Repeat the restore through fresh storage so the saved record is
                    independently reusable and never depends on prior application. */
@@ -1117,8 +1387,10 @@ static void run_suzy_video_refresh_sprite_order(uint32_t profile)
         CHECK_NAMED(machine->video.dma_busy_until == 41u &&
                     machine->video.refresh_busy_until == 46u &&
                     machine->sprite.grant_kind == 1u &&
-                    machine->sprite.grant_start_tick == 46u,
+                    machine->sprite.grant_start_tick == 46u &&
+                    machine->cpu_ready_at <= machine->guest_ticks,
                     "suzy.tracer.video-then-refresh-release-before-sprite");
+
     }
     destroy_live_machine(&live);
     test_timing_policy = previous_policy;
@@ -1128,6 +1400,8 @@ static int case_snapshot_tracer(void)
 {
     run_snapshot_profile(LYNX_PROFILE_LYNX1);
     run_snapshot_profile(LYNX_PROFILE_LYNX2);
+    run_suzy_snapshot_field_sensitivity(LYNX_PROFILE_LYNX1);
+    run_suzy_snapshot_field_sensitivity(LYNX_PROFILE_LYNX2);
     return check_failures == 0 ? 0 : 1;
 }
 

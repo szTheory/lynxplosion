@@ -4223,6 +4223,27 @@ static void uart_snapshot_refusal(void)
 static void check_timing_snapshot_matrix(void)
 {
     enum { MODES = 6, WIRE_SIZE = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN };
+    /* Captured from the Phase 8 source revision (97957e8) for this exact
+       Lynx II program and tick. The header build-id is intentionally excluded;
+       the payload hash and v4/v5 state digests are stable compatibility data. */
+    static const char *const legacy_payload_sha[4] = {
+        "9b8c6bc85e9a843cdfb4d48a9b489a31c4da2c765fdd6f0125e3d5b1658f686f",
+        "5cafcec04d3c859b8824b9c4fb69ffb1115cbbe47d8bf8f59e98c2c4a1f248d5",
+        "602f617c3af0213a2eef4a7755d9a33b2097704a119cd7914ac6b154ae5d90ed",
+        "41e9f4eb2ccc5cfa72fb8483a8f7f4867afbed341c1bcf209fbaccc395bd6d52"
+    };
+    static const char *const legacy_state_digest[4] = {
+        "3e8e5b27e20130b954d71f26389996fab4f485d477a20b043444163397db2194",
+        "3c624675de47d4763a1fbdaa27a0e5ba0da2331e02fb524f68d0df9340105370",
+        "a757d60fb39552e811d40e8499782d4d660c2263c4aca83a6bc19a9a409b450a",
+        "804bcf4261b9d62af1309732ac7fb1026f9cf819a4981ed69f29ebdbefe03602"
+    };
+    static const char *const legacy_case_names[4] = {
+        "legacy-format8-v4",
+        "legacy-uart-format9-v5",
+        "legacy-video2-format9-v5",
+        "legacy-uart-video2-format9-v5"
+    };
     static const struct {
         uint32_t timing_policy;
         uint32_t feature_mask;
@@ -4286,6 +4307,22 @@ static void check_timing_snapshot_matrix(void)
         CHECK_EQ_U64(written[mode], expected_size);
         CHECK_EQ_U64(get_le(wire[mode] + 8u, 4u), modes[mode].format);
         CHECK_EQ_U64(lynx_state_digest(machine, digest[mode]), LYNX_OK);
+        if (mode < 4u) {
+            char payload_hex[65], digest_hex[65];
+            lynx__sha256_hex(wire[mode] + SNAP_OFF_PAYLOAD_SHA, payload_hex);
+            lynx__sha256_hex(digest[mode], digest_hex);
+            char payload_name[96], digest_name[96];
+            (void)snprintf(payload_name, sizeof payload_name,
+                           "api.snapshot_roundtrip.%s-payload-matches-phase8",
+                           legacy_case_names[mode]);
+            (void)snprintf(digest_name, sizeof digest_name,
+                           "api.snapshot_roundtrip.%s-digest-matches-phase8",
+                           legacy_case_names[mode]);
+            CHECK_NAMED(strcmp(payload_hex, legacy_payload_sha[mode]) == 0,
+                        payload_name);
+            CHECK_NAMED(strcmp(digest_hex, legacy_state_digest[mode]) == 0,
+                        digest_name);
+        }
         for (unsigned before = 0u; before < mode; before++) {
             CHECK(memcmp(digest[before], digest[mode], sizeof digest[mode]) != 0);
         }
