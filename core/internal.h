@@ -12,16 +12,21 @@
 #include "lynxplosion.h"
 
 /* Format 8 is the byte-for-byte legacy layout; format 9 appends the fixed
-   UART and Video Policy 2 extension. */
+   UART and Video Policy 2 extension. Format 10 adds the fixed Suzy sprite
+   continuation after the unchanged format-9 prefix. */
 #define LYNX__SNAPSHOT_MAGIC "LYNXSNAP" /* 8 bytes, no terminating NUL in the blob */
 #define LYNX__SNAPSHOT_MAGIC_LEN 8u
 #define LYNX__SNAPSHOT_FORMAT 8u
 #define LYNX__SNAPSHOT_FORMAT_EXTENDED 9u
+#define LYNX__SNAPSHOT_FORMAT_SUZY 10u
 #define LYNX__SNAPSHOT_FEATURE_UART 0x00000001u
 #define LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2 0x00000002u
+#define LYNX__SNAPSHOT_FEATURE_SUZY 0x00000004u
 #define LYNX__SNAPSHOT_FEATURE_MASK_LEN 4u
 #define LYNX__UART_SNAPSHOT_LEN 64u
 #define LYNX__VIDEO_POLICY2_SNAPSHOT_LEN 32u
+#define LYNX__SUZY_SPRITE_SNAPSHOT_LEN 176u
+#define LYNX__SUZY_SPRITE_SCB_BYTES 11u
 #define LYNX__BUILD_ID_FIELD 128u
 #define LYNX__SNAPSHOT_HEADER_LEN 256u  /* prior header + timing-policy identity */
 #define LYNX__VIDEO_CAPTURE_PENS 8160u
@@ -64,8 +69,13 @@
     (LYNX__SNAPSHOT_FEATURE_OFFSET + LYNX__SNAPSHOT_FEATURE_MASK_LEN)
 #define LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET \
     (LYNX__SNAPSHOT_UART_OFFSET + LYNX__UART_SNAPSHOT_LEN)
+#define LYNX__SNAPSHOT_SUZY_OFFSET \
+    (LYNX__SNAPSHOT_VIDEO_POLICY2_OFFSET + LYNX__VIDEO_POLICY2_SNAPSHOT_LEN)
+#define LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN \
+    (LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN + LYNX__SUZY_SPRITE_SNAPSHOT_LEN)
 
-/* Reserved internally until the later plan adds the public timing policy. */
+/* The sprite policy has an independent identity even though its video
+   behavior composes the existing Video Policy 2 implementation. */
 
 /* The payload layout belongs to the format number: a layout change without a
    format bump stops the build. */
@@ -74,6 +84,12 @@ _Static_assert(LYNX__SNAPSHOT_FORMAT != 8u || LYNX__SNAPSHOT_PAYLOAD_LEN == 7819
 _Static_assert(LYNX__SNAPSHOT_FORMAT_EXTENDED != 9u ||
                    LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN == 78296u,
                "snapshot format 9 has a 78296-byte payload; bump the format to change it");
+_Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
+                   LYNX__SNAPSHOT_SUZY_OFFSET == 78296u,
+               "snapshot format 10 appends Suzy after the format-9 payload");
+_Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
+                   LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN == 78472u,
+               "snapshot format 10 has a 78472-byte payload");
 
 /* Build identity string baked at configure time (core/build_id.c.in). */
 extern const char lynx__build_id[];
@@ -166,6 +182,7 @@ enum {
     LYNX__MACHINE_EVENT_SAMPLE_PRIORITY = 4u,
     LYNX__MACHINE_EVENT_SUZY_PRIORITY = 5u,
     LYNX__MACHINE_EVENT_CPU_PRIORITY = 6u,
+    LYNX__MACHINE_EVENT_SPRITE_PRIORITY = 7u,
     LYNX__MACHINE_EVENT_SEQUENCE = 0u,
 };
 
@@ -221,6 +238,40 @@ typedef struct lynx__uart_state {
     uint64_t rx_started_tick;
 } lynx__uart_state;
 
+/* Resumable software sprite engine. The fixed-width scalar fields are
+   encoded individually by the format-10 codec; this C layout is never copied
+   into a snapshot. grant_kind marks the occupied RAM interval, while phase
+   marks the next raw-RAM operation after that interval releases. Capacities
+   are fixed for Phase 10: 32 staged SCB bytes, a 254-byte row stream, 8 packed
+   source bytes, 16 pen values, 8 ordered output bytes, one pending pixel and
+   one pending collision operation. This phase accepts only the SCB/row read
+   tags; unused painter fields and tags must remain zero on restore. */
+typedef struct lynx__sprite_state {
+    uint8_t busy, bus_enabled, stop_requested, done_pending;
+    uint8_t cpu_sleeping, collision_inhibit, grant_kind, phase;
+    uint16_t grant_addr;
+    uint8_t grant_data, read_latch, scb_cursor, scb_length;
+    uint8_t quadrant, bit_count;
+    uint64_t grant_start_tick, grant_release_tick;
+    uint16_t scb, next_scb, source, destination;
+    uint16_t collision, depository, row, column;
+    uint16_t horizontal_scale, vertical_scale, stretch, tilt;
+    int16_t x, y;
+    uint16_t row_end, row_source_start;
+    int32_t horizontal_accumulator, vertical_accumulator;
+    int32_t stretch_accumulator, tilt_accumulator;
+    uint32_t decoder_shift, chain_counter;
+    uint8_t scb_staging[32], pens[16];
+    uint8_t packed_source_latch[8], output_latch[8];
+    uint8_t input_cursor, input_length, output_cursor, output_length;
+    uint8_t pending_pixel_value, collision_data, collision_mask, pending_operation;
+    uint16_t pending_pixel_address, pending_collision_address;
+    uint16_t quadrant_origin_x, quadrant_origin_y;
+    uint16_t row_repeat_count, row_source_length;
+    uint8_t sprinit, latched_mode_bits;
+    uint16_t reserved;
+} lynx__sprite_state;
+
 /* Host-side watch and UART output observations are deliberately separate
    from guest machine state. Snapshots and guest digests omit this object. */
 typedef struct lynx__host_observation {
@@ -256,6 +307,7 @@ struct lynx_machine {
     lynx__audio_state audio;
     lynx__video_state video;
     lynx__suzy_state suzy;
+    lynx__sprite_state sprite;
     lynx__uart_state uart;
     lynx__host_observation host_observation;
 };
@@ -322,6 +374,7 @@ uint64_t lynx__audio_advance_sample_phase_before(lynx__audio_state *audio,
 bool lynx__machine_event_before(lynx__machine_event a, lynx__machine_event b);
 void lynx__video_init(lynx__video_state *video, uint32_t timing_policy);
 bool lynx__video_dispctl_valid(uint32_t timing_policy, uint8_t value);
+bool lynx__timing_policy_video2_compatible(uint32_t timing_policy);
 uint64_t lynx__video_policy2_active_offset(uint64_t line_period_ticks);
 bool lynx__video_available(uint16_t addr);
 uint8_t lynx__video_peek(const lynx__video_state *video, uint16_t addr);

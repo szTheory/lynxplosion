@@ -9478,7 +9478,7 @@ static void case_video_page_mode(void)
     /* An invalid timing-policy id is rejected before touching caller storage. */
     lynx_config invalid;
     lynx_config_default(&invalid);
-    invalid.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY2 + 1u;
+    invalid.timing_policy = LYNX_TIMING_POLICY_SUZY1 + 1u;
     memset(machine_buf, 0xA5, MSIZE);
     memcpy(snap_a, machine_buf, MSIZE);
     lynx_machine *invalid_out = NULL;

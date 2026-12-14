@@ -424,11 +424,143 @@ static void run_snapshot_profile(uint32_t profile)
     free(source_allocation);
 }
 
+static void run_suzy_sprite_tracer(uint32_t profile);
+
 static int case_tracer(void)
 {
+    /* SUZY1 is an additive opt-in policy. Keep this assertion in the existing
+       tracer so the first production slice proves that public initialization
+       accepts the policy before exercising the guest path below. */
+    {
+        lynx_config config;
+        lynx_config_default(&config);
+        config.profile = LYNX_PROFILE_LYNX1;
+        config.timing_policy = 3u;
+        const size_t size = lynx_machine_size();
+        const size_t alignment = lynx_machine_align();
+        const size_t allocated_size = (size + alignment - 1u) & ~(alignment - 1u);
+        void *allocation = aligned_alloc(alignment, allocated_size);
+        lynx_machine *machine = NULL;
+        CHECK(allocation != NULL);
+        if (allocation != NULL) {
+            const lynx_status status = lynx_machine_init(allocation, size, &config, &machine);
+            CHECK_EQ_U64(status, LYNX_OK);
+            if (status == LYNX_OK) lynx_machine_deinit(machine);
+            free(allocation);
+        }
+    }
     run_profile(LYNX_PROFILE_LYNX1);
     run_profile(LYNX_PROFILE_LYNX2);
+    run_suzy_sprite_tracer(LYNX_PROFILE_LYNX1);
+    run_suzy_sprite_tracer(LYNX_PROFILE_LYNX2);
+    test_timing_policy = LYNX_TIMING_POLICY_LEGACY_FLAT5;
     return check_failures == 0 ? 0 : 1;
+}
+
+static void run_suzy_sprite_tracer(uint32_t profile)
+{
+    const suzy_write workload[] = {
+        /* One legal SCB, one non-empty row, and its terminal offset. */
+        {0x0300u, 0x00u}, {0x0301u, 0x80u}, {0x0302u, 0x20u},
+        {0x0303u, 0x00u}, {0x0304u, 0x00u},
+        {0x0305u, 0x10u}, {0x0306u, 0x03u},
+        {0x0307u, 0x00u}, {0x0308u, 0x00u},
+        {0x0309u, 0x00u}, {0x030Au, 0x00u},
+        {0x0310u, 0x02u}, {0x0311u, 0xA5u}, {0x0312u, 0x00u},
+        {0xFC10u, 0x00u}, {0xFC11u, 0x03u},
+        {0xFC90u, 0x01u}, {0xFC92u, 0x20u},
+        {0xFC91u, 0x01u}, {0xFD91u, 0x00u}
+    };
+    test_timing_policy = 3u;
+    suzy_live_machine source = load_guest_writes(
+        profile, workload, sizeof workload / sizeof workload[0]);
+    if (source.machine == NULL) {
+        destroy_live_machine(&source);
+        test_timing_policy = LYNX_TIMING_POLICY_LEGACY_FLAT5;
+        return;
+    }
+
+    bool found_in_flight = false;
+    for (uint32_t step = 0u; step < 5000u && !found_in_flight; step++) {
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        const lynx_status status = lynx_advance(source.machine, 1u, &consumed, &stop);
+        CHECK_EQ_U64(status, LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(consumed, 1u);
+        found_in_flight = source.machine->sprite.grant_kind != 0u;
+    }
+    CHECK_NAMED(found_in_flight,
+                "suzy.tracer guest reaches a resumable raw-RAM grant");
+    CHECK_EQ_U64(source.machine->cfg.timing_policy, 3u);
+    CHECK_EQ_U64(source.machine->video.timing_policy,
+                 LYNX_TIMING_POLICY_VIDEO_POLICY2);
+
+    size_t snapshot_size = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(source.machine, &snapshot_size), LYNX_OK);
+    CHECK_EQ_U64(snapshot_size,
+                 LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN);
+    uint8_t *snapshot = malloc(snapshot_size);
+    CHECK(snapshot != NULL);
+    size_t written = 0u;
+    if (snapshot != NULL) {
+        CHECK_EQ_U64(lynx_snapshot_save(source.machine, snapshot, snapshot_size,
+                                        &written), LYNX_OK);
+        CHECK_EQ_U64(written, snapshot_size);
+        CHECK_EQ_U64(snapshot[8], LYNX__SNAPSHOT_FORMAT_SUZY);
+        CHECK_EQ_U64(snapshot[LYNX__SNAPSHOT_HEADER_LEN +
+                              LYNX__SNAPSHOT_FEATURE_OFFSET],
+                     LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2 |
+                         LYNX__SNAPSHOT_FEATURE_SUZY);
+
+        suzy_live_machine restored = load_guest_writes(
+            profile, workload, sizeof workload / sizeof workload[0]);
+        if (restored.machine != NULL) {
+            CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot,
+                                               snapshot_size), LYNX_OK);
+            CHECK_EQ_U64(restored.machine->sprite.grant_kind,
+                         source.machine->sprite.grant_kind);
+            uint8_t source_digest[32], restored_digest[32];
+            CHECK_EQ_U64(lynx_state_digest(source.machine, source_digest), LYNX_OK);
+            CHECK_EQ_U64(lynx_state_digest(restored.machine, restored_digest), LYNX_OK);
+            CHECK(memcmp(source_digest, restored_digest, sizeof source_digest) == 0);
+            uint8_t *source_ram = malloc(LYNX_ADDRESS_SPACE);
+            uint8_t *restored_ram = malloc(LYNX_ADDRESS_SPACE);
+            CHECK(source_ram != NULL && restored_ram != NULL);
+            if (source_ram != NULL && restored_ram != NULL) {
+                CHECK_EQ_U64(lynx_read_memory(source.machine, 0u, source_ram,
+                                              LYNX_ADDRESS_SPACE), LYNX_OK);
+                CHECK_EQ_U64(lynx_read_memory(restored.machine, 0u, restored_ram,
+                                              LYNX_ADDRESS_SPACE), LYNX_OK);
+                CHECK(memcmp(source_ram, restored_ram, LYNX_ADDRESS_SPACE) == 0);
+            }
+            free(source_ram);
+            free(restored_ram);
+
+            uint64_t source_consumed = 0u, restored_consumed = 0u;
+            lynx_stop_reason source_stop = LYNX_STOP_UNAVAILABLE;
+            lynx_stop_reason restored_stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(source.machine, 5000u, &source_consumed,
+                                      &source_stop), LYNX_OK);
+            CHECK_EQ_U64(lynx_advance(restored.machine, 5000u, &restored_consumed,
+                                      &restored_stop), LYNX_OK);
+            CHECK_EQ_U64(source_stop, LYNX_STOP_BUDGET);
+            CHECK_EQ_U64(restored_stop, LYNX_STOP_BUDGET);
+            CHECK_EQ_U64(source_consumed, restored_consumed);
+            CHECK_EQ_U64(source.machine->sprite.busy, 0u);
+            CHECK_EQ_U64(restored.machine->sprite.busy, 0u);
+            CHECK_EQ_U64(source.machine->sprite.done_pending, 1u);
+            CHECK_EQ_U64(restored.machine->sprite.done_pending, 1u);
+            CHECK_EQ_U64(source.machine->sprite.chain_counter, 14u);
+            CHECK_EQ_U64(restored.machine->sprite.chain_counter, 14u);
+            CHECK_EQ_U64(lynx_state_digest(source.machine, source_digest), LYNX_OK);
+            CHECK_EQ_U64(lynx_state_digest(restored.machine, restored_digest), LYNX_OK);
+            CHECK(memcmp(source_digest, restored_digest, sizeof source_digest) == 0);
+            destroy_live_machine(&restored);
+        }
+    }
+    free(snapshot);
+    destroy_live_machine(&source);
 }
 
 static int case_snapshot_tracer(void)

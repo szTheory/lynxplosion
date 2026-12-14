@@ -72,11 +72,13 @@ enum { LYNX_RAM_POLICY_ZERO = 0, LYNX_RAM_POLICY_SPLITMIX64 = 1 };
 /* The default legacy policy preserves flat five-tick CPU timing and performs
    no video or refresh grants. VIDEO_POLICY1 enables the bounded, unverified
    single-byte video grants. VIDEO_POLICY2 selects grouped video DMA and the
-   wider CPU instruction-byte stream described by the frame API. */
+   wider CPU instruction-byte stream described by the frame API. SUZY1 keeps
+   those video behaviors and adds a resumable, unverified sprite bus policy. */
 enum {
     LYNX_TIMING_POLICY_LEGACY_FLAT5 = 0,
     LYNX_TIMING_POLICY_VIDEO_POLICY1 = 1,
-    LYNX_TIMING_POLICY_VIDEO_POLICY2 = 2
+    LYNX_TIMING_POLICY_VIDEO_POLICY2 = 2,
+    LYNX_TIMING_POLICY_SUZY1 = 3
 };
 
 /* Register ids for lynx_read_register. P reads with bits 4 and 5 set.

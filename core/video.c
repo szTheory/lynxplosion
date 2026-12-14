@@ -73,17 +73,25 @@ void lynx__video_init(lynx__video_state *video, uint32_t timing_policy)
         return;
     }
     memset(video, 0, sizeof *video);
-    video->timing_policy = (uint8_t)timing_policy;
-    if (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
-        timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+    const uint32_t video_policy = timing_policy == LYNX_TIMING_POLICY_SUZY1 ?
+                                      LYNX_TIMING_POLICY_VIDEO_POLICY2 : timing_policy;
+    video->timing_policy = (uint8_t)video_policy;
+    if (video_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
+        video_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
         video->refresh_next_tick = REFRESH_PERIOD;
     }
+}
+
+bool lynx__timing_policy_video2_compatible(uint32_t timing_policy)
+{
+    return timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2 ||
+           timing_policy == LYNX_TIMING_POLICY_SUZY1;
 }
 
 bool lynx__video_dispctl_valid(uint32_t timing_policy, uint8_t value)
 {
     return value <= 1u ||
-           (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2 &&
+           (lynx__timing_policy_video2_compatible(timing_policy) &&
             (value == 0x0Cu || value == 0x0Du));
 }
 

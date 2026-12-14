@@ -1,4 +1,5 @@
-/* Snapshot save and restore, legacy format 8 and feature format 9.
+/* Snapshot save and restore, legacy format 8, feature format 9 and Suzy
+   continuation format 10.
 
    A snapshot is a header followed by a payload. Every integer is
    little-endian and is written and read one field at a time, never by copying
@@ -40,9 +41,10 @@
        docs/snapshot-audio.md
      78108 Suzy state: fieldwise 88-byte record
    Format 9 appends 100 bytes to that payload: u32 feature mask, 64-byte UART
-   record, and 32-byte Video Policy 2 record. All fields are little-endian;
-   every unassigned byte is zero and validated as zero. The fixed extension
-   keeps format 9 stable as its selected feature records gain state.
+   record, and 32-byte Video Policy 2 record. Format 10 retains that prefix
+   and appends the fixed 176-byte Suzy continuation. All fields are
+   little-endian; every unassigned byte is zero and validated as zero. The
+   fixed extensions keep prior formats stable as selected features gain state.
    The profile is not in the payload: it is part of the header identity. The
    CPU request and wake_pending are derived state and are never stored; restore
    recomputes them from CPU state, timer pending bits and the serial IRQ latch.
@@ -62,8 +64,8 @@
    Formats 1 through 7 are refused as version errors.
 
    Reversibility: each format requires the same build and matching feature
-   selection. Format 8 is accepted only for legacy machines; format 9 is
-   accepted only for machines whose selected feature mask matches the blob.
+   selection. Format 8 is accepted only for legacy machines; formats 9 and 10
+   are accepted only for machines whose selected feature mask matches the blob.
    No migration is attempted between formats or builds. */
 
 #include <stddef.h>
@@ -131,10 +133,52 @@ _Static_assert(P_PAGE_LATCH + 1 == P_TICKS, "snapshot byte fields meet the clock
 _Static_assert(P_TIMERS == 65568, "timer bank follows RAM without padding");
 _Static_assert(P_SUZY == 78108, "Suzy snapshot follows the audio envelope");
 
+/* Format-10 Suzy continuation byte offsets. Keep this table independent of
+   the private C struct so each wire field remains explicit and stable. */
+enum {
+    S_BUSY = 0, S_BUS_ENABLED = 1, S_STOP_REQUESTED = 2, S_DONE_PENDING = 3,
+    S_CPU_SLEEPING = 4, S_COLLISION_INHIBIT = 5, S_GRANT_KIND = 6, S_PHASE = 7,
+    S_GRANT_ADDRESS = 8, S_GRANT_DATA = 10, S_READ_LATCH = 11,
+    S_SCB_CURSOR = 12, S_SCB_LENGTH = 13, S_QUADRANT = 14, S_BIT_COUNT = 15,
+    S_GRANT_START_TICK = 16, S_GRANT_RELEASE_TICK = 24,
+    S_SCB = 32, S_NEXT_SCB = 34, S_SOURCE = 36, S_DESTINATION = 38,
+    S_COLLISION = 40, S_DEPOSITORY = 42, S_ROW = 44, S_COLUMN = 46,
+    S_HORIZONTAL_SCALE = 48, S_VERTICAL_SCALE = 50, S_STRETCH = 52, S_TILT = 54,
+    S_X = 56, S_Y = 58, S_ROW_END = 60, S_ROW_SOURCE_START = 62,
+    S_HORIZONTAL_ACCUMULATOR = 64, S_VERTICAL_ACCUMULATOR = 68,
+    S_STRETCH_ACCUMULATOR = 72, S_TILT_ACCUMULATOR = 76,
+    S_DECODER_SHIFT = 80, S_CHAIN_COUNTER = 84,
+    S_SCB_STAGING = 88, S_PENS = 120, S_PACKED_SOURCE_LATCH = 136,
+    S_OUTPUT_LATCH = 144,
+    S_INPUT_CURSOR = 152, S_INPUT_LENGTH = 153, S_OUTPUT_CURSOR = 154,
+    S_OUTPUT_LENGTH = 155, S_PENDING_PIXEL_VALUE = 156, S_COLLISION_DATA = 157,
+    S_COLLISION_MASK = 158, S_PENDING_OPERATION = 159,
+    S_PENDING_PIXEL_ADDRESS = 160, S_PENDING_COLLISION_ADDRESS = 162,
+    S_QUADRANT_ORIGIN_X = 164, S_QUADRANT_ORIGIN_Y = 166,
+    S_ROW_REPEAT_COUNT = 168, S_ROW_SOURCE_LENGTH = 170,
+    S_SPRINIT = 172, S_LATCHED_MODE_BITS = 173, S_RESERVED = 174,
+    S_END = 176
+};
+
+_Static_assert(S_GRANT_START_TICK + 8 == S_GRANT_RELEASE_TICK,
+               "format-10 grant timestamps are adjacent u64 fields");
+_Static_assert(S_ROW_SOURCE_START + 2 == S_HORIZONTAL_ACCUMULATOR &&
+                   S_CHAIN_COUNTER + 4 == S_SCB_STAGING,
+               "format-10 SCB, row and accumulator fields are contiguous");
+_Static_assert(S_SCB_STAGING + 32 == S_PENS && S_PENS + 16 == S_PACKED_SOURCE_LATCH,
+               "format-10 SCB and pen capacities are fixed");
+_Static_assert(S_PACKED_SOURCE_LATCH + 8 == S_OUTPUT_LATCH &&
+                   S_OUTPUT_LATCH + 8 == S_INPUT_CURSOR,
+               "format-10 data latches meet cursor fields");
+_Static_assert(S_PENDING_OPERATION + 1 == S_PENDING_PIXEL_ADDRESS &&
+                   S_RESERVED + 2 == S_END && S_END == LYNX__SUZY_SPRITE_SNAPSHOT_LEN,
+               "format-10 continuation has exactly 176 bytes");
+
 #define SNAPSHOT_TOTAL ((size_t)LYNX__SNAPSHOT_HEADER_LEN + (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN)
 
 static int bytes_zero(const uint8_t *bytes, size_t count);
 static uint32_t selected_features(const lynx_machine *m);
+static size_t snapshot_payload_size(const lynx_machine *m);
 
 static void put_u16(uint8_t *p, uint16_t v)
 {
@@ -159,6 +203,22 @@ static void put_u64(uint8_t *p, uint64_t v)
 static uint16_t get_u16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8));
+}
+
+static uint32_t get_u32(const uint8_t *p);
+
+static int16_t get_i16(const uint8_t *p)
+{
+    const uint16_t raw = get_u16(p);
+    if (raw <= INT16_MAX) return (int16_t)raw;
+    return (int16_t)(-(int32_t)(0x10000u - raw));
+}
+
+static int32_t get_i32(const uint8_t *p)
+{
+    const uint32_t raw = get_u32(p);
+    if (raw <= INT32_MAX) return (int32_t)raw;
+    return (int32_t)(-(int64_t)(UINT64_C(0x100000000) - raw));
 }
 
 static uint32_t get_u32(const uint8_t *p)
@@ -297,14 +357,14 @@ bool lynx__uart_valid(const lynx__uart_state *uart, uint64_t ticks)
     return true;
 }
 
-static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN -
+static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN -
                                                    LYNX__SNAPSHOT_PAYLOAD_LEN],
                                      const lynx_machine *m)
 {
-    memset(out, 0, LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN);
+    memset(out, 0, snapshot_payload_size(m) - (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN);
     put_u32(out, selected_features(m));
     lynx__uart_snapshot_write(out + LYNX__SNAPSHOT_FEATURE_MASK_LEN, &m->uart);
-    if (m->cfg.timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+    if (lynx__timing_policy_video2_compatible(m->cfg.timing_policy)) {
         uint8_t *video = out + LYNX__SNAPSHOT_FEATURE_MASK_LEN + LYNX__UART_SNAPSHOT_LEN;
         video[0] = m->cpu_page_stream_open;
         video[1] = m->video.policy2_timer0_seen;
@@ -313,6 +373,171 @@ static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_EXTENDED_PAYLOAD
         put_u64(video + 4u, m->video.policy2_line_period_ticks);
         put_u64(video + 12u, m->video.policy2_last_timer0_tick);
     }
+    if (m->cfg.timing_policy == LYNX_TIMING_POLICY_SUZY1) {
+        uint8_t *sprite = out + LYNX__SNAPSHOT_SUZY_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET;
+        const lynx__sprite_state *s = &m->sprite;
+        sprite[S_BUSY] = s->busy; sprite[S_BUS_ENABLED] = s->bus_enabled;
+        sprite[S_STOP_REQUESTED] = s->stop_requested;
+        sprite[S_DONE_PENDING] = s->done_pending;
+        sprite[S_CPU_SLEEPING] = s->cpu_sleeping;
+        sprite[S_COLLISION_INHIBIT] = s->collision_inhibit;
+        sprite[S_GRANT_KIND] = s->grant_kind; sprite[S_PHASE] = s->phase;
+        put_u16(sprite + S_GRANT_ADDRESS, s->grant_addr);
+        sprite[S_GRANT_DATA] = s->grant_data; sprite[S_READ_LATCH] = s->read_latch;
+        sprite[S_SCB_CURSOR] = s->scb_cursor; sprite[S_SCB_LENGTH] = s->scb_length;
+        sprite[S_QUADRANT] = s->quadrant; sprite[S_BIT_COUNT] = s->bit_count;
+        put_u64(sprite + S_GRANT_START_TICK, s->grant_start_tick);
+        put_u64(sprite + S_GRANT_RELEASE_TICK, s->grant_release_tick);
+        put_u16(sprite + S_SCB, s->scb); put_u16(sprite + S_NEXT_SCB, s->next_scb);
+        put_u16(sprite + S_SOURCE, s->source); put_u16(sprite + S_DESTINATION, s->destination);
+        put_u16(sprite + S_COLLISION, s->collision); put_u16(sprite + S_DEPOSITORY, s->depository);
+        put_u16(sprite + S_ROW, s->row); put_u16(sprite + S_COLUMN, s->column);
+        put_u16(sprite + S_HORIZONTAL_SCALE, s->horizontal_scale);
+        put_u16(sprite + S_VERTICAL_SCALE, s->vertical_scale);
+        put_u16(sprite + S_STRETCH, s->stretch); put_u16(sprite + S_TILT, s->tilt);
+        put_u16(sprite + S_X, (uint16_t)s->x); put_u16(sprite + S_Y, (uint16_t)s->y);
+        put_u16(sprite + S_ROW_END, s->row_end);
+        put_u16(sprite + S_ROW_SOURCE_START, s->row_source_start);
+        put_u32(sprite + S_HORIZONTAL_ACCUMULATOR, (uint32_t)s->horizontal_accumulator);
+        put_u32(sprite + S_VERTICAL_ACCUMULATOR, (uint32_t)s->vertical_accumulator);
+        put_u32(sprite + S_STRETCH_ACCUMULATOR, (uint32_t)s->stretch_accumulator);
+        put_u32(sprite + S_TILT_ACCUMULATOR, (uint32_t)s->tilt_accumulator);
+        put_u32(sprite + S_DECODER_SHIFT, s->decoder_shift);
+        put_u32(sprite + S_CHAIN_COUNTER, s->chain_counter);
+        memcpy(sprite + S_SCB_STAGING, s->scb_staging, sizeof s->scb_staging);
+        memcpy(sprite + S_PENS, s->pens, sizeof s->pens);
+        memcpy(sprite + S_PACKED_SOURCE_LATCH, s->packed_source_latch,
+               sizeof s->packed_source_latch);
+        memcpy(sprite + S_OUTPUT_LATCH, s->output_latch, sizeof s->output_latch);
+        sprite[S_INPUT_CURSOR] = s->input_cursor;
+        sprite[S_INPUT_LENGTH] = s->input_length;
+        sprite[S_OUTPUT_CURSOR] = s->output_cursor;
+        sprite[S_OUTPUT_LENGTH] = s->output_length;
+        sprite[S_PENDING_PIXEL_VALUE] = s->pending_pixel_value;
+        sprite[S_COLLISION_DATA] = s->collision_data;
+        sprite[S_COLLISION_MASK] = s->collision_mask;
+        sprite[S_PENDING_OPERATION] = s->pending_operation;
+        put_u16(sprite + S_PENDING_PIXEL_ADDRESS, s->pending_pixel_address);
+        put_u16(sprite + S_PENDING_COLLISION_ADDRESS, s->pending_collision_address);
+        put_u16(sprite + S_QUADRANT_ORIGIN_X, s->quadrant_origin_x);
+        put_u16(sprite + S_QUADRANT_ORIGIN_Y, s->quadrant_origin_y);
+        put_u16(sprite + S_ROW_REPEAT_COUNT, s->row_repeat_count);
+        put_u16(sprite + S_ROW_SOURCE_LENGTH, s->row_source_length);
+        sprite[S_SPRINIT] = s->sprinit;
+        sprite[S_LATCHED_MODE_BITS] = s->latched_mode_bits;
+        put_u16(sprite + S_RESERVED, s->reserved);
+    }
+}
+
+static void sprite_snapshot_read(lynx__sprite_state *s, const uint8_t *in)
+{
+    memset(s, 0, sizeof *s);
+    s->busy = in[S_BUSY]; s->bus_enabled = in[S_BUS_ENABLED];
+    s->stop_requested = in[S_STOP_REQUESTED]; s->done_pending = in[S_DONE_PENDING];
+    s->cpu_sleeping = in[S_CPU_SLEEPING];
+    s->collision_inhibit = in[S_COLLISION_INHIBIT];
+    s->grant_kind = in[S_GRANT_KIND]; s->phase = in[S_PHASE];
+    s->grant_addr = get_u16(in + S_GRANT_ADDRESS);
+    s->grant_data = in[S_GRANT_DATA]; s->read_latch = in[S_READ_LATCH];
+    s->scb_cursor = in[S_SCB_CURSOR]; s->scb_length = in[S_SCB_LENGTH];
+    s->quadrant = in[S_QUADRANT]; s->bit_count = in[S_BIT_COUNT];
+    s->grant_start_tick = get_u64(in + S_GRANT_START_TICK);
+    s->grant_release_tick = get_u64(in + S_GRANT_RELEASE_TICK);
+    s->scb = get_u16(in + S_SCB); s->next_scb = get_u16(in + S_NEXT_SCB);
+    s->source = get_u16(in + S_SOURCE); s->destination = get_u16(in + S_DESTINATION);
+    s->collision = get_u16(in + S_COLLISION); s->depository = get_u16(in + S_DEPOSITORY);
+    s->row = get_u16(in + S_ROW); s->column = get_u16(in + S_COLUMN);
+    s->horizontal_scale = get_u16(in + S_HORIZONTAL_SCALE);
+    s->vertical_scale = get_u16(in + S_VERTICAL_SCALE);
+    s->stretch = get_u16(in + S_STRETCH); s->tilt = get_u16(in + S_TILT);
+    s->x = get_i16(in + S_X); s->y = get_i16(in + S_Y);
+    s->row_end = get_u16(in + S_ROW_END);
+    s->row_source_start = get_u16(in + S_ROW_SOURCE_START);
+    s->horizontal_accumulator = get_i32(in + S_HORIZONTAL_ACCUMULATOR);
+    s->vertical_accumulator = get_i32(in + S_VERTICAL_ACCUMULATOR);
+    s->stretch_accumulator = get_i32(in + S_STRETCH_ACCUMULATOR);
+    s->tilt_accumulator = get_i32(in + S_TILT_ACCUMULATOR);
+    s->decoder_shift = get_u32(in + S_DECODER_SHIFT);
+    s->chain_counter = get_u32(in + S_CHAIN_COUNTER);
+    memcpy(s->scb_staging, in + S_SCB_STAGING, sizeof s->scb_staging);
+    memcpy(s->pens, in + S_PENS, sizeof s->pens);
+    memcpy(s->packed_source_latch, in + S_PACKED_SOURCE_LATCH,
+           sizeof s->packed_source_latch);
+    memcpy(s->output_latch, in + S_OUTPUT_LATCH, sizeof s->output_latch);
+    s->input_cursor = in[S_INPUT_CURSOR]; s->input_length = in[S_INPUT_LENGTH];
+    s->output_cursor = in[S_OUTPUT_CURSOR]; s->output_length = in[S_OUTPUT_LENGTH];
+    s->pending_pixel_value = in[S_PENDING_PIXEL_VALUE];
+    s->collision_data = in[S_COLLISION_DATA];
+    s->collision_mask = in[S_COLLISION_MASK];
+    s->pending_operation = in[S_PENDING_OPERATION];
+    s->pending_pixel_address = get_u16(in + S_PENDING_PIXEL_ADDRESS);
+    s->pending_collision_address = get_u16(in + S_PENDING_COLLISION_ADDRESS);
+    s->quadrant_origin_x = get_u16(in + S_QUADRANT_ORIGIN_X);
+    s->quadrant_origin_y = get_u16(in + S_QUADRANT_ORIGIN_Y);
+    s->row_repeat_count = get_u16(in + S_ROW_REPEAT_COUNT);
+    s->row_source_length = get_u16(in + S_ROW_SOURCE_LENGTH);
+    s->sprinit = in[S_SPRINIT]; s->latched_mode_bits = in[S_LATCHED_MODE_BITS];
+    s->reserved = get_u16(in + S_RESERVED);
+}
+
+static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
+                              int irq_pending, const uint8_t *wire)
+{
+    const bool grant_active = s->grant_kind == 1u;
+    if (s->busy > 1u || s->bus_enabled > 1u || s->stop_requested > 1u ||
+        s->done_pending > 1u || s->cpu_sleeping > 1u || s->collision_inhibit > 1u ||
+        s->grant_kind > 1u || s->phase > 3u || s->scb_length > 32u ||
+        s->scb_cursor > s->scb_length || s->quadrant > 4u || s->bit_count > 7u ||
+        s->input_cursor > s->input_length || s->output_cursor > s->output_length ||
+        s->output_length > sizeof s->output_latch ||
+        s->pending_operation > 1u || s->reserved != 0u ||
+        (s->latched_mode_bits & (uint8_t)~0x14u) != 0u ||
+        (s->scb_length != 0u && s->scb_length != LYNX__SUZY_SPRITE_SCB_BYTES) ||
+        s->row_source_length > 254u || s->bit_count != 0u ||
+        s->destination != 0u || s->collision != 0u || s->depository != 0u ||
+        s->column != 0u || s->horizontal_scale != 0u || s->vertical_scale != 0u ||
+        s->stretch != 0u || s->tilt != 0u ||
+        s->horizontal_accumulator != 0 || s->vertical_accumulator != 0 ||
+        s->stretch_accumulator != 0 || s->tilt_accumulator != 0 ||
+        s->output_cursor != 0u || s->output_length != 0u ||
+        s->pending_pixel_value != 0u || s->collision_data != 0u ||
+        s->collision_mask != 0u || s->pending_pixel_address != 0u ||
+        s->pending_collision_address != 0u || s->quadrant_origin_x != 0u ||
+        s->quadrant_origin_y != 0u || s->row_repeat_count != 0u || s->sprinit != 0u ||
+        !bytes_zero(s->pens, sizeof s->pens) ||
+        !bytes_zero(s->output_latch, sizeof s->output_latch) ||
+        (s->cpu_sleeping != 0u && (irq_pending || s->done_pending != 0u)) ||
+        !bytes_zero(wire + S_RESERVED, S_END - S_RESERVED) ||
+        !bytes_zero(wire + S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES,
+                    S_PENS - (S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES))) {
+        return 0;
+    }
+    if (s->busy != 0u) {
+        if (s->phase == 0u || s->scb == 0u || s->scb_length != 11u ||
+            (s->phase == 1u && s->scb_cursor >= s->scb_length) ||
+            (s->phase != 1u && s->scb_cursor != 0u)) return 0;
+    } else if (s->phase != 0u || s->stop_requested != 0u) {
+        return 0;
+    }
+    if (s->phase == 3u) {
+        if (s->input_length == 0u || s->input_cursor >= s->input_length ||
+            s->input_length != s->row_source_length) return 0;
+    } else if (s->input_cursor != 0u || s->input_length != 0u) {
+        return 0;
+    }
+    if (grant_active) {
+        if (s->pending_operation != 1u || s->grant_data != s->read_latch ||
+            s->grant_release_tick < ticks || s->grant_start_tick > ticks ||
+            s->grant_start_tick > UINT64_MAX - 5u ||
+            s->grant_release_tick != s->grant_start_tick + 5u) return 0;
+    } else if (s->grant_addr != 0u || s->grant_data != 0u || s->read_latch != 0u ||
+               s->grant_start_tick != 0u || s->grant_release_tick != 0u ||
+               s->pending_operation != 0u) {
+        return 0;
+    }
+    if (!bytes_zero(s->scb_staging + LYNX__SUZY_SPRITE_SCB_BYTES,
+                    sizeof s->scb_staging - LYNX__SUZY_SPRITE_SCB_BYTES)) return 0;
+    return 1;
 }
 
 /* The build id, NUL-padded to the 128-byte header field. The configure step
@@ -348,8 +573,11 @@ static uint32_t selected_features(const lynx_machine *m)
     if ((m->feature_flags & (uint32_t)LYNX_MACHINE_UART) != 0u) {
         features |= LYNX__SNAPSHOT_FEATURE_UART;
     }
-    if (m->cfg.timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) {
+    if (lynx__timing_policy_video2_compatible(m->cfg.timing_policy)) {
         features |= LYNX__SNAPSHOT_FEATURE_VIDEO_POLICY2;
+    }
+    if (m->cfg.timing_policy == LYNX_TIMING_POLICY_SUZY1) {
+        features |= LYNX__SNAPSHOT_FEATURE_SUZY;
     }
     return features;
 }
@@ -361,6 +589,9 @@ static bool extended_snapshot(const lynx_machine *m)
 
 static size_t snapshot_payload_size(const lynx_machine *m)
 {
+    if ((selected_features(m) & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u) {
+        return (size_t)LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN;
+    }
     return extended_snapshot(m) ? (size_t)LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN :
                                   (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN;
 }
@@ -372,6 +603,9 @@ static size_t snapshot_size_for(const lynx_machine *m)
 
 static uint32_t snapshot_format_for(const lynx_machine *m)
 {
+    if ((selected_features(m) & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u) {
+        return LYNX__SNAPSHOT_FORMAT_SUZY;
+    }
     return extended_snapshot(m) ? LYNX__SNAPSHOT_FORMAT_EXTENDED : LYNX__SNAPSHOT_FORMAT;
 }
 
@@ -429,7 +663,7 @@ static uint64_t max_public_ready_span(uint8_t cost_model, uint32_t timing_policy
        production video schedule uses at most five ticks; the legacy test
        table's largest price is test_skew=14. */
     if (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
-        timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY2) return 4u;
+        lynx__timing_policy_video2_compatible(timing_policy)) return 4u;
     switch (cost_model) {
     case LYNX__COST_FLAT5:
         return 4u;
@@ -506,18 +740,21 @@ static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
 {
     static const uint8_t domain_v4[] = "lynxplosion.guest-state.v4";
     static const uint8_t domain_v5[] = "lynxplosion.guest-state.v5";
+    static const uint8_t domain_v6[] = "lynxplosion.guest-state.v6";
     uint8_t cpu[13];
     uint8_t timer_records[LYNX__TIMER_COUNT * 4u + 4u];
     uint8_t video[LYNX__VIDEO_SNAPSHOT_LEN];
     uint8_t audio[LYNX__AUDIO_SNAPSHOT_LEN];
     uint8_t suzy[LYNX__SUZY_SNAPSHOT_LEN];
-    uint8_t extension[LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN -
+    uint8_t extension[LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN -
                       LYNX__SNAPSHOT_PAYLOAD_LEN];
     uint8_t digest[32];
     lynx__sha256 hash;
     const bool extended = extended_snapshot(m);
-    const uint8_t *domain = extended ? domain_v5 : domain_v4;
-    const size_t domain_len = extended ? sizeof domain_v5 : sizeof domain_v4;
+    const bool has_sprite = (selected_features(m) & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u;
+    const uint8_t *domain = has_sprite ? domain_v6 : (extended ? domain_v5 : domain_v4);
+    const size_t domain_len = has_sprite ? sizeof domain_v6 :
+                              (extended ? sizeof domain_v5 : sizeof domain_v4);
 
     put_u16(cpu, m->cpu.pc);
     cpu[2] = m->cpu.a;
@@ -566,7 +803,9 @@ static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
     lynx__sha256_update(&hash, suzy, sizeof suzy);
     if (extended) {
         snapshot_extension_write(extension, m);
-        lynx__sha256_update(&hash, extension, sizeof extension);
+        const size_t extension_len = has_sprite ? sizeof extension :
+            (size_t)(LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN);
+        lynx__sha256_update(&hash, extension, extension_len);
     }
     lynx__sha256_final(&hash, digest);
     memcpy(out, digest, sizeof digest);
@@ -766,10 +1005,12 @@ static int video_state_valid(const lynx__video_state *video, uint64_t ticks, uin
         DMA_GRANT_TICKS = LYNX__VIDEO_DMA_TICKS,
         REFRESH_PERIOD_TICKS = LYNX__VIDEO_REFRESH_PERIOD
     };
-    const int policy2 = policy == LYNX_TIMING_POLICY_VIDEO_POLICY2;
+    const int policy2 = lynx__timing_policy_video2_compatible(policy);
+    const uint32_t video_policy = policy == LYNX_TIMING_POLICY_SUZY1 ?
+                                      LYNX_TIMING_POLICY_VIDEO_POLICY2 : policy;
     const uint64_t hold_ticks = policy2 ? LYNX__VIDEO_POLICY2_GROUP_HOLD_TICKS : DMA_GRANT_TICKS;
-    if (video->timing_policy != policy || video->input_mask > LYNX_INPUT_MASK ||
-        video->lefthand > 1u || !lynx__video_dispctl_valid(policy, video->dispctl) ||
+    if (video->timing_policy != video_policy || video->input_mask > LYNX_INPUT_MASK ||
+        video->lefthand > 1u || !lynx__video_dispctl_valid(video_policy, video->dispctl) ||
         video->frame_synced > 1u || video->line_ordinal > 104u ||
         video->row_active > 1u || video->capture_rows > LYNX_FRAME_MAX_ROWS ||
         video->capture_partial > 1u || video->frame_end_tick != 0u ||
@@ -945,7 +1186,7 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
     video_snapshot_write(payload + P_VIDEO, &m->video);
     audio_snapshot_write(payload + P_AUDIO, &m->audio);
     lynx__suzy_snapshot_write(payload + P_SUZY, &m->suzy);
-    if (format == LYNX__SNAPSHOT_FORMAT_EXTENDED) {
+    if (format >= LYNX__SNAPSHOT_FORMAT_EXTENDED) {
         snapshot_extension_write(payload + LYNX__SNAPSHOT_FEATURE_OFFSET, m);
     }
 
@@ -1130,9 +1371,11 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     }
 
     lynx__uart_state uart_cand;
+    lynx__sprite_state sprite_cand;
     uint8_t cpu_page_stream_open = 0u;
     memset(&uart_cand, 0, sizeof uart_cand);
-    if (expected_format == LYNX__SNAPSHOT_FORMAT_EXTENDED) {
+    memset(&sprite_cand, 0, sizeof sprite_cand);
+    if (expected_format >= LYNX__SNAPSHOT_FORMAT_EXTENDED) {
         const uint8_t *extension = payload + LYNX__SNAPSHOT_FEATURE_OFFSET;
         if (get_u32(extension) != expected_features) {
             return LYNX_ERR_SNAPSHOT_MISMATCH;
@@ -1173,6 +1416,17 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
         } else if (!bytes_zero(video_policy2_record, LYNX__VIDEO_POLICY2_SNAPSHOT_LEN)) {
             return LYNX_ERR_SNAPSHOT_INVALID;
         }
+        if ((expected_features & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u) {
+            const uint8_t *sprite_record =
+                extension + LYNX__SNAPSHOT_SUZY_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET;
+            sprite_snapshot_read(&sprite_cand, sprite_record);
+            const int irq_pending = timer_cand.pending != 0u || uart_cand.irq != 0u;
+            if (!sprite_state_valid(&sprite_cand, ticks, irq_pending, sprite_record)) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
+        } else if (expected_format == LYNX__SNAPSHOT_FORMAT_SUZY) {
+            return LYNX_ERR_SNAPSHOT_MISMATCH;
+        }
     }
 
     if (!video_state_valid(&video_cand, ticks, ready, m->cfg.timing_policy,
@@ -1203,6 +1457,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     m->audio = audio_cand;
     m->video = video_cand;
     m->suzy = suzy_cand;
+    m->sprite = sprite_cand;
     m->uart = uart_cand;
     m->bus_hold = bus_hold;
     m->wake_pending = timer_cand.pending != 0u ||
