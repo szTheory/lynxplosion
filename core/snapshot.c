@@ -425,7 +425,8 @@ static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN
         put_u16(sprite + S_ROW_SOURCE_LENGTH, s->row_source_length);
         sprite[S_SPRINIT] = s->sprinit;
         sprite[S_LATCHED_MODE_BITS] = s->latched_mode_bits;
-        put_u16(sprite + S_RESERVED, s->reserved);
+        sprite[S_RESERVED] = s->row_end_seen;
+        sprite[S_RESERVED + 1u] = s->reserved;
     }
 }
 
@@ -477,66 +478,106 @@ static void sprite_snapshot_read(lynx__sprite_state *s, const uint8_t *in)
     s->row_repeat_count = get_u16(in + S_ROW_REPEAT_COUNT);
     s->row_source_length = get_u16(in + S_ROW_SOURCE_LENGTH);
     s->sprinit = in[S_SPRINIT]; s->latched_mode_bits = in[S_LATCHED_MODE_BITS];
-    s->reserved = get_u16(in + S_RESERVED);
+    s->row_end_seen = in[S_RESERVED];
+    s->reserved = in[S_RESERVED + 1u];
+}
+
+static uint8_t sprite_expected_scb_length(uint8_t control1)
+{
+    if ((control1 & 0x04u) != 0u) return 5u;
+    const uint8_t reload = (uint8_t)((control1 >> 4) & 0x03u);
+    uint8_t length = LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES;
+    if (reload >= 1u) length = (uint8_t)(length + 4u);
+    if (reload >= 2u) length = (uint8_t)(length + 2u);
+    if (reload >= 3u) length = (uint8_t)(length + 2u);
+    if ((control1 & 0x08u) == 0u) length = (uint8_t)(length + 8u);
+    return length;
 }
 
 static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
                               int irq_pending, const uint8_t *wire)
 {
-    const bool grant_active = s->grant_kind == 1u;
+    const bool read_grant = s->grant_kind == 1u;
+    const bool column_grant = s->grant_kind == 2u;
+    const bool grant_active = read_grant || column_grant;
+    const uint8_t expected_scb_length = sprite_expected_scb_length(s->scb_staging[1]);
+    const uint64_t grant_ticks = read_grant ? 5u : 1u;
     if (s->busy > 1u || s->bus_enabled > 1u || s->stop_requested > 1u ||
         s->done_pending > 1u || s->cpu_sleeping > 1u || s->collision_inhibit > 1u ||
-        s->grant_kind > 1u || s->phase > 3u || s->scb_length > 32u ||
-        s->scb_cursor > s->scb_length || s->quadrant > 4u || s->bit_count > 7u ||
-        s->input_cursor > s->input_length || s->output_cursor > s->output_length ||
-        s->output_length > sizeof s->output_latch ||
-        s->pending_operation > 1u || s->reserved != 0u ||
+        s->grant_kind > 2u || s->phase > 4u || s->scb_length > 32u ||
+        s->scb_cursor > s->scb_length || s->quadrant > 4u || s->bit_count > 31u ||
+        s->input_cursor > s->input_length || s->output_cursor > 16u ||
+        s->output_length > 64u || s->row_end_seen > 1u || s->reserved != 0u ||
+        s->pending_operation > 2u ||
         (s->latched_mode_bits & (uint8_t)~0x14u) != 0u ||
-        (s->scb_length != 0u && s->scb_length != LYNX__SUZY_SPRITE_SCB_BYTES) ||
-        s->row_source_length > 254u || s->bit_count != 0u ||
+        (s->scb_length != 0u &&
+         (s->scb_length < 5u ||
+          s->scb_length > LYNX__SUZY_SPRITE_SCB_BYTES)) ||
+        s->row_source_length > 254u ||
         s->destination != 0u || s->collision != 0u || s->depository != 0u ||
-        s->column != 0u || s->horizontal_scale != 0u || s->vertical_scale != 0u ||
-        s->stretch != 0u || s->tilt != 0u ||
-        s->horizontal_accumulator != 0 || s->vertical_accumulator != 0 ||
-        s->stretch_accumulator != 0 || s->tilt_accumulator != 0 ||
-        s->output_cursor != 0u || s->output_length != 0u ||
+        s->horizontal_accumulator < 0 || s->horizontal_accumulator > 255 ||
+        s->vertical_accumulator < 0 || s->vertical_accumulator > 255 ||
+        s->stretch_accumulator < 0 || s->tilt_accumulator != 0 ||
+        s->row_repeat_count > 256u ||
         s->pending_pixel_value != 0u || s->collision_data != 0u ||
         s->collision_mask != 0u || s->pending_pixel_address != 0u ||
         s->pending_collision_address != 0u || s->quadrant_origin_x != 0u ||
-        s->quadrant_origin_y != 0u || s->row_repeat_count != 0u ||
+        s->quadrant_origin_y != 0u ||
         !bytes_zero(s->pens, sizeof s->pens) ||
         !bytes_zero(s->output_latch, sizeof s->output_latch) ||
-        (s->cpu_sleeping != 0u && (irq_pending || s->done_pending != 0u)) ||
-        !bytes_zero(wire + S_RESERVED, S_END - S_RESERVED) ||
+        (s->cpu_sleeping != 0u && (s->busy == 0u || s->bus_enabled == 0u ||
+                                   irq_pending || s->done_pending != 0u)) ||
+        wire[S_RESERVED + 1u] != 0u ||
         !bytes_zero(wire + S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES,
-                    S_PENS - (S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES))) {
+                    S_PENS - (S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES)) ||
+        (s->bit_count < 32u && (s->decoder_shift >> s->bit_count) != 0u)) {
         return 0;
     }
     if (s->busy != 0u) {
-        if (s->phase == 0u || s->scb == 0u || s->scb_length != 11u ||
-            (s->phase == 1u && s->scb_cursor >= s->scb_length) ||
-            (s->phase != 1u && s->scb_cursor != 0u)) return 0;
+        if (s->phase == 0u || s->scb == 0u) return 0;
+        if (s->phase == 1u) {
+            if (s->scb_cursor >= s->scb_length ||
+                (s->scb_cursor < 2u &&
+                 s->scb_length != LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES) ||
+                (s->scb_cursor >= 2u && s->scb_length != expected_scb_length)) return 0;
+            if (!bytes_zero(s->scb_staging + s->scb_cursor,
+                            s->scb_length - s->scb_cursor)) return 0;
+        } else if (s->scb_cursor != 0u || s->scb_length != expected_scb_length) {
+            return 0;
+        }
     } else if (s->phase != 0u || s->stop_requested != 0u) {
         return 0;
     }
-    if (s->phase == 3u) {
-        if (s->input_length == 0u || s->input_cursor >= s->input_length ||
-            s->input_length != s->row_source_length) return 0;
-    } else if (s->input_cursor != 0u || s->input_length != 0u) {
+    if (s->phase == 3u || s->phase == 4u) {
+        if (s->input_length == 0u || s->input_cursor > s->input_length ||
+            s->input_length != s->row_source_length ||
+            (s->phase == 3u && s->input_cursor >= s->input_length) ||
+            (s->phase == 4u && s->stretch_accumulator == 0)) return 0;
+        if ((s->scb_staging[1] & 0x80u) != 0u &&
+            (s->output_cursor != 0u || s->output_length != 0u)) return 0;
+        if (s->row_end_seen != 0u && (s->scb_staging[1] & 0x80u) != 0u) return 0;
+    } else if (s->input_cursor != 0u || s->input_length != 0u ||
+               s->row_source_length != 0u || s->row_repeat_count != 0u ||
+               s->stretch_accumulator != 0 || s->column != 0u ||
+               s->bit_count != 0u || s->decoder_shift != 0u ||
+               s->output_cursor != 0u || s->output_length != 0u ||
+               s->row_end_seen != 0u) {
         return 0;
     }
     if (grant_active) {
-        if (s->pending_operation != 1u || s->grant_data != s->read_latch ||
+        if (s->pending_operation != s->grant_kind ||
             s->grant_release_tick < ticks || s->grant_start_tick > ticks ||
-            s->grant_start_tick > UINT64_MAX - 5u ||
-            s->grant_release_tick != s->grant_start_tick + 5u) return 0;
+            s->grant_start_tick > UINT64_MAX - grant_ticks ||
+            s->grant_release_tick != s->grant_start_tick + grant_ticks) return 0;
+        if (read_grant && s->grant_data != s->read_latch) return 0;
+        if (column_grant && (s->grant_addr != 0u || s->grant_data != 0u ||
+                             s->read_latch != 0u || s->phase != 4u)) return 0;
     } else if (s->grant_addr != 0u || s->grant_data != 0u || s->read_latch != 0u ||
                s->grant_start_tick != 0u || s->grant_release_tick != 0u ||
                s->pending_operation != 0u) {
         return 0;
     }
-    if (!bytes_zero(s->scb_staging + LYNX__SUZY_SPRITE_SCB_BYTES,
-                    sizeof s->scb_staging - LYNX__SUZY_SPRITE_SCB_BYTES)) return 0;
+    if (s->grant_kind == 0u && s->row_end_seen != 0u) return 0;
     return 1;
 }
 

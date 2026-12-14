@@ -118,10 +118,39 @@ Sources for the group schedule, instruction stream and normal color mode.
 `SUZY1` keeps the `VIDEO_POLICY2` display, DISPCTL and CPU page-mode rules.
 It adds a fourth exclusive bus master for sprite fetch. One raw-RAM byte
 micro-operation holds the bus for five guest ticks, matching the core's
-existing five-tick RAM-cycle price. Eligible equal-tick video and refresh
-requests retain their earlier priority, followed by CPU and then sprite work.
-This is a bounded software schedule; the numeric cost and exact physical grant
-timing have not been measured on hardware.
+existing five-tick RAM-cycle price. Video, Refresh, CPU and sprite work keep
+their declared priority. An in-flight grant holds its interval to release;
+pending higher-priority owners are reconsidered at that boundary.
+
+The sprite continuation stages the 11-byte SCB prefix, then reads the optional
+8.8 size, stretch, tilt and palette fields selected by `SPRCTL1`. A row offset
+of 0 ends the sprite image, 1 advances the quadrant, and values 2–255 describe
+the next source-row address and its 1–254 bytes. Raw reads use the 16-bit RAM
+address directly, including addresses numerically in the CPU MMIO range, and
+wrap at `$FFFF`. A repeated SCB pointer cannot run forever: the current policy
+ends the sprite run after 4096 total raw-read and scaled-column steps and
+latches done.
+
+The source describes horizontal and vertical size as 8.8 fixed point, with
+`$0100` representing one destination unit. Literal rows derive source pixels
+from bytes and bits per pixel; packed rows use their packet type and count.
+For scheduling, each decoded pixel contributes `horizontal size` columns and
+each source row contributes the integer repeat count from the vertical size
+accumulator. This path does not paint pixels or touch the video buffer. Each
+raw byte costs 5 guest ticks and each accounted destination column costs 1
+guest tick. Both prices are positive, and each interval is a non-preemptive
+sprite grant; the 4096-step ceiling bounds cyclic and maximal-scale guest data.
+These costs and the ceiling are explicit unverified software policy choices,
+not hardware timing measurements. The Epyx sprite chapter documents the SCB,
+row, packet and 8.8 scale fields, but not this scheduler price sequence
+([Sprite/Collision](https://www.monlynx.de/lynx/lynx6.html)).
+
+Eligible equal-tick video and refresh requests retain their earlier priority,
+followed by CPU and then sprite work. A raw sprite RAM grant clears the saved
+CPU page continuation before CPU reconsideration, using the established
+Video/Refresh invalidation rule. The scaled-column accounting step does not
+read RAM. This is a bounded software schedule; the numeric cost and exact
+physical grant timing have not been measured on hardware.
 
 The current path stages the SCBNEXT input, reads an SCB and its row stream from
 raw RAM, follows the SCB chain and reports terminal completion. The saved

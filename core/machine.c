@@ -27,13 +27,16 @@ enum {
     SUZY_SPRSYS_STOP = 0x02u,
     SUZY_SPRSYS_BUSY = 0x01u,
     SUZY_SPRITE_RAM_TICKS = 5u,
-    SUZY_SPRITE_SCB_BYTES = 11u,
+    SUZY_SPRITE_COLUMN_TICKS = 1u,
+    SUZY_SPRITE_SCB_PREFIX_BYTES = LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES,
     SUZY_SPRITE_PHASE_IDLE = 0u,
     SUZY_SPRITE_PHASE_SCB = 1u,
     SUZY_SPRITE_PHASE_ROW_OFFSET = 2u,
     SUZY_SPRITE_PHASE_ROW_DATA = 3u,
+    SUZY_SPRITE_PHASE_ROW_WORK = 4u,
     SUZY_SPRITE_GRANT_NONE = 0u,
-    SUZY_SPRITE_GRANT_READ = 1u
+    SUZY_SPRITE_GRANT_READ = 1u,
+    SUZY_SPRITE_GRANT_COLUMN = 2u
 };
 static int ranges_overlap(const void *a, size_t alen, const void *b, size_t blen);
 
@@ -477,6 +480,124 @@ static uint16_t suzy_register_word(const lynx__suzy_state *suzy, uint8_t index)
                       ((uint16_t)suzy->registers[(uint8_t)(index + 1u)] << 8));
 }
 
+static uint8_t sprite_scb_length(uint8_t control1)
+{
+    if ((control1 & 0x04u) != 0u) return 5u;
+    const uint8_t reload = (uint8_t)((control1 >> 4) & 0x03u);
+    uint8_t length = SUZY_SPRITE_SCB_PREFIX_BYTES;
+    if (reload >= 1u) length = (uint8_t)(length + 4u);
+    if (reload >= 2u) length = (uint8_t)(length + 2u);
+    if (reload >= 3u) length = (uint8_t)(length + 2u);
+    if ((control1 & 0x08u) == 0u) length = (uint8_t)(length + 8u);
+    return length;
+}
+
+static uint8_t sprite_bits_per_pixel(const lynx__sprite_state *sprite)
+{
+    return (uint8_t)(((sprite->scb_staging[0] >> 6) & 0x03u) + 1u);
+}
+
+static void sprite_add_source_pixels(lynx__sprite_state *sprite, uint8_t count)
+{
+    for (uint8_t i = 0u; i < count; i++) {
+        const uint32_t sum = (uint32_t)sprite->horizontal_scale +
+                             (uint32_t)sprite->horizontal_accumulator;
+        const uint32_t scaled_columns = sum >> 8;
+        sprite->horizontal_accumulator = (int32_t)(sum & 0xFFu);
+        if (sprite->column != UINT16_MAX) sprite->column++;
+        if (sprite->row_repeat_count != 0u && scaled_columns != 0u) {
+            const uint32_t add = scaled_columns * sprite->row_repeat_count;
+            const uint32_t current = (uint32_t)sprite->stretch_accumulator;
+            sprite->stretch_accumulator = add > (uint32_t)INT32_MAX - current ?
+                INT32_MAX : (int32_t)(current + add);
+        }
+    }
+}
+
+static void sprite_consume_top_bits(lynx__sprite_state *sprite, uint8_t count)
+{
+    const uint8_t remaining = (uint8_t)(sprite->bit_count - count);
+    if (remaining == 0u) {
+        sprite->decoder_shift = 0u;
+    } else {
+        sprite->decoder_shift &= (UINT32_C(1) << remaining) - 1u;
+    }
+    sprite->bit_count = remaining;
+}
+
+static void sprite_decode_packed_buffer(lynx__sprite_state *sprite)
+{
+    for (uint8_t packets = 0u; packets < 8u &&
+         sprite->stretch_accumulator == 0 && sprite->row_end_seen == 0u; packets++) {
+        if (sprite->output_length != 0u) {
+            const uint8_t consume = sprite->bit_count < sprite->output_length ?
+                sprite->bit_count : sprite->output_length;
+            if (consume != 0u) {
+                sprite_consume_top_bits(sprite, consume);
+                sprite->output_length = (uint8_t)(sprite->output_length - consume);
+            }
+            if (sprite->output_length != 0u) return;
+            sprite->output_cursor = 0u;
+        }
+        if (sprite->bit_count < 5u) return;
+        const uint8_t header = (uint8_t)((sprite->decoder_shift >>
+            (sprite->bit_count - 5u)) & 0x1Fu);
+        if (header == 0u) {
+            sprite->row_end_seen = 1u;
+            sprite->decoder_shift = 0u;
+            sprite->bit_count = 0u;
+            return;
+        }
+        const uint8_t count = (uint8_t)((header & 0x0Fu) + 1u);
+        const uint8_t bpp = sprite_bits_per_pixel(sprite);
+        const uint8_t literal_packet = (uint8_t)(header >> 4);
+        const uint8_t payload_bits = (uint8_t)(literal_packet != 0u ?
+            (uint8_t)(count * bpp) : bpp);
+        sprite_consume_top_bits(sprite, 5u);
+        sprite->output_cursor = count;
+        sprite->output_length = payload_bits;
+        const uint8_t consume = sprite->bit_count < sprite->output_length ?
+            sprite->bit_count : sprite->output_length;
+        if (consume != 0u) {
+            sprite_consume_top_bits(sprite, consume);
+            sprite->output_length = (uint8_t)(sprite->output_length - consume);
+        }
+        if (sprite->output_length == 0u) sprite->output_cursor = 0u;
+        sprite_add_source_pixels(sprite, count);
+    }
+}
+
+static void sprite_finish_row(lynx__sprite_state *sprite)
+{
+    sprite->source = sprite->row_end;
+    sprite->input_cursor = 0u;
+    sprite->input_length = 0u;
+    sprite->row_source_length = 0u;
+    sprite->row_repeat_count = 0u;
+    sprite->stretch_accumulator = 0;
+    sprite->column = 0u;
+    sprite->bit_count = 0u;
+    sprite->decoder_shift = 0u;
+    sprite->output_cursor = 0u;
+    sprite->output_length = 0u;
+    sprite->row_end_seen = 0u;
+    sprite->phase = SUZY_SPRITE_PHASE_ROW_OFFSET;
+}
+
+static void sprite_resume_after_column_work(lynx__sprite_state *sprite)
+{
+    if (sprite->stretch_accumulator != 0) return;
+    if ((sprite->scb_staging[1] & 0x80u) == 0u) {
+        sprite_decode_packed_buffer(sprite);
+        if (sprite->stretch_accumulator != 0) return;
+    }
+    if (sprite->input_cursor < sprite->input_length) {
+        sprite->phase = SUZY_SPRITE_PHASE_ROW_DATA;
+    } else {
+        sprite_finish_row(sprite);
+    }
+}
+
 static void sprite_release_grant(lynx__sprite_state *sprite)
 {
     sprite->grant_kind = SUZY_SPRITE_GRANT_NONE;
@@ -495,6 +616,17 @@ static void sprite_finish(struct lynx_machine *m, bool completed)
     sprite->stop_requested = 0u;
     sprite->phase = SUZY_SPRITE_PHASE_IDLE;
     sprite->cpu_sleeping = 0u;
+    sprite->input_cursor = 0u;
+    sprite->input_length = 0u;
+    sprite->row_source_length = 0u;
+    sprite->row_repeat_count = 0u;
+    sprite->stretch_accumulator = 0;
+    sprite->column = 0u;
+    sprite->bit_count = 0u;
+    sprite->decoder_shift = 0u;
+    sprite->output_cursor = 0u;
+    sprite->output_length = 0u;
+    sprite->row_end_seen = 0u;
     if (completed) sprite->done_pending = 1u;
 }
 
@@ -509,7 +641,7 @@ static void sprite_begin(struct lynx_machine *m, uint8_t mode)
     sprite->next_scb = 0u;
     sprite->source = 0u;
     sprite->scb_cursor = 0u;
-    sprite->scb_length = SUZY_SPRITE_SCB_BYTES;
+    sprite->scb_length = SUZY_SPRITE_SCB_PREFIX_BYTES;
     sprite->quadrant = 0u;
     sprite->bit_count = 0u;
     sprite->row = 0u;
@@ -519,8 +651,17 @@ static void sprite_begin(struct lynx_machine *m, uint8_t mode)
     sprite->row_source_length = 0u;
     sprite->input_cursor = 0u;
     sprite->input_length = 0u;
+    sprite->row_repeat_count = 0u;
+    sprite->row_end_seen = 0u;
+    sprite->decoder_shift = 0u;
+    sprite->horizontal_accumulator = 0;
+    sprite->vertical_accumulator = 0;
+    sprite->stretch_accumulator = 0;
+    sprite->output_cursor = 0u;
+    sprite->output_length = 0u;
     sprite->chain_counter = 0u;
-    sprite->latched_mode_bits = (uint8_t)(mode & 0x04u);
+    sprite->latched_mode_bits = (uint8_t)((sprite->latched_mode_bits &
+                                            SUZY_SPRSYS_VSTRETCH) | (mode & 0x04u));
     memset(sprite->scb_staging, 0, sizeof sprite->scb_staging);
     memset(sprite->packed_source_latch, 0, sizeof sprite->packed_source_latch);
     memset(sprite->output_latch, 0, sizeof sprite->output_latch);
@@ -555,7 +696,9 @@ static bool suzy_sprite_control_write(struct lynx_machine *m, uint16_t addr,
     if ((value & 0x01u) != 0u) {
         sprite_begin(m, value);
     } else {
-        m->sprite.latched_mode_bits = (uint8_t)(value & 0x04u);
+        m->sprite.latched_mode_bits = (uint8_t)((m->sprite.latched_mode_bits &
+                                                  SUZY_SPRSYS_VSTRETCH) |
+                                                 (value & 0x04u));
         if (m->sprite.busy != 0u) sprite_finish(m, false);
     }
     return true;
@@ -594,22 +737,58 @@ static uint16_t sprite_next_address(const lynx__sprite_state *sprite)
     return sprite->source;
 }
 
+static void sprite_continue_chain(struct lynx_machine *m)
+{
+    lynx__sprite_state *sprite = &m->sprite;
+    if (sprite->stop_requested != 0u || (sprite->next_scb & 0xFF00u) == 0u) {
+        sprite_finish(m, true);
+        return;
+    }
+    sprite->scb = sprite->next_scb;
+    sprite->next_scb = 0u;
+    sprite->scb_cursor = 0u;
+    sprite->scb_length = SUZY_SPRITE_SCB_PREFIX_BYTES;
+    memset(sprite->scb_staging, 0, sizeof sprite->scb_staging);
+    sprite->phase = SUZY_SPRITE_PHASE_SCB;
+}
+
 static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
 {
     lynx__sprite_state *sprite = &m->sprite;
-    if (sprite->chain_counter != UINT32_MAX) sprite->chain_counter++;
     if (sprite->phase == SUZY_SPRITE_PHASE_SCB) {
-        if (sprite->scb_cursor >= SUZY_SPRITE_SCB_BYTES) {
+        if (sprite->scb_cursor >= LYNX__SUZY_SPRITE_SCB_BYTES) {
             sprite_finish(m, false);
             return;
         }
         sprite->scb_staging[sprite->scb_cursor] = value;
         sprite->scb_cursor++;
-        if (sprite->scb_cursor == SUZY_SPRITE_SCB_BYTES) {
+        if (sprite->scb_cursor == 2u) {
+            sprite->scb_length = sprite_scb_length(value);
+        }
+        if (sprite->scb_cursor == sprite->scb_length) {
             sprite->next_scb = sprite_read_word(sprite->scb_staging + 3u);
+            if ((sprite->scb_staging[1] & 0x04u) != 0u) {
+                sprite_continue_chain(m);
+                return;
+            }
             sprite->source = sprite_read_word(sprite->scb_staging + 5u);
             sprite->x = sprite_signed_word(sprite_read_word(sprite->scb_staging + 7u));
             sprite->y = sprite_signed_word(sprite_read_word(sprite->scb_staging + 9u));
+            uint8_t scb_offset = SUZY_SPRITE_SCB_PREFIX_BYTES;
+            const uint8_t reload = (uint8_t)((sprite->scb_staging[1] >> 4) & 0x03u);
+            if (reload >= 1u) {
+                sprite->horizontal_scale = sprite_read_word(sprite->scb_staging + scb_offset);
+                sprite->vertical_scale =
+                    sprite_read_word(sprite->scb_staging + scb_offset + 2u);
+                scb_offset = (uint8_t)(scb_offset + 4u);
+            }
+            if (reload >= 2u) {
+                sprite->stretch = sprite_read_word(sprite->scb_staging + scb_offset);
+                scb_offset = (uint8_t)(scb_offset + 2u);
+            }
+            if (reload >= 3u) {
+                sprite->tilt = sprite_read_word(sprite->scb_staging + scb_offset);
+            }
             sprite->row_source_start = sprite->source;
             sprite->scb_cursor = 0u;
             sprite->phase = SUZY_SPRITE_PHASE_ROW_OFFSET;
@@ -618,15 +797,7 @@ static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
     }
     if (sprite->phase == SUZY_SPRITE_PHASE_ROW_OFFSET) {
         if (value == 0u) {
-            if (sprite->stop_requested != 0u || sprite->next_scb == 0u) {
-                sprite_finish(m, true);
-                return;
-            }
-            sprite->scb = sprite->next_scb;
-            sprite->next_scb = 0u;
-            sprite->scb_cursor = 0u;
-            memset(sprite->scb_staging, 0, sizeof sprite->scb_staging);
-            sprite->phase = SUZY_SPRITE_PHASE_SCB;
+            sprite_continue_chain(m);
             return;
         }
         if (value == 1u) {
@@ -641,20 +812,49 @@ static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
         sprite->source = sprite->row_source_start;
         sprite->input_cursor = 0u;
         sprite->input_length = (uint8_t)(value - 1u);
-        sprite->row++;
+        if (sprite->row != UINT16_MAX) sprite->row++;
+        const uint32_t vertical_sum = (uint32_t)sprite->vertical_scale +
+                                      (uint32_t)sprite->vertical_accumulator;
+        sprite->row_repeat_count = (uint16_t)(vertical_sum >> 8);
+        sprite->vertical_accumulator = (int32_t)(vertical_sum & 0xFFu);
+        sprite->horizontal_accumulator = 0;
+        sprite->stretch_accumulator = 0;
+        sprite->column = 0u;
+        sprite->bit_count = 0u;
+        sprite->decoder_shift = 0u;
+        sprite->output_cursor = 0u;
+        sprite->output_length = 0u;
+        sprite->row_end_seen = 0u;
         sprite->phase = SUZY_SPRITE_PHASE_ROW_DATA;
         return;
     }
     if (sprite->phase == SUZY_SPRITE_PHASE_ROW_DATA) {
         sprite->packed_source_latch[sprite->input_cursor & 7u] = value;
-        sprite->decoder_shift = (sprite->decoder_shift << 8) | value;
         sprite->source = (uint16_t)(sprite->source + 1u);
         sprite->input_cursor++;
-        if (sprite->input_cursor >= sprite->input_length) {
-            sprite->source = sprite->row_end;
-            sprite->input_cursor = 0u;
-            sprite->input_length = 0u;
-            sprite->phase = SUZY_SPRITE_PHASE_ROW_OFFSET;
+        if ((sprite->scb_staging[1] & 0x80u) != 0u) {
+            if (sprite->row_end_seen == 0u) {
+                const uint8_t bits = (uint8_t)(sprite->bit_count + 8u);
+                const uint8_t bpp = sprite_bits_per_pixel(sprite);
+                sprite_add_source_pixels(sprite, (uint8_t)(bits / bpp));
+                sprite->bit_count = (uint8_t)(bits % bpp);
+            }
+        } else if (sprite->row_end_seen == 0u) {
+            sprite->decoder_shift = (sprite->decoder_shift << 8) | value;
+            sprite->bit_count = (uint8_t)(sprite->bit_count + 8u);
+            sprite_decode_packed_buffer(sprite);
+        }
+        if (sprite->input_cursor >= sprite->input_length &&
+            (sprite->scb_staging[1] & 0x80u) != 0u &&
+            sprite->row_end_seen == 0u && sprite->bit_count != 0u) {
+            /* The literal stream paints the final partial pen index too. */
+            sprite_add_source_pixels(sprite, 1u);
+            sprite->bit_count = 0u;
+        }
+        if (sprite->stretch_accumulator != 0) {
+            sprite->phase = SUZY_SPRITE_PHASE_ROW_WORK;
+        } else if (sprite->input_cursor >= sprite->input_length) {
+            sprite_finish_row(sprite);
         }
         return;
     }
@@ -667,9 +867,40 @@ static void sprite_begin_grant(struct lynx_machine *m, uint64_t tick)
     if (sprite->busy == 0u || sprite->bus_enabled == 0u ||
         sprite->grant_kind != SUZY_SPRITE_GRANT_NONE ||
         sprite->phase == SUZY_SPRITE_PHASE_IDLE) return;
+    if (sprite->chain_counter >= LYNX__SUZY_SPRITE_STEP_LIMIT) {
+        /* The software policy places a finite cap on hostile cyclic chains
+           and maximal-scale rows. Completion wakes a sleeping guest. */
+        sprite_finish(m, true);
+        return;
+    }
+    if (sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK) {
+        if (sprite->stretch_accumulator <= 0) {
+            sprite_resume_after_column_work(sprite);
+            return;
+        }
+        if (tick > UINT64_MAX - SUZY_SPRITE_COLUMN_TICKS) {
+            sprite_finish(m, false);
+            return;
+        }
+        sprite->grant_kind = SUZY_SPRITE_GRANT_COLUMN;
+        sprite->grant_addr = 0u;
+        sprite->grant_data = 0u;
+        sprite->read_latch = 0u;
+        sprite->grant_start_tick = tick;
+        sprite->grant_release_tick = tick + SUZY_SPRITE_COLUMN_TICKS;
+        sprite->pending_operation = SUZY_SPRITE_GRANT_COLUMN;
+        sprite->stretch_accumulator--;
+        sprite->chain_counter++;
+        return;
+    }
     const uint16_t address = sprite_next_address(sprite);
     /* Reserve the full positive RAM-cycle interval before committing a read
        into the continuation. The data latch makes the operation resumable. */
+    if (tick > UINT64_MAX - SUZY_SPRITE_RAM_TICKS) {
+        sprite_finish(m, false);
+        return;
+    }
+    sprite->chain_counter++;
     sprite->grant_kind = SUZY_SPRITE_GRANT_READ;
     sprite->grant_addr = address;
     sprite->grant_start_tick = tick;
@@ -677,6 +908,8 @@ static void sprite_begin_grant(struct lynx_machine *m, uint64_t tick)
     sprite->pending_operation = SUZY_SPRITE_GRANT_READ;
     sprite->grant_data = m->ram[address];
     sprite->read_latch = sprite->grant_data;
+    m->cpu_page_latch = 0u;
+    m->cpu_page_stream_open = 0u;
     sprite_consume_read(m, sprite->read_latch);
 }
 
@@ -698,7 +931,13 @@ static bool sprite_next_tick(const lynx_machine *m, uint64_t now, uint64_t *tick
 
 static void sprite_release_event(struct lynx_machine *m)
 {
-    sprite_release_grant(&m->sprite);
+    lynx__sprite_state *sprite = &m->sprite;
+    const uint8_t kind = sprite->grant_kind;
+    sprite_release_grant(sprite);
+    if (kind == SUZY_SPRITE_GRANT_COLUMN && sprite->busy != 0u &&
+        sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK) {
+        sprite_resume_after_column_work(sprite);
+    }
 }
 
 static uint8_t suzy_system_peek(const struct lynx_machine *m)
@@ -727,7 +966,8 @@ static bool suzy_system_write(struct lynx_machine *m, uint8_t value)
     if (suzy_policy_enabled(m)) {
         m->sprite.collision_inhibit =
             (value & SUZY_SPRSYS_NO_COLLIDE) != 0u ? 1u : 0u;
-        m->sprite.latched_mode_bits = (uint8_t)(value & SUZY_SPRSYS_VSTRETCH);
+        m->sprite.latched_mode_bits = (uint8_t)((m->sprite.latched_mode_bits & 0x04u) |
+                                                 (value & SUZY_SPRSYS_VSTRETCH));
         if ((value & SUZY_SPRSYS_STOP) != 0u) m->sprite.stop_requested = 1u;
     }
     if ((value & 0x04u) != 0u) {

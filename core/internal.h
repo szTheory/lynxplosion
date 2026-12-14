@@ -26,7 +26,9 @@
 #define LYNX__UART_SNAPSHOT_LEN 64u
 #define LYNX__VIDEO_POLICY2_SNAPSHOT_LEN 32u
 #define LYNX__SUZY_SPRITE_SNAPSHOT_LEN 176u
-#define LYNX__SUZY_SPRITE_SCB_BYTES 11u
+#define LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES 11u
+#define LYNX__SUZY_SPRITE_SCB_BYTES 27u
+#define LYNX__SUZY_SPRITE_STEP_LIMIT 4096u
 #define LYNX__BUILD_ID_FIELD 128u
 #define LYNX__SNAPSHOT_HEADER_LEN 256u  /* prior header + timing-policy identity */
 #define LYNX__VIDEO_CAPTURE_PENS 8160u
@@ -241,9 +243,9 @@ typedef struct lynx__uart_state {
 /* Resumable software sprite engine. The fixed-width scalar fields are
    encoded individually by the format-10 codec; this C layout is never copied
    into a snapshot. grant_kind marks the occupied RAM interval, while phase
-   marks the next raw-RAM operation after that interval releases. Capacities
-   are fixed for Phase 10: 32 staged SCB bytes, a 254-byte row stream, 8 packed
-   source bytes, 16 pen values, 8 ordered output bytes, one pending pixel and
+   marks the next raw-RAM or scaled-column operation after that interval
+   releases. Capacities are fixed for Phase 10: 32 staged SCB bytes, a
+   254-byte row stream, 8 packed source bytes, 16 pen values, 8 ordered output bytes, one pending pixel and
    one pending collision operation. This phase accepts only the SCB/row read
    tags; unused painter fields and tags must remain zero on restore. */
 typedef struct lynx__sprite_state {
@@ -269,7 +271,7 @@ typedef struct lynx__sprite_state {
     uint16_t quadrant_origin_x, quadrant_origin_y;
     uint16_t row_repeat_count, row_source_length;
     uint8_t sprinit, latched_mode_bits;
-    uint16_t reserved;
+    uint8_t row_end_seen, reserved;
 } lynx__sprite_state;
 
 /* Host-side watch and UART output observations are deliberately separate
