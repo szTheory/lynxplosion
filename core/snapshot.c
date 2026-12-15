@@ -494,24 +494,111 @@ static uint8_t sprite_expected_scb_length(uint8_t control1)
     return length;
 }
 
-static int sprite_paint_grant_matches(const lynx__sprite_state *s,
-                                      const lynx__suzy_state *suzy,
-                                      const uint8_t *ram, bool write_grant)
+static uint8_t sprite_collision_byte_mask(uint8_t mask)
 {
-    const uint32_t columns = write_grant ? 2u : 1u;
+    return (uint8_t)(((mask & 0x01u) != 0u ? 0xF0u : 0u) |
+                     ((mask & 0x02u) != 0u ? 0x0Fu : 0u));
+}
+
+static int sprite_paint_operation_at(const lynx__sprite_state *s,
+                                     const lynx__suzy_state *suzy,
+                                     uint32_t columns, uint8_t old_value,
+                                     lynx__sprite_paint_operation *operation)
+{
     if (s->stretch_accumulator < 0 ||
         (uint32_t)s->stretch_accumulator > UINT32_MAX - columns) return 0;
+    return lynx__sprite_pixel_operation(s, suzy,
+        (uint32_t)s->stretch_accumulator + columns, old_value, operation) ? 1 : 0;
+}
+
+static int sprite_paint_grant_matches(const lynx__sprite_state *s,
+                                      const lynx__suzy_state *suzy,
+                                      const uint8_t *ram)
+{
+    for (uint32_t columns = 1u; columns <= 2u; columns++) {
+        lynx__sprite_paint_operation operation;
+        if (!sprite_paint_operation_at(s, suzy, columns, s->read_latch,
+                                       &operation) ||
+            operation.columns != columns || operation.kind != s->grant_kind ||
+            operation.kind == LYNX__SPRITE_GRANT_COLUMN ||
+            operation.address != s->grant_addr || operation.value != s->grant_data ||
+            operation.old_value != s->read_latch || ram[s->grant_addr] != operation.value)
+            continue;
+        const uint8_t expected_mask = operation.collision_mask;
+        if (s->collision_mask != expected_mask ||
+            s->collision_data != operation.collision_data ||
+            s->pending_collision_address != operation.collision_address) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int sprite_collision_grant_matches(const lynx__sprite_state *s,
+                                           const lynx__suzy_state *suzy,
+                                           const uint8_t *ram)
+{
+    for (uint32_t columns = 1u; columns <= 2u; columns++) {
+        lynx__sprite_paint_operation operation;
+        if (!sprite_paint_operation_at(s, suzy, columns, 0u, &operation) ||
+            operation.columns != columns || operation.collision_mask == 0u ||
+            operation.collision_address != s->pending_collision_address ||
+            operation.collision_data != s->collision_data) continue;
+        const bool video_preceded = operation.kind == LYNX__SPRITE_GRANT_WRITE ||
+                                    operation.kind == LYNX__SPRITE_GRANT_RMW;
+        const uint8_t expected_stage_mask = (uint8_t)(operation.collision_mask |
+            (video_preceded ? 0x40u : 0u));
+        const uint8_t mask = sprite_collision_byte_mask(s->collision_mask);
+        const bool detect = operation.collision_detect != 0u;
+        const uint8_t expected_kind = !detect && mask == 0xFFu ?
+            LYNX__SPRITE_GRANT_COLLISION_WRITE : LYNX__SPRITE_GRANT_COLLISION_RMW;
+        const uint8_t expected_data = (uint8_t)((s->read_latch & (uint8_t)~mask) |
+                                                 (s->collision_data & mask));
+        if (s->collision_mask != expected_stage_mask ||
+            (s->grant_kind != LYNX__SPRITE_GRANT_COLLISION_RMW &&
+             s->grant_kind != LYNX__SPRITE_GRANT_COLLISION_WRITE) ||
+            s->grant_kind != expected_kind || s->grant_addr != s->pending_collision_address ||
+            s->grant_data != expected_data || ram[s->grant_addr] != s->grant_data ||
+            (expected_kind == LYNX__SPRITE_GRANT_COLLISION_WRITE && s->read_latch != 0u) ||
+            (detect && s->collision < ((s->collision_mask & 0x01u) != 0u ?
+                (uint8_t)(s->read_latch >> 4) : 0u)) ||
+            (detect && s->collision < ((s->collision_mask & 0x02u) != 0u ?
+                (uint8_t)(s->read_latch & 0x0Fu) : 0u)) ||
+            s->destination != 0u || s->pending_pixel_address != 0u ||
+            s->pending_pixel_value != 0u) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int sprite_pending_collision_matches(const lynx__sprite_state *s,
+                                            const lynx__suzy_state *suzy,
+                                            const uint8_t *ram)
+{
+    if (s->collision_mask == 0u) {
+        return s->collision_data == 0u && s->pending_collision_address == 0u;
+    }
+    if ((s->collision_mask & 0x3Cu) != 0u ||
+        (s->collision_mask & 0x03u) == 0u) return 0;
+    const uint32_t columns = (s->collision_mask & 0x80u) != 0u ? 2u : 1u;
     lynx__sprite_paint_operation operation;
-    const uint32_t remaining = (uint32_t)s->stretch_accumulator + columns;
-    if (!lynx__sprite_pixel_operation(s, suzy, remaining,
-                                        write_grant ? 0u : s->read_latch,
-                                        &operation)) return 0;
-    const uint8_t expected_kind = write_grant ? LYNX__SPRITE_GRANT_WRITE :
-                                                LYNX__SPRITE_GRANT_RMW;
-    return operation.kind == expected_kind && operation.columns == columns &&
-           operation.address == s->grant_addr && operation.value == s->grant_data &&
-           operation.old_value == (write_grant ? 0u : s->read_latch) &&
-           ram[s->grant_addr] == operation.value;
+    if (!sprite_paint_operation_at(s, suzy, columns, 0u, &operation) ||
+        operation.columns != columns || operation.collision_mask == 0u ||
+        operation.collision_address != s->pending_collision_address ||
+        operation.collision_data != s->collision_data) return 0;
+    const bool video_preceded = operation.kind == LYNX__SPRITE_GRANT_WRITE ||
+                                operation.kind == LYNX__SPRITE_GRANT_RMW;
+    if (video_preceded != ((s->collision_mask & 0x40u) != 0u) ||
+        (uint8_t)(operation.collision_mask | (video_preceded ? 0x40u : 0u)) !=
+            s->collision_mask) return 0;
+    if (video_preceded) {
+        if (s->pending_pixel_address != operation.address ||
+            s->destination != operation.address ||
+            s->pending_pixel_value != ram[operation.address]) return 0;
+    } else if (s->pending_pixel_address != 0u || s->destination != 0u ||
+               s->pending_pixel_value != 0u) {
+        return 0;
+    }
+    return 1;
 }
 
 static uint8_t sprite_output_index(const lynx__sprite_state *s, uint8_t index)
@@ -574,37 +661,44 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
     const bool column_grant = s->grant_kind == 2u;
     const bool write_grant = s->grant_kind == LYNX__SPRITE_GRANT_WRITE;
     const bool rmw_grant = s->grant_kind == LYNX__SPRITE_GRANT_RMW;
+    const bool collision_rmw_grant =
+        s->grant_kind == LYNX__SPRITE_GRANT_COLLISION_RMW;
+    const bool collision_write_grant =
+        s->grant_kind == LYNX__SPRITE_GRANT_COLLISION_WRITE;
+    const bool deposit_grant = s->grant_kind == LYNX__SPRITE_GRANT_DEPOSITORY;
     const bool paint_grant = write_grant || rmw_grant;
+    const bool collision_grant = collision_rmw_grant || collision_write_grant;
     const bool grant_active = s->grant_kind != 0u;
-    const bool painter_state = s->busy != 0u && s->phase >= 2u &&
-                               lynx__sprite_painter(s);
+    const bool painter_state = s->busy != 0u && s->phase >= 2u;
     const uint8_t expected_scb_length = sprite_expected_scb_length(s->scb_staging[1]);
     const uint64_t grant_ticks = column_grant ? 1u :
-        (rmw_grant ? 2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS);
+        (rmw_grant || collision_rmw_grant ?
+             2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS);
     if (s->busy > 1u || s->bus_enabled > 1u || s->stop_requested > 1u ||
         s->done_pending > 1u || s->cpu_sleeping > 1u || s->collision_inhibit > 1u ||
-        s->grant_kind > LYNX__SPRITE_GRANT_RMW || s->phase > 4u || s->scb_length > 32u ||
+        s->grant_kind > LYNX__SPRITE_GRANT_DEPOSITORY || s->phase > 5u || s->scb_length > 32u ||
         s->scb_cursor > s->scb_length || s->quadrant > 4u || s->bit_count > 31u ||
         s->input_cursor > s->input_length || s->output_cursor > 16u ||
         s->output_length > 64u ||
         (painter_state && (s->scb_staging[1] & 0x80u) == 0u ?
             !sprite_packed_output_valid(s) : s->row_end_seen > 1u) ||
         s->reserved != 0u ||
-        s->pending_operation > LYNX__SPRITE_GRANT_RMW ||
+        s->pending_operation > LYNX__SPRITE_GRANT_DEPOSITORY ||
         (s->latched_mode_bits & (uint8_t)~0x14u) != 0u ||
         (s->scb_length != 0u &&
          (s->scb_length < 5u ||
           s->scb_length > LYNX__SUZY_SPRITE_SCB_BYTES)) ||
-        s->row_source_length > 254u ||
-        s->collision != 0u || s->depository != 0u ||
+        s->row_source_length > 254u || s->collision > 0x0Fu ||
         s->horizontal_accumulator < 0 || s->horizontal_accumulator > 255 ||
         s->vertical_accumulator < 0 || s->vertical_accumulator > 255 ||
         s->stretch_accumulator < 0 || s->tilt_accumulator < 0 ||
         s->tilt_accumulator > UINT16_MAX ||
         (!painter_state && s->tilt_accumulator != 0) ||
         s->row_repeat_count > 256u ||
-        s->collision_data != 0u || s->collision_mask != 0u ||
-        s->pending_collision_address != 0u ||
+        (s->collision_mask & 0x3Cu) != 0u ||
+        ((s->collision_mask & 0x03u) == 0u && s->collision_mask != 0u) ||
+        (s->collision_mask == 0u &&
+         (s->collision_data != 0u || s->pending_collision_address != 0u)) ||
         ((painter_state && (s->scb_staging[1] & 0x80u) == 0u) ? 0 :
          !bytes_zero(s->output_latch, sizeof s->output_latch)) ||
         (s->cpu_sleeping != 0u && (s->busy == 0u || s->bus_enabled == 0u ||
@@ -629,10 +723,21 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         }
         if (s->quadrant_origin_x != (uint16_t)s->x ||
             s->quadrant_origin_y != (uint16_t)s->y) return 0;
+        if (!lynx__sprite_can_deposit(s) && s->depository != 0u) {
+            return 0;
+        }
     } else if (s->destination != 0u || s->pending_pixel_value != 0u ||
                s->pending_pixel_address != 0u || s->quadrant_origin_x != 0u ||
-               s->quadrant_origin_y != 0u || !bytes_zero(s->pens, sizeof s->pens)) {
+               s->quadrant_origin_y != 0u || s->collision != 0u || s->depository != 0u ||
+               s->collision_data != 0u || s->collision_mask != 0u ||
+               s->pending_collision_address != 0u ||
+               ((s->phase != 1u || s->busy == 0u) &&
+                !bytes_zero(s->pens, sizeof s->pens))) {
         return 0;
+    }
+    if (s->busy != 0u && s->phase == 1u) {
+        for (uint8_t index = 0u; index < 16u; index++)
+            if (s->pens[index] > 0x0Fu) return 0;
     }
     if (s->busy != 0u) {
         if (s->phase == 0u || s->scb == 0u) return 0;
@@ -654,7 +759,8 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
             s->input_length != s->row_source_length ||
             (s->phase == 3u && s->input_cursor >= s->input_length) ||
             (s->phase == 4u && s->stretch_accumulator == 0 &&
-             !column_grant && !paint_grant)) return 0;
+             !column_grant && !paint_grant && !collision_grant &&
+             s->collision_mask == 0u)) return 0;
         const bool literal = (s->scb_staging[1] & 0x80u) != 0u;
         const uint8_t bpp = (uint8_t)((s->scb_staging[0] >> 6) + 1u);
         if (literal) {
@@ -686,6 +792,9 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
             s->grant_release_tick < ticks || s->grant_start_tick > ticks ||
             s->grant_start_tick > UINT64_MAX - grant_ticks ||
             s->grant_release_tick != s->grant_start_tick + grant_ticks) return 0;
+        if (!paint_grant && (s->destination != 0u ||
+                             s->pending_pixel_value != 0u ||
+                             s->pending_pixel_address != 0u)) return 0;
         if (read_grant && s->grant_data != s->read_latch) return 0;
         if (column_grant && (s->grant_addr != 0u || s->grant_data != 0u ||
                              s->read_latch != 0u || s->phase != 4u)) return 0;
@@ -696,13 +805,38 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
              s->pending_pixel_address != s->grant_addr ||
              s->pending_pixel_value != s->grant_data ||
              s->grant_data != ram[s->grant_addr] ||
-             !sprite_paint_grant_matches(s, suzy, ram, write_grant) ||
-             (write_grant && s->read_latch != 0u) ||
-             (rmw_grant && ((s->grant_data ^ s->read_latch) & 0xF0u) != 0u &&
-              ((s->grant_data ^ s->read_latch) & 0x0Fu) != 0u))) return 0;
+             !sprite_paint_grant_matches(s, suzy, ram) ||
+             (write_grant && s->read_latch != 0u))) return 0;
+        if (collision_grant &&
+            (!painter_state || s->phase != 4u ||
+             s->input_cursor == 0u || s->row == 0u || s->row_repeat_count == 0u ||
+             !sprite_collision_grant_matches(s, suzy, ram))) return 0;
+        if (deposit_grant &&
+            (!painter_state || s->phase != 5u || !lynx__sprite_can_deposit(s) ||
+             s->grant_addr != s->depository ||
+             s->grant_data != (uint8_t)s->collision || s->read_latch != 0u ||
+             s->grant_data != ram[s->grant_addr] || s->collision_mask != 0u ||
+             s->collision_data != 0u || s->pending_collision_address != 0u ||
+             s->destination != 0u || s->pending_pixel_value != 0u ||
+             s->pending_pixel_address != 0u)) return 0;
+        if (!read_grant && !column_grant && !paint_grant &&
+            !collision_grant && !deposit_grant) return 0;
+        if ((read_grant || column_grant || deposit_grant) &&
+            (s->collision_mask != 0u || s->collision_data != 0u ||
+             s->pending_collision_address != 0u)) return 0;
     } else if (s->grant_addr != 0u || s->grant_data != 0u || s->read_latch != 0u ||
                s->grant_start_tick != 0u || s->grant_release_tick != 0u ||
                s->pending_operation != 0u) {
+        return 0;
+    }
+    if (!grant_active && s->collision_mask != 0u) {
+        if (!painter_state || s->phase != 4u || (s->collision_mask & 0x40u) == 0u ||
+            s->input_cursor == 0u || s->row == 0u || s->row_repeat_count == 0u ||
+            !sprite_pending_collision_matches(s, suzy, ram)) return 0;
+    } else if (!grant_active &&
+               (s->collision_data != 0u || s->pending_collision_address != 0u ||
+                s->destination != 0u || s->pending_pixel_value != 0u ||
+                s->pending_pixel_address != 0u)) {
         return 0;
     }
     return 1;

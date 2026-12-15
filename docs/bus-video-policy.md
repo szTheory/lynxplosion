@@ -116,40 +116,60 @@ Sources for the group schedule, instruction stream and normal color mode.
 ## SUZY1
 
 `SUZY1` keeps the `VIDEO_POLICY2` display, DISPCTL and CPU page-mode rules.
-It adds a fourth exclusive bus master for sprite fetch and paint. One raw-RAM byte
-micro-operation holds the bus for five guest ticks, matching the core's
-existing five-tick RAM-cycle price. Video, Refresh, CPU and sprite work keep
-their declared priority. An in-flight grant holds its interval to release;
-pending higher-priority owners are reconsidered at that boundary.
+It adds a fourth exclusive bus master for sprite fetch and paint. Video,
+Refresh, CPU and sprite work keep their declared priority. An in-flight grant
+holds its interval to release; pending higher-priority owners are reconsidered
+at that boundary.
 
 The sprite continuation stages the 11-byte SCB prefix, then reads the optional
-8.8 size, stretch, tilt and palette fields selected by `SPRCTL1`. A row offset
-of 0 ends the sprite image, 1 advances the quadrant, and values 2–255 describe
-the next source-row address and its 1–254 bytes. Raw reads use the 16-bit RAM
-address directly, including addresses numerically in the CPU MMIO range, and
-wrap at `$FFFF`. The current policy ends a sprite run after 4096 grant steps
-and latches done. The ceiling bounds cyclic chains and large scaled rows.
+8.8 size, stretch, tilt and palette fields selected by `SPRCTL1`. A skipped SCB
+consumes its five-byte prefix and advances to its link. A row offset of 0 ends
+the sprite image, 1 advances the quadrant, and values 2–255 describe the next
+source-row address and its 1–254 bytes. Raw sprite reads and stores use indexed
+16-bit RAM directly, including addresses numerically in the CPU MMIO range,
+and wrap at `$FFFF`; these accesses do not invoke device registers or CPU write
+watches.
 
 The source describes horizontal and vertical size as 8.8 fixed point, with
 `$0100` representing one destination unit. Literal rows derive source pixels
 from bytes and bits per pixel; packed rows use their packet type and count.
-For scheduling, each decoded pixel contributes `horizontal size` columns and
-each source row contributes the integer repeat count from the vertical size
-accumulator. The supported paint slice handles forward 4-bpp literal
-background non-colliding sprites in their first quadrant with explicit
-size and pen reload, zero hardware size offsets and ever-on disabled.
-It maps pens through the staged SCB palette, clips against 160 by 102 pixels,
-and writes packed nibbles through the raw 16-bit RAM address at `VIDBAS`.
-An aligned pair from the current source byte takes a five-tick write grant.
-A single nibble takes a ten-tick read-modify-write grant and preserves its
-neighbor. The operation commits at grant start and the interval stays reserved
-through its exclusive release. Other sprite modes and clipped columns use the
-one-tick column accounting path. Collision, later quadrants, flips, stretch,
-tilt and general painting remain Phase 10 work.
+Each decoded pixel advances bounded horizontal work; vertical size determines
+the destination-line repeats. The decoded 4-bpp pen stream uses the SCB palette
+for all eight sprite types, with the type's transparency, shadow, background,
+or XOR behavior. Drawing is clipped to the 160 by 102 display and writes
+nibbles at raw `VIDBAS + y*80 + x/2`, wrapping modulo 65,536. Full video-byte
+writes cost five ticks; partial-byte updates cost ten ticks and preserve the
+untouched nibble. A clipped or otherwise non-memory column costs one tick.
+Types 0 and 1 write background pixels; type 1 is intrinsically noncolliding,
+while type 0 can update collision memory with zero nibbles when collision is
+enabled. Type 6 applies its XOR video operation to the prior byte.
+
+Collidable types also update raw `COLLBAS + y*80 + x/2` bytes. A partial
+collision-byte update costs ten ticks; a full-byte update costs five. The
+global no-collision bit is `SPRSYS` bit 5; the SCB no-collision bit is control
+byte 2 bit 5. The painter retains the greatest collision index it observes
+and writes that value to the eligible SCB depository. `COLLOFF` is interpreted
+as a signed offset from the SCB address when the SCB fetch completes; the
+latched result wraps modulo 65,536. A depository write costs five ticks and
+finishes before the staged next SCB is fetched. For a pixel that affects both
+video and collision memory, video commits first, then collision memory.
+
+Every raw-memory commit occurs when its grant starts, and the interval remains
+reserved until its exclusive release. Its snapshot continuation validates the
+committed bytes and resumes at that boundary without replay. The 32,768-grant
+software ceiling bounds cyclic chains and maximum-scale rows; the counter is
+checked before each new grant. A 160 by 102 background fill wrote all 8,160
+video bytes in 16,345 grants, leaving 16,423 grants of headroom. A two-SCB
+cyclic chain reached the ceiling at guest tick 167,645 on both profiles. Each
+grant has a positive price of one to ten ticks, and non-grant geometry work is
+bounded to a single step, so chains cannot spin without consuming the finite
+grant budget. The measured fill is a software workload bound, not a physical
+timing claim.
 
 The RAM prices and step ceiling are unverified software policy. The hardware
 reference describes SCB fields, fixed-point scale, clipping, background video
-stores and partial-byte preservation. [Epyx Sprite/Collision](https://www.monlynx.de/lynx/lynx6.html)
+stores, collision behavior and partial-byte preservation. [Epyx
+Sprite/Collision](https://www.monlynx.de/lynx/lynx6.html)
 
 Eligible equal-tick video and refresh requests retain their earlier priority,
 followed by CPU and then sprite work. A raw sprite RAM grant clears the saved

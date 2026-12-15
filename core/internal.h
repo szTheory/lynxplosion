@@ -28,7 +28,7 @@
 #define LYNX__SUZY_SPRITE_SNAPSHOT_LEN 176u
 #define LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES 11u
 #define LYNX__SUZY_SPRITE_SCB_BYTES 27u
-#define LYNX__SUZY_SPRITE_STEP_LIMIT 4096u
+#define LYNX__SUZY_SPRITE_STEP_LIMIT 32768u
 #define LYNX__BUILD_ID_FIELD 128u
 #define LYNX__SNAPSHOT_HEADER_LEN 256u  /* prior header + timing-policy identity */
 #define LYNX__VIDEO_CAPTURE_PENS 8160u
@@ -280,7 +280,10 @@ enum {
     LYNX__SPRITE_GRANT_READ = 1u,
     LYNX__SPRITE_GRANT_COLUMN = 2u,
     LYNX__SPRITE_GRANT_WRITE = 3u,
-    LYNX__SPRITE_GRANT_RMW = 4u
+    LYNX__SPRITE_GRANT_RMW = 4u,
+    LYNX__SPRITE_GRANT_COLLISION_RMW = 5u,
+    LYNX__SPRITE_GRANT_COLLISION_WRITE = 6u,
+    LYNX__SPRITE_GRANT_DEPOSITORY = 7u
 };
 
 enum {
@@ -288,14 +291,6 @@ enum {
     LYNX__SPRITE_DECODER_LITERAL_PACKET = 0x02u,
     LYNX__SPRITE_DECODER_REPEAT_PACKET = 0x04u
 };
-
-static inline bool lynx__sprite_painter(const lynx__sprite_state *sprite)
-{
-    const uint8_t type = (uint8_t)(sprite->scb_staging[0] & 0x07u);
-    return type == 1u || (type == 0u &&
-             (sprite->collision_inhibit != 0u ||
-              (sprite->scb_staging[2] & 0x80u) != 0u));
-}
 
 static inline uint8_t lynx__sprite_palette_offset(uint8_t control1)
 {
@@ -313,6 +308,10 @@ typedef struct lynx__sprite_paint_operation {
     uint16_t address;
     uint8_t value;
     uint8_t old_value;
+    uint16_t collision_address;
+    uint8_t collision_mask;
+    uint8_t collision_data;
+    uint8_t collision_detect;
 } lynx__sprite_paint_operation;
 
 static inline int32_t lynx__sprite_signed_word(uint16_t raw)
@@ -327,6 +326,52 @@ static inline uint16_t lynx__sprite_suzy_word(const lynx__suzy_state *suzy,
                       ((uint16_t)suzy->registers[(uint8_t)(index + 1u)] << 8));
 }
 
+static inline uint8_t lynx__sprite_pen_index_for_column(
+    const lynx__sprite_state *sprite, bool packed, uint32_t scale,
+    uint32_t first, uint32_t middle, uint32_t column)
+{
+    if (!packed) {
+        const uint8_t source =
+            sprite->packed_source_latch[(sprite->input_cursor - 1u) & 7u];
+        return column >= middle ? (uint8_t)(source & 0x0Fu) :
+                                  (uint8_t)(source >> 4);
+    }
+    const uint32_t packed_first_index = (uint32_t)sprite->column -
+                                        sprite->output_cursor;
+    for (uint8_t pen_index = 0u; pen_index < sprite->output_cursor; pen_index++) {
+        const uint32_t source_pen = packed_first_index + pen_index;
+        const uint32_t pen_first = (source_pen * scale) >> 8;
+        const uint32_t pen_end = ((source_pen + 1u) * scale) >> 8;
+        if (column >= pen_first && column < pen_end) {
+            const uint8_t packed_pens = sprite->output_latch[pen_index / 2u];
+            return (pen_index & 1u) != 0u ? (uint8_t)(packed_pens & 0x0Fu) :
+                                           (uint8_t)(packed_pens >> 4);
+        }
+    }
+    (void)first;
+    return 0u;
+}
+
+static inline bool lynx__sprite_collision_disabled(const lynx__sprite_state *sprite)
+{
+    return sprite->collision_inhibit != 0u ||
+           (sprite->scb_staging[2] & 0x20u) != 0u;
+}
+
+static inline bool lynx__sprite_collision_type(uint8_t type)
+{
+    return type == 2u || type == 3u || type == 4u || type == 6u || type == 7u;
+}
+
+static inline bool lynx__sprite_can_deposit(const lynx__sprite_state *sprite)
+{
+    const uint8_t type = (uint8_t)(sprite->scb_staging[0] & 0x07u);
+    return (sprite->scb_staging[1] & 0x04u) == 0u &&
+           !lynx__sprite_collision_disabled(sprite) &&
+           (lynx__sprite_collision_type(type) ||
+            (sprite->latched_mode_bits & 0x04u) != 0u);
+}
+
 /* Pure pixel calculation shared by grant issuance and format-10 reachability
    checks. `remaining` is the work count before this operation. */
 static inline bool lynx__sprite_pixel_operation(
@@ -334,11 +379,15 @@ static inline bool lynx__sprite_pixel_operation(
     uint32_t remaining, uint8_t old_value,
     lynx__sprite_paint_operation *operation)
 {
-    operation->kind = 2u; /* scaled-column work or a clipped pixel */
+    operation->kind = LYNX__SPRITE_GRANT_COLUMN;
     operation->columns = 1u;
     operation->address = 0u;
     operation->value = 0u;
     operation->old_value = 0u;
+    operation->collision_address = 0u;
+    operation->collision_mask = 0u;
+    operation->collision_data = 0u;
+    operation->collision_detect = 0u;
     if (sprite->row == 0u) return false;
 
     const bool packed = (sprite->scb_staging[1] & 0x80u) == 0u;
@@ -382,64 +431,86 @@ static inline bool lynx__sprite_pixel_operation(
 
     const uint16_t address = (uint16_t)((uint32_t)lynx__sprite_suzy_word(suzy, 0x08u) +
                                         (uint32_t)y * 80u + (uint32_t)x / 2u);
-    const uint8_t source = packed ? 0u :
-        sprite->packed_source_latch[(sprite->input_cursor - 1u) & 7u];
-    uint8_t index = 0u;
-    if (packed) {
-        for (uint8_t pen_index = 0u; pen_index < sprite->output_cursor; pen_index++) {
-            const uint32_t source_pen = packed_first_index + pen_index;
-            const uint32_t pen_first = (source_pen * scale) >> 8;
-            const uint32_t pen_end = ((source_pen + 1u) * scale) >> 8;
-            if (column >= pen_first && column < pen_end) {
-                const uint8_t packed_pens = sprite->output_latch[pen_index / 2u];
-                index = (pen_index & 1u) != 0u ?
-                    (uint8_t)(packed_pens & 0x0Fu) :
-                    (uint8_t)(packed_pens >> 4);
-                break;
-            }
-        }
-    } else {
-        index = column >= middle ? (uint8_t)(source & 0x0Fu) :
-                                   (uint8_t)(source >> 4);
-    }
+    const uint8_t type = (uint8_t)(control0 & 0x07u);
+    const uint8_t index = lynx__sprite_pen_index_for_column(
+        sprite, packed, scale, first, middle, column);
     const uint8_t color = sprite->pens[index];
     const bool low_nibble = ((uint32_t)x & 1u) != 0u;
     const int32_t next_x = x + x_direction;
     const bool can_pair = column + 1u < end && next_x >= 0 && next_x < 160 &&
         (next_x / 2) == (x / 2);
+    const uint8_t next_index = can_pair ? lynx__sprite_pen_index_for_column(
+        sprite, packed, scale, first, middle, column + 1u) : 0u;
+    const uint8_t next = sprite->pens[next_index];
+    const uint8_t type_second = can_pair ? next : 0u;
+    const uint8_t count = can_pair ? 2u : 1u;
+    operation->columns = count;
     operation->address = address;
-    if (can_pair) {
-        uint8_t next_index = 0u;
-        if (packed) {
-            for (uint8_t pen_index = 0u; pen_index < sprite->output_cursor; pen_index++) {
-                const uint32_t source_pen = packed_first_index + pen_index;
-                const uint32_t pen_first = (source_pen * scale) >> 8;
-                const uint32_t pen_end = ((source_pen + 1u) * scale) >> 8;
-                if (column + 1u >= pen_first && column + 1u < pen_end) {
-                    const uint8_t packed_pens = sprite->output_latch[pen_index / 2u];
-                    next_index = (pen_index & 1u) != 0u ?
-                        (uint8_t)(packed_pens & 0x0Fu) :
-                        (uint8_t)(packed_pens >> 4);
-                    break;
-                }
-            }
-        } else {
-            next_index = column + 1u >= middle ?
-                (uint8_t)(source & 0x0Fu) : (uint8_t)(source >> 4);
+    const bool background = type == 0u || type == 1u;
+    const bool xor_video = type == 6u;
+    const uint8_t second_x = (uint8_t)(low_nibble ? 0u : 1u);
+    uint8_t video_mask = 0u;
+    uint8_t video_data = 0u;
+    uint8_t collision_mask = 0u;
+    uint8_t collision_data = 0u;
+    bool collision_detect = false;
+    for (uint8_t pixel = 0u; pixel < count; pixel++) {
+        const uint8_t pixel_x = pixel == 0u ? (uint8_t)(x & 1) : second_x;
+        const uint8_t pen = pixel == 0u ? color : type_second;
+        const bool opaque = background ||
+            (type == 3u || type == 2u ? pen != 0x0Fu : pen != 0u);
+        const bool shadow_e = pen == 0x0Eu &&
+            (type == 2u || type == 6u || type == 7u || type == 0u);
+        if (opaque) {
+            const uint8_t nibble_mask = pixel_x == 0u ? 0xF0u : 0x0Fu;
+            const uint8_t nibble = pixel_x == 0u ? (uint8_t)(pen << 4) : pen;
+            video_mask |= nibble_mask;
+            video_data = (uint8_t)((video_data & (uint8_t)~nibble_mask) | nibble);
         }
-        const uint8_t next = sprite->pens[next_index];
-        operation->kind = LYNX__SPRITE_GRANT_WRITE;
-        operation->columns = 2u;
-        operation->value = low_nibble ?
-            (uint8_t)(((uint32_t)next << 4) | color) :
-            (uint8_t)(((uint32_t)color << 4) | next);
-    } else {
-        operation->kind = LYNX__SPRITE_GRANT_RMW;
-        operation->value = low_nibble ?
-            (uint8_t)((old_value & 0xF0u) | color) :
-            (uint8_t)(((uint32_t)color << 4) | (old_value & 0x0Fu));
-        operation->old_value = old_value;
+        if (!lynx__sprite_collision_disabled(sprite) && !shadow_e) {
+            const bool collision_background = type == 0u;
+            const bool detect = lynx__sprite_collision_type(type);
+            const bool collidable = collision_background ||
+                (detect && (type == 3u ? true :
+                  type == 2u ? pen != 0x0Eu :
+                  type == 4u ? pen != 0u :
+                  pen != 0u && pen != 0x0Eu));
+            if (collidable) {
+                collision_mask |= pixel_x == 0u ? 1u : 2u;
+                const uint8_t collision_nibble = collision_background ? 0u :
+                    (uint8_t)(sprite->scb_staging[2] & 0x0Fu);
+                if (pixel_x == 0u)
+                    collision_data = (uint8_t)((collision_data & 0x0Fu) |
+                                                ((uint32_t)collision_nibble << 4));
+                else
+                    collision_data = (uint8_t)((collision_data & 0xF0u) |
+                                                collision_nibble);
+                collision_detect = detect;
+            }
+        }
     }
+    if (video_mask != 0u) {
+        const bool full_byte = video_mask == 0xFFu && !xor_video;
+        if (full_byte) {
+            operation->kind = LYNX__SPRITE_GRANT_WRITE;
+            operation->value = video_data;
+        } else {
+            operation->kind = LYNX__SPRITE_GRANT_RMW;
+            operation->old_value = old_value;
+            operation->value = xor_video ? (uint8_t)(old_value ^ video_data) :
+                (uint8_t)((old_value & (uint8_t)~video_mask) | video_data);
+        }
+    }
+    if (collision_mask != 0u) {
+        operation->collision_address = (uint16_t)(
+            (uint32_t)lynx__sprite_suzy_word(suzy, 0x0Au) +
+            (uint32_t)y * 80u + (uint32_t)x / 2u);
+        operation->collision_mask = (uint8_t)(collision_mask |
+                                                (count == 2u ? 0x80u : 0u));
+        operation->collision_data = collision_data;
+        operation->collision_detect = collision_detect ? 1u : 0u;
+    }
+    (void)packed_first_index;
     return true;
 }
 

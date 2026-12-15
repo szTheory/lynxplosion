@@ -33,6 +33,7 @@ enum {
     SUZY_SPRITE_PHASE_ROW_OFFSET = 2u,
     SUZY_SPRITE_PHASE_ROW_DATA = 3u,
     SUZY_SPRITE_PHASE_ROW_WORK = 4u,
+    SUZY_SPRITE_PHASE_DEPOSITORY = 5u,
     SUZY_SPRITE_GRANT_NONE = 0u,
     SUZY_SPRITE_GRANT_READ = 1u,
     SUZY_SPRITE_GRANT_COLUMN = 2u
@@ -41,6 +42,7 @@ enum {
 static void sprite_load_palette(lynx__sprite_state *sprite);
 static void sprite_clear_painter_state(lynx__sprite_state *sprite);
 static void sprite_step_geometry(lynx__sprite_state *sprite);
+static void sprite_finish(struct lynx_machine *m, bool completed);
 static int ranges_overlap(const void *a, size_t alen, const void *b, size_t blen);
 
 static bool suzy_policy_enabled(const struct lynx_machine *m)
@@ -553,54 +555,8 @@ static void sprite_output_repeat(lynx__sprite_state *sprite, uint8_t pen,
         sprite_output_append(sprite, pen);
 }
 
-static void sprite_decode_packed_count_only(lynx__sprite_state *sprite)
-{
-    for (uint8_t packets = 0u; packets < 8u &&
-         sprite->stretch_accumulator == 0 && sprite->row_end_seen == 0u; packets++) {
-        if (sprite->output_length != 0u) {
-            const uint8_t consume = sprite->bit_count < sprite->output_length ?
-                sprite->bit_count : sprite->output_length;
-            if (consume != 0u) {
-                sprite_consume_top_bits(sprite, consume);
-                sprite->output_length = (uint8_t)(sprite->output_length - consume);
-            }
-            if (sprite->output_length != 0u) return;
-            sprite->output_cursor = 0u;
-        }
-        if (sprite->bit_count < 5u) return;
-        const uint8_t header = (uint8_t)((sprite->decoder_shift >>
-            (sprite->bit_count - 5u)) & 0x1Fu);
-        if (header == 0u) {
-            sprite->row_end_seen = 1u;
-            sprite->decoder_shift = 0u;
-            sprite->bit_count = 0u;
-            return;
-        }
-        const uint8_t count = (uint8_t)((header & 0x0Fu) + 1u);
-        const uint8_t bpp = sprite_bits_per_pixel(sprite);
-        const uint8_t literal_packet = (uint8_t)(header >> 4);
-        const uint8_t payload_bits = (uint8_t)(literal_packet != 0u ?
-            (uint8_t)(count * bpp) : bpp);
-        sprite_consume_top_bits(sprite, 5u);
-        sprite->output_cursor = count;
-        sprite->output_length = payload_bits;
-        const uint8_t consume = sprite->bit_count < sprite->output_length ?
-            sprite->bit_count : sprite->output_length;
-        if (consume != 0u) {
-            sprite_consume_top_bits(sprite, consume);
-            sprite->output_length = (uint8_t)(sprite->output_length - consume);
-        }
-        if (sprite->output_length == 0u) sprite->output_cursor = 0u;
-        sprite_add_source_pixels(sprite, count);
-    }
-}
-
 static void sprite_decode_packed_buffer(lynx__sprite_state *sprite)
 {
-    if (!lynx__sprite_painter(sprite)) {
-        sprite_decode_packed_count_only(sprite);
-        return;
-    }
     for (uint8_t packets = 0u; packets < 8u &&
          sprite->stretch_accumulator == 0u &&
          (sprite->row_end_seen & LYNX__SPRITE_DECODER_ROW_END) == 0u; packets++) {
@@ -723,8 +679,17 @@ static void sprite_resume_after_column_work(lynx__sprite_state *sprite)
 
 static void sprite_release_grant(lynx__sprite_state *sprite)
 {
-    if (sprite->grant_kind == LYNX__SPRITE_GRANT_WRITE ||
-        sprite->grant_kind == LYNX__SPRITE_GRANT_RMW) {
+    if (sprite->grant_kind == LYNX__SPRITE_GRANT_COLLISION_RMW ||
+        sprite->grant_kind == LYNX__SPRITE_GRANT_COLLISION_WRITE) {
+        sprite->destination = 0u;
+        sprite->pending_pixel_value = 0u;
+        sprite->pending_pixel_address = 0u;
+        sprite->collision_data = 0u;
+        sprite->collision_mask = 0u;
+        sprite->pending_collision_address = 0u;
+    } else if ((sprite->grant_kind == LYNX__SPRITE_GRANT_WRITE ||
+                sprite->grant_kind == LYNX__SPRITE_GRANT_RMW) &&
+               sprite->collision_mask == 0u) {
         sprite->destination = 0u;
         sprite->pending_pixel_value = 0u;
         sprite->pending_pixel_address = 0u;
@@ -869,6 +834,11 @@ static uint16_t sprite_next_address(const lynx__sprite_state *sprite)
 static void sprite_continue_chain(struct lynx_machine *m)
 {
     lynx__sprite_state *sprite = &m->sprite;
+    if (sprite->phase != SUZY_SPRITE_PHASE_DEPOSITORY &&
+        lynx__sprite_can_deposit(sprite)) {
+        sprite->phase = SUZY_SPRITE_PHASE_DEPOSITORY;
+        return;
+    }
     if (sprite->stop_requested != 0u || (sprite->next_scb & 0xFF00u) == 0u) {
         sprite_finish(m, true);
         return;
@@ -900,6 +870,11 @@ static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
         }
         if (sprite->scb_cursor == sprite->scb_length) {
             sprite->next_scb = sprite_read_word(sprite->scb_staging + 3u);
+            sprite->collision = 0u;
+            const int32_t collision_offset = lynx__sprite_signed_word(
+                lynx__sprite_suzy_word(&m->suzy, 0x24u));
+            sprite->depository = lynx__sprite_can_deposit(sprite) ?
+                (uint16_t)((uint32_t)sprite->scb + (uint32_t)collision_offset) : 0u;
             if ((sprite->scb_staging[1] & 0x04u) != 0u) {
                 sprite_continue_chain(m);
                 return;
@@ -908,17 +883,13 @@ static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
             sprite->x = sprite_signed_word(sprite_read_word(sprite->scb_staging + 7u));
             sprite->y = sprite_signed_word(sprite_read_word(sprite->scb_staging + 9u));
             sprite->quadrant = 0u;
-            if (lynx__sprite_painter(sprite)) {
-                sprite->row = 1u;
-                sprite->vertical_accumulator = 0;
-                sprite->tilt_accumulator = 0;
-                sprite->quadrant_origin_x = (uint16_t)sprite->x;
-                sprite->quadrant_origin_y = (uint16_t)sprite->y;
-                if ((sprite->scb_staging[1] & 0x08u) == 0u)
-                    sprite_load_palette(sprite);
-            } else {
-                sprite_clear_painter_state(sprite);
-            }
+            sprite->row = 1u;
+            sprite->vertical_accumulator = 0;
+            sprite->tilt_accumulator = 0;
+            sprite->quadrant_origin_x = (uint16_t)sprite->x;
+            sprite->quadrant_origin_y = (uint16_t)sprite->y;
+            if ((sprite->scb_staging[1] & 0x08u) == 0u)
+                sprite_load_palette(sprite);
             uint8_t scb_offset = SUZY_SPRITE_SCB_PREFIX_BYTES;
             const uint8_t reload = (uint8_t)((sprite->scb_staging[1] >> 4) & 0x03u);
             if (reload >= 1u) {
@@ -948,12 +919,10 @@ static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
         if (value == 1u) {
             sprite->quadrant++;
             sprite->source = (uint16_t)(sprite->source + 1u);
-            if (lynx__sprite_painter(sprite)) {
-                sprite->row = 1u;
-                sprite->horizontal_accumulator = 0;
-                sprite->vertical_accumulator = 0;
-                sprite->column = 0u;
-            }
+            sprite->row = 1u;
+            sprite->horizontal_accumulator = 0;
+            sprite->vertical_accumulator = 0;
+            sprite->column = 0u;
             if (sprite->quadrant >= 4u) sprite_finish(m, true);
             return;
         }
@@ -1034,54 +1003,123 @@ static void sprite_step_geometry(lynx__sprite_state *sprite)
 static void sprite_clear_painter_state(lynx__sprite_state *sprite)
 {
     sprite->destination = 0u;
+    sprite->collision = 0u;
+    sprite->depository = 0u;
+    sprite->tilt_accumulator = 0;
     memset(sprite->pens, 0, sizeof sprite->pens);
     memset(sprite->output_latch, 0, sizeof sprite->output_latch);
     sprite->pending_pixel_value = 0u;
     sprite->pending_pixel_address = 0u;
+    sprite->collision_data = 0u;
+    sprite->collision_mask = 0u;
+    sprite->pending_collision_address = 0u;
     sprite->quadrant_origin_x = 0u;
     sprite->quadrant_origin_y = 0u;
+}
+
+static uint8_t sprite_collision_byte_mask(uint8_t mask)
+{
+    return (uint8_t)(((mask & 0x01u) != 0u ? 0xF0u : 0u) |
+                     ((mask & 0x02u) != 0u ? 0x0Fu : 0u));
+}
+
+static void sprite_set_pending_collision(lynx__sprite_state *sprite,
+                                         const lynx__sprite_paint_operation *operation)
+{
+    sprite->collision_mask = operation->collision_mask;
+    sprite->collision_data = operation->collision_data;
+    sprite->pending_collision_address = operation->collision_address;
+}
+
+static void sprite_begin_collision_grant(struct lynx_machine *m, uint64_t tick,
+                                         uint8_t columns)
+{
+    lynx__sprite_state *sprite = &m->sprite;
+    const uint8_t type = (uint8_t)(sprite->scb_staging[0] & 0x07u);
+    const uint8_t mask = sprite->collision_mask;
+    const uint8_t byte_mask = sprite_collision_byte_mask(mask);
+    const uint16_t address = sprite->pending_collision_address;
+    const uint8_t old = m->ram[address];
+    const bool detect = lynx__sprite_collision_type(type) &&
+                        !lynx__sprite_collision_disabled(sprite);
+    const uint8_t kind = !detect && byte_mask == 0xFFu ?
+        LYNX__SPRITE_GRANT_COLLISION_WRITE : LYNX__SPRITE_GRANT_COLLISION_RMW;
+    const uint8_t data = (uint8_t)((old & (uint8_t)~byte_mask) |
+                                    (sprite->collision_data & byte_mask));
+    const uint64_t duration = kind == LYNX__SPRITE_GRANT_COLLISION_RMW ?
+        2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS;
+    if (tick > UINT64_MAX - duration) {
+        sprite_finish(m, false);
+        return;
+    }
+    if (detect) {
+        if ((mask & 0x01u) != 0u && (old >> 4) > sprite->collision)
+            sprite->collision = (uint16_t)(old >> 4);
+        if ((mask & 0x02u) != 0u && (old & 0x0Fu) > sprite->collision)
+            sprite->collision = (uint16_t)(old & 0x0Fu);
+    }
+    sprite->destination = 0u;
+    sprite->pending_pixel_value = 0u;
+    sprite->pending_pixel_address = 0u;
+    sprite->grant_kind = kind;
+    sprite->grant_addr = address;
+    sprite->grant_data = data;
+    sprite->read_latch = kind == LYNX__SPRITE_GRANT_COLLISION_RMW ? old : 0u;
+    sprite->grant_start_tick = tick;
+    sprite->grant_release_tick = tick + duration;
+    sprite->pending_operation = kind;
+    if (columns != 0u) sprite->stretch_accumulator -= columns;
+    sprite->chain_counter++;
+    m->ram[address] = data;
+    m->cpu_page_latch = 0u;
+    m->cpu_page_stream_open = 0u;
 }
 
 static void sprite_begin_row_grant(struct lynx_machine *m, uint64_t tick)
 {
     lynx__sprite_state *sprite = &m->sprite;
+    if (sprite->collision_mask != 0u) {
+        sprite_begin_collision_grant(m, tick, 0u);
+        return;
+    }
     uint8_t kind = SUZY_SPRITE_GRANT_COLUMN;
     uint8_t columns = 1u;
     uint16_t address = 0u;
     uint8_t data = 0u;
     uint8_t old = 0u;
     uint64_t duration = SUZY_SPRITE_COLUMN_TICKS;
-    if (lynx__sprite_painter(sprite) && sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK) {
+    if (sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK) {
         lynx__sprite_paint_operation operation = {
-            SUZY_SPRITE_GRANT_COLUMN, 1u, 0u, 0u, 0u
+            SUZY_SPRITE_GRANT_COLUMN, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
         };
+        bool calculated = false;
         if (sprite->input_cursor != 0u && sprite->row != 0u) {
-            /* Pixel coordinates and palette packing are shared with restore
-               validation so a snapshot cannot invent a second geometry. */
-            /* The old destination byte is needed only for a partial update;
-               calculate once to locate the operation, then supply that byte. */
-            if (lynx__sprite_pixel_operation(
-                    sprite, &m->suzy, (uint32_t)sprite->stretch_accumulator,
-                    0u, &operation) &&
-                operation.kind == LYNX__SPRITE_GRANT_RMW) {
+            calculated = lynx__sprite_pixel_operation(
+                sprite, &m->suzy, (uint32_t)sprite->stretch_accumulator,
+                0u, &operation);
+            if (calculated && operation.kind == LYNX__SPRITE_GRANT_RMW) {
                 old = m->ram[operation.address];
                 (void)lynx__sprite_pixel_operation(
                     sprite, &m->suzy, (uint32_t)sprite->stretch_accumulator,
                     old, &operation);
             }
-            if (operation.kind == LYNX__SPRITE_GRANT_WRITE ||
-                operation.kind == LYNX__SPRITE_GRANT_RMW) {
+            if (calculated) columns = operation.columns;
+            if (calculated && operation.collision_mask != 0u)
+                sprite_set_pending_collision(sprite, &operation);
+            if (calculated && operation.kind == LYNX__SPRITE_GRANT_COLUMN &&
+                operation.collision_mask != 0u) {
+                sprite_begin_collision_grant(m, tick, columns);
+                return;
+            }
+            if (calculated && (operation.kind == LYNX__SPRITE_GRANT_WRITE ||
+                               operation.kind == LYNX__SPRITE_GRANT_RMW)) {
                 kind = operation.kind;
-                columns = operation.columns;
                 address = operation.address;
                 data = operation.value;
                 old = operation.old_value;
-                if (kind == LYNX__SPRITE_GRANT_WRITE ||
-                    kind == LYNX__SPRITE_GRANT_RMW) {
-                    duration = LYNX__SPRITE_RAM_TICKS;
-                    if (kind == LYNX__SPRITE_GRANT_RMW)
-                        duration += LYNX__SPRITE_RAM_TICKS;
-                }
+                duration = LYNX__SPRITE_RAM_TICKS;
+                if (kind == LYNX__SPRITE_GRANT_RMW)
+                    duration += LYNX__SPRITE_RAM_TICKS;
             }
         }
     }
@@ -1120,8 +1158,27 @@ static void sprite_begin_grant(struct lynx_machine *m, uint64_t tick)
         sprite_finish(m, true);
         return;
     }
+    if (sprite->phase == SUZY_SPRITE_PHASE_DEPOSITORY) {
+        const uint64_t duration = LYNX__SPRITE_RAM_TICKS;
+        if (tick > UINT64_MAX - duration) {
+            sprite_finish(m, false);
+            return;
+        }
+        sprite->grant_kind = LYNX__SPRITE_GRANT_DEPOSITORY;
+        sprite->grant_addr = sprite->depository;
+        sprite->grant_data = (uint8_t)sprite->collision;
+        sprite->read_latch = 0u;
+        sprite->grant_start_tick = tick;
+        sprite->grant_release_tick = tick + duration;
+        sprite->pending_operation = LYNX__SPRITE_GRANT_DEPOSITORY;
+        sprite->chain_counter++;
+        m->ram[sprite->depository] = (uint8_t)sprite->collision;
+        m->cpu_page_latch = 0u;
+        m->cpu_page_stream_open = 0u;
+        return;
+    }
     if (sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK) {
-        if (sprite->stretch_accumulator <= 0) {
+        if (sprite->collision_mask == 0u && sprite->stretch_accumulator <= 0) {
             sprite_resume_after_column_work(sprite);
             return;
         }
@@ -1168,9 +1225,16 @@ static void sprite_release_event(struct lynx_machine *m)
 {
     lynx__sprite_state *sprite = &m->sprite;
     const uint8_t kind = sprite->grant_kind;
+    if ((kind == LYNX__SPRITE_GRANT_WRITE || kind == LYNX__SPRITE_GRANT_RMW) &&
+        sprite->collision_mask != 0u)
+        sprite->collision_mask |= 0x40u;
     sprite_release_grant(sprite);
+    if (kind == LYNX__SPRITE_GRANT_DEPOSITORY) {
+        sprite_continue_chain(m);
+        return;
+    }
     if (kind != SUZY_SPRITE_GRANT_READ && sprite->busy != 0u &&
-        sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK) {
+        sprite->phase == SUZY_SPRITE_PHASE_ROW_WORK && sprite->collision_mask == 0u) {
         sprite_resume_after_column_work(sprite);
     }
 }

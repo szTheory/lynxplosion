@@ -683,6 +683,10 @@ static suzy_live_machine load_scaled_sprite_guest(uint32_t profile,
         (uint8_t)vertical_scale, (uint8_t)(vertical_scale >> 8)
     };
     memcpy(live.machine->ram + SCB_ADDRESS, scb, sizeof scb);
+    /* Keep this test guest focused on fetch and scale grants after the
+       production painter path becomes live: its synthetic workload is wholly
+       off-screen and therefore produces no video or collision effects. */
+    live.machine->ram[SCB_ADDRESS + 7u] = 200u;
     for (size_t i = 0u; i < row_data_length; i++) {
         live.machine->ram[(uint16_t)(DATA_ADDRESS + i)] = row_data[i];
     }
@@ -804,21 +808,23 @@ cleanup:
     destroy_live_machine(&live);
 }
 
-static suzy_live_machine load_painter_guest(uint32_t profile, uint8_t control0,
-                                            uint8_t control1,
-                                            uint8_t sprsys,
-                                            int16_t x, int16_t y,
-                                            uint16_t horizontal_scale,
-                                            uint16_t vertical_scale,
-                                            const uint8_t *rows,
-                                            size_t rows_length)
+static suzy_live_machine load_painter_guest_config(
+    uint32_t profile, uint8_t control0, uint8_t control1, uint8_t sprsys,
+    uint8_t sprgo, uint16_t scb_address,
+    uint8_t collision_index, uint16_t collision_base, uint16_t collision_offset,
+    int16_t x, int16_t y, uint16_t horizontal_scale, uint16_t vertical_scale,
+    const uint8_t *rows, size_t rows_length)
 {
-    enum { LOAD = 0x0200u, SCB = 0x0300u, ROWS = 0x0320u, WITNESS = 0x03F0u };
+    enum { LOAD = 0x0200u, ROWS = 0x0320u, WITNESS = 0x03F0u };
     uint8_t program[256];
     size_t length = 0u;
     append(program, &length, 0x78u); /* SEI */
     (void)emit_write(program, &length, 0xFC08u, 0x00u); /* VIDBAS low */
     (void)emit_write(program, &length, 0xFC09u, 0x40u); /* VIDBAS high */
+    (void)emit_write(program, &length, 0xFC0Au, (uint8_t)collision_base);
+    (void)emit_write(program, &length, 0xFC0Bu, (uint8_t)(collision_base >> 8));
+    (void)emit_write(program, &length, 0xFC24u, (uint8_t)collision_offset);
+    (void)emit_write(program, &length, 0xFC25u, (uint8_t)(collision_offset >> 8));
     (void)emit_write(program, &length, 0xFC04u, 0x00u); /* HOFF */
     (void)emit_write(program, &length, 0xFC05u, 0x00u);
     (void)emit_write(program, &length, 0xFC06u, 0x00u); /* VOFF */
@@ -827,11 +833,11 @@ static suzy_live_machine load_painter_guest(uint32_t profile, uint8_t control0,
     (void)emit_write(program, &length, 0xFC29u, 0x00u);
     (void)emit_write(program, &length, 0xFC2Au, 0x00u); /* VSIZOFF */
     (void)emit_write(program, &length, 0xFC2Bu, 0x00u);
-    (void)emit_write(program, &length, 0xFC10u, (uint8_t)SCB);
-    (void)emit_write(program, &length, 0xFC11u, (uint8_t)(SCB >> 8));
+    (void)emit_write(program, &length, 0xFC10u, (uint8_t)scb_address);
+    (void)emit_write(program, &length, 0xFC11u, (uint8_t)(scb_address >> 8));
     (void)emit_write(program, &length, 0xFC90u, 0x01u); /* SUZYBUSEN */
     (void)emit_write(program, &length, 0xFC92u, sprsys); /* painter mode */
-    (void)emit_write(program, &length, 0xFC91u, 0x01u); /* SPRGO */
+    (void)emit_write(program, &length, 0xFC91u, sprgo); /* SPRGO */
     (void)emit_write(program, &length, 0xFD91u, 0x00u); /* CPUSLEEP */
     append(program, &length, 0xA9u); append(program, &length, 0xA5u);
     append(program, &length, 0x8Du); append(program, &length, (uint8_t)WITNESS);
@@ -844,7 +850,7 @@ static suzy_live_machine load_painter_guest(uint32_t profile, uint8_t control0,
     suzy_live_machine live = load_guest_program(profile, program, length);
     if (live.machine != NULL) {
         const uint8_t scb[] = {
-            control0, control1, 0x00u, 0x00u, 0x00u,
+            control0, control1, collision_index, 0x00u, 0x00u,
             (uint8_t)ROWS, (uint8_t)(ROWS >> 8),
             (uint8_t)x, (uint8_t)((uint16_t)x >> 8),
             (uint8_t)y, (uint8_t)((uint16_t)y >> 8),
@@ -852,11 +858,26 @@ static suzy_live_machine load_painter_guest(uint32_t profile, uint8_t control0,
             (uint8_t)vertical_scale, (uint8_t)(vertical_scale >> 8),
             0x0Au, 0x56u, 0x78u, 0x9Bu, 0xCDu, 0xEFu, 0x12u, 0x34u
         };
-        memcpy(live.machine->ram + SCB, scb, sizeof scb);
+        memcpy(live.machine->ram + scb_address, scb, sizeof scb);
         if (rows_length <= 256u) memcpy(live.machine->ram + ROWS, rows, rows_length);
         memset(live.machine->ram + 0x4000u, 0xC7u, 8160u);
+        if (collision_base != 0u || collision_offset != 0u)
+            live.machine->ram[(uint16_t)(scb_address + collision_offset)] = 0x00u;
     }
     return live;
+}
+
+static suzy_live_machine load_painter_guest(uint32_t profile, uint8_t control0,
+                                            uint8_t control1,
+                                            uint8_t sprsys,
+                                            int16_t x, int16_t y,
+                                            uint16_t horizontal_scale,
+                                            uint16_t vertical_scale,
+                                            const uint8_t *rows,
+                                            size_t rows_length)
+{
+    return load_painter_guest_config(profile, control0, control1, sprsys, 0x01u,
+        0x0300u, 0u, 0u, 0u, x, y, horizontal_scale, vertical_scale, rows, rows_length);
 }
 
 static suzy_live_machine load_painter_literal_guest(uint32_t profile,
@@ -1964,6 +1985,694 @@ static int case_painter_geometry(void)
     return check_failures == 0 ? 0 : 1;
 }
 
+static suzy_live_machine load_painter_collision_guest(
+    uint32_t profile, uint8_t type, uint8_t pen, uint8_t sprsys,
+    uint16_t scb_address,
+    uint8_t scb_collision, uint8_t sprgo, uint8_t prior_collision,
+    uint16_t colloff)
+{
+    static const uint8_t row[] = {2u, 0xA0u, 0u};
+    suzy_live_machine live = load_painter_guest_config(
+        profile, (uint8_t)(0xC0u | type), 0x90u, sprsys, sprgo, scb_address,
+        scb_collision, 0x6000u, colloff, 0, 0, 0x0100u, 0x0100u,
+        row, sizeof row);
+    if (live.machine != NULL) {
+        live.machine->ram[scb_address + 15u + 5u] = (uint8_t)(pen << 4);
+        live.machine->ram[0x6000u] = prior_collision;
+    }
+    return live;
+}
+
+static void run_painter_collision_mode_cases(uint32_t profile)
+{
+    static const struct {
+        uint8_t type, pen, video, collision, depository;
+        const char *name;
+    } cases[] = {
+        {0u, 0x0Au, 0xA0u, 0x00u, 0x00u, "background-ordinary"},
+        {1u, 0x0Au, 0xA0u, 0xD2u, 0x00u, "background-no-collision"},
+        {2u, 0x0Au, 0xA0u, 0x33u, 0x0Du, "boundary-shadow-ordinary"},
+        {3u, 0x0Au, 0xA0u, 0x33u, 0x0Du, "boundary-ordinary"},
+        {4u, 0x0Au, 0xA7u, 0x32u, 0x0Du, "normal-ordinary"},
+        {5u, 0x0Au, 0xA7u, 0xD2u, 0x00u, "non-collidable-ordinary"},
+        {6u, 0x0Au, 0x67u, 0x32u, 0x0Du, "xor-shadow-ordinary"},
+        {7u, 0x0Au, 0xA7u, 0x32u, 0x0Du, "shadow-ordinary"},
+        {0u, 0x0Eu, 0xE0u, 0xD0u, 0x00u, "background-shadow-E"},
+        {1u, 0x0Eu, 0xE0u, 0xD2u, 0x00u, "background-no-collision-E"},
+        {2u, 0x0Eu, 0xE0u, 0xD3u, 0x02u, "boundary-shadow-E"},
+        {3u, 0x0Eu, 0xE0u, 0x33u, 0x0Du, "boundary-E"},
+        {4u, 0x0Eu, 0xE7u, 0x32u, 0x0Du, "normal-E"},
+        {5u, 0x0Eu, 0xE7u, 0xD2u, 0x00u, "non-collidable-E"},
+        {6u, 0x0Eu, 0x27u, 0xD2u, 0x00u, "xor-shadow-E"},
+        {7u, 0x0Eu, 0xE7u, 0xD2u, 0x00u, "shadow-E"},
+        {0u, 0x0Fu, 0xF0u, 0x00u, 0x00u, "background-F"},
+        {1u, 0x0Fu, 0xF0u, 0xD2u, 0x00u, "background-no-collision-F"},
+        {2u, 0x0Fu, 0xC0u, 0x33u, 0x0Du, "boundary-shadow-F"},
+        {3u, 0x0Fu, 0xC0u, 0x33u, 0x0Du, "boundary-F"},
+        {4u, 0x0Fu, 0xF7u, 0x32u, 0x0Du, "normal-F"},
+        {5u, 0x0Fu, 0xF7u, 0xD2u, 0x00u, "non-collidable-F"},
+        {6u, 0x0Fu, 0x37u, 0x32u, 0x0Du, "xor-shadow-F"},
+        {7u, 0x0Fu, 0xF7u, 0x32u, 0x0Du, "shadow-F"}
+    };
+    for (size_t index = 0u; index < sizeof cases / sizeof cases[0]; index++) {
+        suzy_live_machine live = load_painter_collision_guest(
+            profile, cases[index].type, cases[index].pen, 0u, 0x0300u,
+            3u, 0x01u, 0xD2u, 0x0017u);
+        if (live.machine == NULL) {
+            destroy_live_machine(&live);
+            continue;
+        }
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
+        uint8_t actual_video = 0u, actual_collision = 0u, actual_depository = 0u;
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x4000u, &actual_video, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x6000u, &actual_collision, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x0317u, &actual_depository, 1u), LYNX_OK);
+        char name[96];
+        (void)snprintf(name, sizeof name, "sprite.collision.mode-%s-video", cases[index].name);
+        CHECK_NAMED(actual_video == cases[index].video, name);
+        (void)snprintf(name, sizeof name, "sprite.collision.mode-%s-buffer", cases[index].name);
+        CHECK_NAMED(actual_collision == cases[index].collision, name);
+        (void)snprintf(name, sizeof name, "sprite.collision.mode-%s-depository", cases[index].name);
+        CHECK_NAMED(actual_depository == cases[index].depository, name);
+        CHECK_NAMED(live.machine->sprite.done_pending != 0u,
+                    "sprite.collision.mode-guest-completes");
+        destroy_live_machine(&live);
+    }
+
+    for (uint8_t disable = 0u; disable < 2u; disable++) {
+        const uint8_t global_disable = disable == 0u ? 0x20u : 0u;
+        const uint8_t scb_collision = disable == 1u ? 0x23u : 0x03u;
+        suzy_live_machine live = load_painter_collision_guest(
+            profile, 4u, 0x0Au, global_disable, 0x0300u,
+            scb_collision, 0x01u, 0xD2u, 0x0017u);
+        if (live.machine == NULL) {
+            destroy_live_machine(&live);
+            continue;
+        }
+        live.machine->ram[0x0317u] = 0x7Eu;
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
+        uint8_t collision = 0u, depository = 0u;
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x6000u, &collision, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x0317u, &depository, 1u), LYNX_OK);
+        CHECK_NAMED(collision == 0xD2u && depository == 0x7Eu,
+                    "sprite.collision.global-and-scb-inhibit-preserve-raw-state");
+        destroy_live_machine(&live);
+    }
+
+    suzy_live_machine everon = load_painter_collision_guest(
+        profile, 5u, 0x0Au, 0u, 0x0300u, 0x03u, 0x05u, 0xD2u, 0x0017u);
+    if (everon.machine != NULL) {
+        everon.machine->ram[0x0317u] = 0x7Eu;
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(everon.machine, 10000u, &consumed, &stop), LYNX_OK);
+        uint8_t depository = 0u;
+        CHECK_EQ_U64(lynx_read_memory(everon.machine, 0x0317u, &depository, 1u), LYNX_OK);
+        CHECK_NAMED(depository == 0u,
+                    "sprite.collision.everon-deposits-for-noncollidable-type");
+    }
+    destroy_live_machine(&everon);
+}
+
+static int case_painter_collision(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
+        run_painter_collision_mode_cases(profiles[i]);
+        suzy_live_machine live = load_painter_collision_guest(
+            profiles[i], 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
+        suzy_live_machine restored = load_painter_collision_guest(
+            profiles[i], 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
+        if (live.machine == NULL || restored.machine == NULL) {
+            destroy_live_machine(&live);
+            destroy_live_machine(&restored);
+            continue;
+        }
+        bool restored_video_grant = false;
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        for (uint32_t tick = 0u; tick < 3000u && !restored_video_grant; tick++) {
+            CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
+            const uint8_t kind = live.machine->sprite.grant_kind;
+            if ((kind == LYNX__SPRITE_GRANT_WRITE || kind == LYNX__SPRITE_GRANT_RMW) &&
+                live.machine->sprite.collision_mask != 0u) {
+                size_t size = 0u;
+                uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
+                CHECK(snapshot != NULL);
+                if (snapshot != NULL) {
+                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                                 LYNX_OK);
+                    compare_public_snapshot_observations(
+                        live.machine, restored.machine,
+                        "sprite.collision.video-grant-with-collision-stage-restores");
+                    free(snapshot);
+                    restored_video_grant = true;
+                }
+            }
+        }
+        CHECK_NAMED(restored_video_grant,
+                    "sprite.collision.video-grant-with-collision-stage-reached");
+        bool restored_collision_grant = false;
+        for (uint32_t tick = 0u; tick < 100u && !restored_collision_grant; tick++) {
+            CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(lynx_advance(restored.machine, 1u, &consumed, &stop), LYNX_OK);
+            if (live.machine->sprite.grant_kind ==
+                LYNX__SPRITE_GRANT_COLLISION_RMW) {
+                size_t size = 0u;
+                uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
+                CHECK(snapshot != NULL);
+                if (snapshot != NULL) {
+                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                                 LYNX_OK);
+                    compare_public_snapshot_observations(
+                        live.machine, restored.machine,
+                        "sprite.collision.committed-buffer-grant-restores-once");
+                    uint8_t *target_before = save_snapshot_blob(restored.machine, &size);
+                    const size_t mask_offset = LYNX__SNAPSHOT_HEADER_LEN +
+                        LYNX__SNAPSHOT_SUZY_OFFSET + 158u;
+                    snapshot[mask_offset] |= 0x04u;
+                    rehash_snapshot_payload(snapshot);
+                    uint8_t *bad_before = malloc(size);
+                    CHECK(bad_before != NULL);
+                    if (bad_before != NULL) memcpy(bad_before, snapshot, size);
+                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                                 LYNX_ERR_SNAPSHOT_INVALID);
+                    compare_public_snapshot_observations(
+                        live.machine, restored.machine,
+                        "sprite.collision.bad-mask-refusal-is-atomic");
+                    uint8_t *target_after = save_snapshot_blob(restored.machine, &size);
+                    CHECK(target_before != NULL && target_after != NULL);
+                    if (target_before != NULL && target_after != NULL)
+                        CHECK(memcmp(target_before, target_after, size) == 0);
+                    if (bad_before != NULL) CHECK(memcmp(bad_before, snapshot, size) == 0);
+                    free(target_after);
+                    free(target_before);
+                    free(bad_before);
+                }
+                free(snapshot);
+                restored_collision_grant = true;
+            }
+        }
+        CHECK_NAMED(restored_collision_grant,
+                    "sprite.collision.buffer-grant-restores-before-release");
+        CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(lynx_advance(restored.machine, 10000u, &consumed, &stop), LYNX_OK);
+        uint8_t video = 0u, collision = 0u, depository = 0u;
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x4000u, &video, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x6000u, &collision, 1u), LYNX_OK);
+        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x0317u, &depository, 1u), LYNX_OK);
+        CHECK_NAMED(video == 0xA7u && collision == 0x32u && depository == 0x0Du,
+                    "sprite.collision.write");
+        compare_public_snapshot_observations(live.machine, restored.machine,
+                                             "sprite.collision.restore-completes-once");
+        CHECK_NAMED(live.machine->sprite.done_pending != 0u,
+                    "sprite.collision.guest-completes");
+        destroy_live_machine(&restored);
+        destroy_live_machine(&live);
+    }
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+static void install_painter_alias_scb(lynx_machine *machine, uint16_t address,
+                                      uint8_t control0, uint8_t collision_index,
+                                      uint16_t next_scb, uint16_t source,
+                                      int16_t x)
+{
+    const uint8_t scb[] = {
+        control0, 0x90u, collision_index,
+        (uint8_t)next_scb, (uint8_t)(next_scb >> 8),
+        (uint8_t)source, (uint8_t)(source >> 8),
+        (uint8_t)x, (uint8_t)((uint16_t)x >> 8), 0u, 0u,
+        0u, 1u, 0u, 1u,
+        0x0Au, 0x56u, 0x78u, 0x9Bu, 0xCDu, 0xEFu, 0x12u, 0x34u
+    };
+    for (size_t i = 0u; i < sizeof scb; i++)
+        machine->ram[(uint16_t)(address + i)] = scb[i];
+}
+
+static void run_painter_source_alias(uint32_t profile)
+{
+    static const uint8_t first_row[] = {2u, 0xA0u, 0u};
+    static const uint8_t second_row[] = {2u, 0x50u, 0u};
+    suzy_live_machine source = load_painter_collision_guest(
+        profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0xFFE1u);
+    suzy_live_machine restored = load_painter_collision_guest(
+        profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0xFFE1u);
+    if (source.machine == NULL || restored.machine == NULL) {
+        destroy_live_machine(&source);
+        destroy_live_machine(&restored);
+        return;
+    }
+    install_painter_alias_scb(source.machine, 0x0300u, 0xC4u, 3u,
+                              0x0400u, 0x0500u, 0);
+    install_painter_alias_scb(source.machine, 0x0400u, 0xC4u, 0u,
+                              0u, 0x02E0u, 2);
+    memcpy(source.machine->ram + 0x0500u, first_row, sizeof first_row);
+    memcpy(source.machine->ram + 0x02E0u, second_row, sizeof second_row);
+    memcpy(restored.machine->ram, source.machine->ram, LYNX_ADDRESS_SPACE);
+
+    bool captured_depository = false;
+    for (uint32_t tick = 0u; tick < 5000u && !captured_depository; tick++) {
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(source.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+        captured_depository = source.machine->sprite.grant_kind ==
+            LYNX__SPRITE_GRANT_DEPOSITORY;
+    }
+    CHECK_NAMED(captured_depository, "sprite.alias.depository-grant-reached");
+    uint8_t aliased_source = 0u;
+    CHECK_EQ_U64(lynx_read_memory(source.machine, 0x02E1u, &aliased_source, 1u), LYNX_OK);
+    CHECK_NAMED(aliased_source == 0x0Du,
+                "sprite.alias.commit-order");
+    if (captured_depository) {
+        /* COLLOFF has already been consumed for this SCB. Changing the live
+           register cannot retarget its committed, in-flight depository grant. */
+        source.machine->suzy.registers[0x24u] = 0xE0u;
+        source.machine->suzy.registers[0x25u] = 0xFFu;
+        size_t snapshot_size = 0u;
+        uint8_t *snapshot = save_snapshot_blob(source.machine, &snapshot_size);
+        CHECK(snapshot != NULL);
+        if (snapshot != NULL) {
+            const lynx_status restore_status = lynx_snapshot_restore(
+                restored.machine, snapshot, snapshot_size);
+            CHECK_NAMED(restore_status == LYNX_OK,
+                        "sprite.alias.latched-colloff-snapshot");
+            if (restore_status == LYNX_OK)
+                compare_public_snapshot_observations(
+                    source.machine, restored.machine,
+                    "sprite.alias.committed-source-alias-restores-before-release");
+            free(snapshot);
+        }
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(source.machine, 10000u, &consumed, &stop), LYNX_OK);
+    advance_painter_sliced(restored.machine, 10000u,
+                           "sprite.alias.source-alias-sliced-completion");
+    uint8_t aliased_video = 0u;
+    CHECK_EQ_U64(lynx_read_memory(source.machine, 0x4001u, &aliased_video, 1u), LYNX_OK);
+    CHECK_NAMED(aliased_video == 0xC2u,
+                "sprite.alias.later-row-grant-consumes-depository-byte");
+    compare_public_snapshot_observations(source.machine, restored.machine,
+                                         "sprite.alias.source-effect-restores-once");
+    destroy_live_machine(&restored);
+    destroy_live_machine(&source);
+}
+
+static void run_painter_scb_alias(uint32_t profile)
+{
+    static const uint8_t first_row[] = {2u, 0xA0u, 0u};
+    static const uint8_t original_second_row[] = {2u, 0x50u, 0u};
+    suzy_live_machine live = load_painter_collision_guest(
+        profile, 4u, 0x0Au, 0u, 0x0500u, 3u, 0x01u, 0xD2u, 0xFE05u);
+    suzy_live_machine restored = load_painter_collision_guest(
+        profile, 4u, 0x0Au, 0u, 0x0500u, 3u, 0x01u, 0xD2u, 0xFE05u);
+    if (live.machine == NULL || restored.machine == NULL) {
+        destroy_live_machine(&live);
+        destroy_live_machine(&restored);
+        return;
+    }
+    install_painter_alias_scb(live.machine, 0x0500u, 0xC4u, 3u,
+                              0x0300u, 0x0600u, 0);
+    install_painter_alias_scb(live.machine, 0x0300u, 0xC4u, 0u,
+                              0u, 0x0320u, 20);
+    memcpy(live.machine->ram + 0x0600u, first_row, sizeof first_row);
+    memcpy(live.machine->ram + 0x0320u, original_second_row,
+           sizeof original_second_row);
+    live.machine->ram[0x030Du] = 2u;
+    live.machine->ram[0x030Eu] = 0xA0u;
+    live.machine->ram[0x030Fu] = 0u;
+    live.machine->ram[0x0314u] = 0xA0u;
+    memcpy(restored.machine->ram, live.machine->ram, LYNX_ADDRESS_SPACE);
+
+    bool deposit_grant = false;
+    for (uint32_t tick = 0u; tick < 5000u && !deposit_grant; tick++) {
+        uint64_t one = 0u;
+        lynx_stop_reason one_stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(live.machine, 1u, &one, &one_stop), LYNX_OK);
+        deposit_grant = live.machine->sprite.grant_kind ==
+            LYNX__SPRITE_GRANT_DEPOSITORY;
+    }
+    CHECK_NAMED(deposit_grant, "sprite.alias.scb-depository-grant-reached");
+    if (deposit_grant) {
+        size_t snapshot_size = 0u;
+        uint8_t *snapshot = save_snapshot_blob(live.machine, &snapshot_size);
+        CHECK(snapshot != NULL);
+        if (snapshot != NULL) {
+            CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot,
+                                               snapshot_size), LYNX_OK);
+            compare_public_snapshot_observations(
+                live.machine, restored.machine,
+                "sprite.alias.committed-scb-alias-restores-before-release");
+            free(snapshot);
+        }
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
+    advance_painter_sliced(restored.machine, 10000u,
+                           "sprite.alias.scb-alias-sliced-completion");
+    uint8_t aliased_scb = 0u, video = 0u;
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x0305u, &aliased_scb, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x400Au, &video, 1u), LYNX_OK);
+    CHECK_NAMED(aliased_scb == 0x0Du && video == 0xA7u,
+                "sprite.alias.next-scb-fetch-consumes-committed-pointer-byte");
+    compare_public_snapshot_observations(live.machine, restored.machine,
+                                         "sprite.alias.scb-effect-restores-once");
+    destroy_live_machine(&live);
+    destroy_live_machine(&restored);
+}
+
+static void run_painter_address_wraps(uint32_t profile)
+{
+    {
+        suzy_live_machine video = load_painter_collision_guest(
+            profile, 4u, 0x0Au, 0x20u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
+        if (video.machine != NULL) {
+            CHECK_NAMED(override_guest_write(video.machine, 0xFC08u, 0xFFu) &&
+                        override_guest_write(video.machine, 0xFC09u, 0xFFu),
+                        "sprite.alias.video-base-wrap-fixture");
+            video.machine->ram[0x0307u] = 2u;
+            video.machine->ram[0xFFFFu] = 0xC7u;
+            video.machine->ram[0x0000u] = 0xC7u;
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(video.machine, 10000u, &consumed, &stop), LYNX_OK);
+            CHECK_NAMED(video.machine->ram[0xFFFFu] == 0xC7u &&
+                        video.machine->ram[0x0000u] == 0xA7u,
+                        "sprite.alias.video-address-wraps-at-ffff");
+        }
+        destroy_live_machine(&video);
+    }
+
+    {
+        suzy_live_machine collision = load_painter_collision_guest(
+            profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
+        if (collision.machine != NULL) {
+            CHECK_NAMED(override_guest_write(collision.machine, 0xFC0Au, 0xFFu) &&
+                        override_guest_write(collision.machine, 0xFC0Bu, 0xFFu),
+                        "sprite.alias.collision-base-wrap-fixture");
+            collision.machine->ram[0x0307u] = 2u;
+            collision.machine->ram[0xFFFFu] = 0xD2u;
+            collision.machine->ram[0x0000u] = 0xC7u;
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(collision.machine, 10000u, &consumed, &stop), LYNX_OK);
+            CHECK_NAMED(collision.machine->ram[0xFFFFu] == 0xD2u &&
+                        collision.machine->ram[0x0000u] == 0x37u,
+                        "sprite.alias.collision-address-wraps-at-ffff");
+        }
+        destroy_live_machine(&collision);
+    }
+
+    {
+        suzy_live_machine depository = load_painter_collision_guest(
+            profile, 4u, 0x0Au, 0u, 0x0002u, 3u, 0x01u, 0xD2u, 0xFFFEu);
+        if (depository.machine != NULL) {
+            depository.machine->ram[0x0000u] = 0u;
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(depository.machine, 10000u, &consumed, &stop), LYNX_OK);
+            CHECK_NAMED(depository.machine->ram[0x0000u] == 0x0Du,
+                        "sprite.alias.depository-address-wraps-to-zero");
+        }
+        destroy_live_machine(&depository);
+    }
+
+    {
+        static const uint8_t rows[] = {2u, 0xA0u, 0u};
+        suzy_live_machine wrapped_scb = load_painter_collision_guest(
+            profile, 4u, 0x0Au, 0x20u, 0x0300u, 0u, 0x01u, 0xD2u, 0u);
+        if (wrapped_scb.machine != NULL) {
+            CHECK_NAMED(override_guest_write(wrapped_scb.machine, 0xFC10u, 0xF0u) &&
+                        override_guest_write(wrapped_scb.machine, 0xFC11u, 0xFFu),
+                        "sprite.alias.scb-start-wrap-fixture");
+            install_painter_alias_scb(wrapped_scb.machine, 0xFFF0u, 0xC4u, 0u,
+                                      0u, 0x0100u, 0);
+            wrapped_scb.machine->ram[0x0004u] = 0xA0u;
+            memcpy(wrapped_scb.machine->ram + 0x0100u, rows, sizeof rows);
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(wrapped_scb.machine, 10000u, &consumed, &stop), LYNX_OK);
+            CHECK_NAMED(wrapped_scb.machine->ram[0x4000u] == 0xA7u,
+                        "sprite.alias.scb-fetch-straddles-ffff");
+        }
+        destroy_live_machine(&wrapped_scb);
+    }
+
+    {
+        suzy_live_machine wrapped_row = load_painter_collision_guest(
+            profile, 4u, 0x0Au, 0x20u, 0x0300u, 0u, 0x01u, 0xD2u, 0u);
+        if (wrapped_row.machine != NULL) {
+            wrapped_row.machine->ram[0x0305u] = 0xFEu;
+            wrapped_row.machine->ram[0x0306u] = 0xFFu;
+            wrapped_row.machine->ram[0xFFFEu] = 2u;
+            wrapped_row.machine->ram[0xFFFFu] = 0xAAu;
+            wrapped_row.machine->ram[0x0000u] = 0u;
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(wrapped_row.machine, 10000u, &consumed, &stop), LYNX_OK);
+            CHECK_NAMED(wrapped_row.machine->ram[0x4000u] == 0xAAu,
+                        "sprite.alias.row-fetch-straddles-ffff");
+        }
+        destroy_live_machine(&wrapped_row);
+    }
+
+    {
+        suzy_live_machine mmio = load_painter_collision_guest(
+            profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0xF910u);
+        if (mmio.machine != NULL) {
+            for (uint32_t tick = 0u; tick < 1000u &&
+                 mmio.machine->sprite.cpu_sleeping == 0u; tick++) {
+                uint64_t one = 0u;
+                lynx_stop_reason one_stop = LYNX_STOP_UNAVAILABLE;
+                CHECK_EQ_U64(lynx_advance(mmio.machine, 1u, &one, &one_stop), LYNX_OK);
+            }
+            uint8_t mapped_before = 0u, mapped_after = 0u, physical = 0u;
+            CHECK_EQ_U64(lynx_read_cpu_memory(mmio.machine, 0xFC10u,
+                                              &mapped_before, 1u), LYNX_OK);
+            CHECK_EQ_U64(lynx_watch_configure(mmio.machine, 0xFC10u, 1u), LYNX_OK);
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(mmio.machine, 10000u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(lynx_read_memory(mmio.machine, 0xFC10u, &physical, 1u), LYNX_OK);
+            CHECK_EQ_U64(lynx_read_cpu_memory(mmio.machine, 0xFC10u,
+                                              &mapped_after, 1u), LYNX_OK);
+            lynx_watch_event event;
+            memset(&event, 0, sizeof event);
+            CHECK_EQ_U64(lynx_watch_get(mmio.machine, &event), LYNX_OK);
+            CHECK_NAMED(physical == 0x0Du && mapped_before == mapped_after &&
+                        event.hit == 0u,
+                        "sprite.alias.mmio-numeric-depository-is-raw-ram-only");
+        }
+        destroy_live_machine(&mmio);
+    }
+}
+
+static void run_painter_full_screen(uint32_t profile)
+{
+    uint8_t row[82] = {0u};
+    row[0] = 81u;
+    row[81] = 0u;
+    suzy_live_machine live = load_painter_guest_config(
+        profile, 0xC0u, 0x90u, 0x20u, 0x01u, 0x0300u,
+        0u, 0u, 0u, 0, 0, 0x0100u, 0x6600u, row, sizeof row);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        return;
+    }
+    live.machine->ram[0x3FFFu] = 0xC7u;
+    live.machine->ram[0x5FE0u] = 0xC7u;
+    live.machine->video.refresh_next_tick = live.machine->guest_ticks + 1000u;
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(live.machine, 100000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 100000u);
+    bool all_filled = true;
+    for (uint32_t offset = 0u; offset < LYNX__VIDEO_CAPTURE_PENS; offset++) {
+        if (live.machine->ram[0x4000u + offset] != 0u) {
+            all_filled = false;
+            break;
+        }
+    }
+    CHECK_NAMED(all_filled, "sprite.bounds.full-screen-complete");
+    CHECK_NAMED(live.machine->ram[0x3FFFu] == 0xC7u &&
+                live.machine->ram[0x5FE0u] == 0xC7u,
+                "sprite.bounds.full-screen-neighbors-untouched");
+    CHECK_NAMED(live.machine->sprite.busy == 0u &&
+                live.machine->sprite.done_pending == 1u &&
+                live.machine->sprite.chain_counter < LYNX__SUZY_SPRITE_STEP_LIMIT,
+                "sprite.bounds.valid-fill-completes-before-work-cap");
+    CHECK_NAMED(live.machine->sprite.chain_counter == 16345u,
+                "sprite.bounds.full-screen-grant-inventory");
+    CHECK_NAMED(live.machine->video.refresh_busy_until != 0u,
+                "sprite.bounds.refresh-competes-with-full-screen-fill");
+    destroy_live_machine(&live);
+}
+
+static suzy_live_machine make_painter_two_cycle(uint32_t profile)
+{
+    static const uint8_t end[] = {0u};
+    suzy_live_machine live = load_painter_guest_config(
+        profile, 0xC0u, 0x98u, 0x20u, 0x01u, 0x0300u,
+        0u, 0u, 0u, 200, 0, 0x0100u, 0x0100u, end, sizeof end);
+    if (live.machine != NULL) {
+        live.machine->ram[0x0303u] = 0x40u;
+        live.machine->ram[0x0304u] = 0x03u;
+        install_painter_alias_scb(live.machine, 0x0340u, 0xC0u, 0u,
+                                  0x0300u, 0x0320u, 200);
+    }
+    return live;
+}
+
+static void advance_painter_mixed(lynx_machine *machine, uint64_t budget,
+                                  const char *name)
+{
+    static const uint64_t chunks[] = {1u, 3u, 19u, 257u, 997u};
+    uint64_t remaining = budget;
+    size_t index = 0u;
+    while (remaining != 0u) {
+        uint64_t chunk = chunks[index++ % (sizeof chunks / sizeof chunks[0])];
+        if (chunk > remaining) chunk = remaining;
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(machine, chunk, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(consumed, chunk);
+        remaining -= consumed;
+    }
+    CHECK_NAMED(machine->sprite.busy == 0u && machine->sprite.done_pending == 1u &&
+                machine->sprite.chain_counter == LYNX__SUZY_SPRITE_STEP_LIMIT,
+                name);
+}
+
+static void run_painter_two_cycle_bounds(uint32_t profile)
+{
+    const uint64_t horizon = 250000u;
+    suzy_live_machine coarse = make_painter_two_cycle(profile);
+    suzy_live_machine sliced = make_painter_two_cycle(profile);
+    suzy_live_machine near_cap = make_painter_two_cycle(profile);
+    suzy_live_machine restored = make_painter_two_cycle(profile);
+    if (coarse.machine == NULL || sliced.machine == NULL || near_cap.machine == NULL ||
+        restored.machine == NULL) {
+        destroy_live_machine(&coarse);
+        destroy_live_machine(&sliced);
+        destroy_live_machine(&near_cap);
+        destroy_live_machine(&restored);
+        return;
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(coarse.machine, horizon, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, horizon);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    advance_painter_mixed(sliced.machine, horizon,
+                          "sprite.bounds.two-scb-chain-stops");
+    CHECK_NAMED(coarse.machine->sprite.busy == 0u &&
+                coarse.machine->sprite.done_pending == 1u &&
+                coarse.machine->sprite.chain_counter == LYNX__SUZY_SPRITE_STEP_LIMIT,
+                "sprite.bounds.chain-stops");
+    compare_public_snapshot_observations(coarse.machine, sliced.machine,
+                                         "sprite.bounds.cycle-coarse-equals-sliced");
+    uint8_t coarse_digest[32], sliced_digest[32];
+    CHECK_EQ_U64(lynx_state_digest(coarse.machine, coarse_digest), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(sliced.machine, sliced_digest), LYNX_OK);
+    CHECK_NAMED(memcmp(coarse_digest, sliced_digest, sizeof coarse_digest) == 0,
+                "sprite.bounds.cycle-digest-matches-after-slicing");
+
+    for (uint32_t tick = 0u; tick < 1000u && near_cap.machine->sprite.busy == 0u; tick++) {
+        CHECK_EQ_U64(lynx_advance(near_cap.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+    }
+    const uint32_t near_target = LYNX__SUZY_SPRITE_STEP_LIMIT - 16u;
+    while (near_cap.machine->sprite.chain_counter + 256u < near_target &&
+           near_cap.machine->sprite.busy != 0u) {
+        CHECK_EQ_U64(lynx_advance(near_cap.machine, 1000u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1000u);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    }
+    while (near_cap.machine->sprite.chain_counter < near_target &&
+           near_cap.machine->sprite.busy != 0u) {
+        CHECK_EQ_U64(lynx_advance(near_cap.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+    }
+    CHECK_NAMED(near_cap.machine->sprite.chain_counter == near_target,
+                "sprite.bounds.near-cap-checkpoint-reached");
+    size_t snapshot_size = 0u;
+    uint8_t *snapshot = save_snapshot_blob(near_cap.machine, &snapshot_size);
+    CHECK(snapshot != NULL);
+    if (snapshot != NULL) {
+        CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, snapshot_size), LYNX_OK);
+        compare_public_snapshot_observations(near_cap.machine, restored.machine,
+                                             "sprite.bounds.near-cap-snapshot-restores");
+        free(snapshot);
+    }
+    uint64_t cap_steps = 0u;
+    while (near_cap.machine->sprite.busy != 0u && cap_steps < 2000u) {
+        CHECK_EQ_U64(lynx_advance(near_cap.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+        cap_steps++;
+    }
+    uint64_t restored_cap_steps = 0u;
+    while (restored.machine->sprite.busy != 0u && restored_cap_steps < 2000u) {
+        CHECK_EQ_U64(lynx_advance(restored.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+        restored_cap_steps++;
+    }
+    CHECK_NAMED(near_cap.machine->sprite.chain_counter == LYNX__SUZY_SPRITE_STEP_LIMIT &&
+                near_cap.machine->sprite.done_pending == 1u,
+                "sprite.bounds.chain-stops");
+    CHECK_NAMED(restored.machine->sprite.chain_counter == LYNX__SUZY_SPRITE_STEP_LIMIT &&
+                restored.machine->sprite.done_pending == 1u &&
+                cap_steps == restored_cap_steps,
+                "sprite.bounds.restored-cycle-stops-at-cap");
+    CHECK_NAMED(near_cap.machine->guest_ticks == 167645u && cap_steps == 85u,
+                "sprite.bounds.measured-two-scb-cap-horizon");
+    compare_public_snapshot_observations(near_cap.machine, restored.machine,
+                                         "sprite.bounds.near-cap-restore-matches");
+    destroy_live_machine(&restored);
+    destroy_live_machine(&near_cap);
+    destroy_live_machine(&sliced);
+    destroy_live_machine(&coarse);
+}
+
+static int case_painter_bounds(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
+        run_painter_full_screen(profiles[i]);
+        run_painter_two_cycle_bounds(profiles[i]);
+        run_suzy_scaled_sprite_work(profiles[i]);
+    }
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+static int case_painter_alias(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
+        run_painter_source_alias(profiles[i]);
+        run_painter_scb_alias(profiles[i]);
+        run_painter_address_wraps(profiles[i]);
+    }
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
 typedef struct suzy_snapshot_probe {
     const char *name;
     size_t state_offset;
@@ -2294,7 +3003,8 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
         CHECK_NAMED(source.machine->sprite.grant_release_tick ==
                         source.machine->sprite.grant_start_tick + 1u &&
                     source.machine->sprite.stretch_accumulator > 0 &&
-                    source.machine->sprite.chain_counter <= 4096u,
+                    source.machine->sprite.chain_counter <=
+                        LYNX__SUZY_SPRITE_STEP_LIMIT,
                     "suzy.tracer.scaled-column-has-positive-bounded-price");
 
         size_t snapshot_size = 0u;
@@ -2408,7 +3118,7 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
                 CHECK_EQ_U64(source.machine->sprite.busy, 0u);
                 CHECK_NAMED(source.machine->sprite.busy == 0u &&
                             source.machine->sprite.done_pending == 1u &&
-                            source.machine->sprite.chain_counter == 70u,
+                            source.machine->sprite.chain_counter == 78u,
                             "suzy.tracer.two-scaled-rows-complete-with-priced-work");
                 uint8_t source_digest[32], restored_digest[32];
                 CHECK_EQ_U64(lynx_state_digest(source.machine, source_digest), LYNX_OK);
@@ -2499,7 +3209,7 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
         CHECK_EQ_U64(consumed, 2000u);
         CHECK_NAMED(packed.machine->sprite.busy == 0u &&
                     packed.machine->sprite.done_pending == 1u &&
-                    packed.machine->sprite.chain_counter == 31u,
+                    packed.machine->sprite.chain_counter == 35u,
                     "suzy.tracer.packed-run-count-adds-priced-scaled-columns");
     }
     destroy_live_machine(&packed);
@@ -2513,7 +3223,9 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
             0x00u, 0x04u, 0u, 0u, 0u, 0u,
             0x00u, 0x01u, 0x00u, 0x01u
         };
-        skipped.machine->ram[0xFCF1u] = 0x9Cu; /* skipped SCB, next pointer at $FD00 */
+        skipped.machine->ram[0xFCF0u] = 0xC4u; /* collidable mode, skipped SCB */
+        skipped.machine->ram[0xFCF1u] = 0x9Cu; /* next pointer at $FD00 */
+        skipped.machine->ram[0xFCF2u] = 0x03u;
         skipped.machine->ram[0xFCF3u] = 0x00u;
         skipped.machine->ram[0xFCF4u] = 0xFDu;
         memcpy(skipped.machine->ram + 0xFD00u, second_scb, sizeof second_scb);
@@ -2527,6 +3239,8 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
                     skipped.machine->sprite.done_pending == 1u &&
                     skipped.machine->sprite.chain_counter == 21u,
                     "suzy.tracer.skipped-scb-stages-five-byte-prefix-and-follows-next");
+        CHECK_NAMED(skipped.machine->ram[0xFCF0u] == 0xC4u,
+                    "sprite.bounds.skipped-collidable-scb-does-not-deposit");
     }
     destroy_live_machine(&skipped);
 
@@ -2556,9 +3270,9 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
         cyclic.machine->ram[0xFCF4u] = 0xFCu;
         uint64_t consumed = 0u;
         lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
-        CHECK_EQ_U64(lynx_advance(cyclic.machine, 25000u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(lynx_advance(cyclic.machine, 250000u, &consumed, &stop), LYNX_OK);
         CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
-        CHECK_EQ_U64(consumed, 25000u);
+        CHECK_EQ_U64(consumed, 250000u);
         CHECK_NAMED(cyclic.machine->sprite.busy == 0u &&
                     cyclic.machine->sprite.done_pending == 1u &&
                     cyclic.machine->sprite.chain_counter ==
@@ -2574,9 +3288,9 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
     if (maximal.machine != NULL) {
         uint64_t consumed = 0u;
         lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
-        CHECK_EQ_U64(lynx_advance(maximal.machine, 25000u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(lynx_advance(maximal.machine, 250000u, &consumed, &stop), LYNX_OK);
         CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
-        CHECK_EQ_U64(consumed, 25000u);
+        CHECK_EQ_U64(consumed, 250000u);
         CHECK_NAMED(maximal.machine->sprite.busy == 0u &&
                     maximal.machine->sprite.done_pending == 1u &&
                     maximal.machine->sprite.chain_counter ==
@@ -5947,6 +6661,9 @@ int main(int argc, char **argv)
         strcmp(argv[1], "painter_literal") != 0 &&
         strcmp(argv[1], "painter_packed") != 0 &&
         strcmp(argv[1], "painter_geometry") != 0 &&
+        strcmp(argv[1], "painter_collision") != 0 &&
+        strcmp(argv[1], "painter_alias") != 0 &&
+        strcmp(argv[1], "painter_bounds") != 0 &&
         strcmp(argv[1], "arithmetic") != 0 && strcmp(argv[1], "flags") != 0 &&
         strcmp(argv[1], "registers") != 0 && strcmp(argv[1], "lifecycle") != 0 &&
         strcmp(argv[1], "snapshot_refusal") != 0 && strcmp(argv[1], "fault_decoder") != 0 &&
@@ -5969,6 +6686,12 @@ int main(int argc, char **argv)
         result = case_painter_packed();
     else if (strcmp(argv[1], "painter_geometry") == 0)
         result = case_painter_geometry();
+    else if (strcmp(argv[1], "painter_collision") == 0)
+        result = case_painter_collision();
+    else if (strcmp(argv[1], "painter_alias") == 0)
+        result = case_painter_alias();
+    else if (strcmp(argv[1], "painter_bounds") == 0)
+        result = case_painter_bounds();
     else if (strcmp(argv[1], "arithmetic") == 0)
         result = case_arithmetic();
     else if (strcmp(argv[1], "flags") == 0) result = case_flags();
