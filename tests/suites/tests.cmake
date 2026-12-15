@@ -22,6 +22,11 @@ function(lynx_suite_test name mode timeout)
   if(ARGC GREATER 4)
     set(suite "${ARGV4}")
   endif()
+  set(extra_args "")
+  if(mode STREQUAL "sdoneack_controls")
+    set(extra_args "-DBINARY_DIR=${PROJECT_BINARY_DIR}"
+                   "-DSUZY_TEST_BINARY=$<TARGET_FILE:lynx-test-suzy>")
+  endif()
   lynx_add_test(NAME ${name}
     COMMAND ${CMAKE_COMMAND}
       -DMODE=${mode}
@@ -33,6 +38,7 @@ function(lynx_suite_test name mode timeout)
       -DTEST_BINARY=$<TARGET_FILE:lynx-test-suites>
       -DC_COMPILER=${CMAKE_C_COMPILER}
       -DENV_EXECUTABLE=${LYNX_SUITES_ENV_EXECUTABLE}
+      ${extra_args}
       -P ${CMAKE_CURRENT_LIST_DIR}/run.cmake
     LABELS suite TIMEOUT ${timeout})
 endfunction()
@@ -66,6 +72,9 @@ lynx_suite_test(suite.page_mode.observation.lynx1 page_mode_observation 300 lynx
 lynx_suite_test(suite.page_mode.observation.lynx2 page_mode_observation 300 lynx2)
 lynx_suite_test(suite.page_mode.controls page_mode_controls 300)
 lynx_suite_test(suite.serial.source_controls serial_source_controls 120)
+lynx_suite_test(suite.sdoneack.strict.lynx1 sdoneack_strict 180 lynx1)
+lynx_suite_test(suite.sdoneack.strict.lynx2 sdoneack_strict 180 lynx2)
+lynx_suite_test(suite.sdoneack.controls sdoneack_controls 600)
 foreach(suite uart uart2 uart3 timers2)
   foreach(profile lynx1 lynx2)
     lynx_suite_test(suite.${suite}.observation.${profile} serial_observation 120 ${profile} ${suite})

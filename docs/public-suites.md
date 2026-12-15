@@ -274,3 +274,11 @@ passed on GNU 13.3; in each build, fourteen selected cases ran and passed while
 the same two page-mode observations remained skipped. Final Phase 6
 qualification remains pending. These software checks do not establish hardware
 accuracy or public profile qualification.
+
+## SDONEACK and CPU sleep
+
+The two `suite.sdoneack.strict` cases run the unchanged pinned guest
+with `SUZY1` on fresh Lynx I and Lynx II profiles. They compare every result
+byte after the linked return. `suite.sdoneack.controls` verifies the source
+capture and exercises ten independent handshake mutations.
+[SDONEACK observations](sdoneack-observations.md)

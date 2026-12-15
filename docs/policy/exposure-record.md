@@ -40,6 +40,9 @@ research records.
 | lynx-tests exact-pin suite sources, timer history and public build metadata | MIT source; public repository metadata/logs | Pinned `cpu/main.c`, `cpu/tests.s`, `timers/main.c`, and `timers/tests.s` for oracle shape, counts and source expectations; timer source/C path-history patches, exact release/tag/workflow logs and toolchain BUILD_ID; no release binaries downloaded | Read-only pinned-source reads to generate the CPU/timer oracle; read-only primary GitHub records to establish Test6 expectation and build provenance | 2026-11-11 | `docs/timer-suite-cascade-count.md` |
 | Epyx CPU/ROM, system-bus and register appendices | Vendor hardware documentation (no source code) | Page-mode timing, video/refresh arbitration, DMA enable and startup register meaning | Published primary documentation; no physical hardware or emulator implementation source | 2026-11-11 | `docs/timer-suite-cascade-count.md` |
 
+| Epyx sprite and system bus chapters | Vendor hardware documentation (no source code) | SCB control, pixel scaling and clipping, background RAM writes, partial-byte preservation and bus ownership | Published hardware reference | 2026-12-14 | [Sprite/Collision](https://www.monlynx.de/lynx/lynx6.html), `docs/bus-video-policy.md` |
+| lynx-tests pinned sdoneack guest | MIT | `sdoneack/main.c`, `sdoneack/tests.s`, `shared/sprites.inc` and license for source expectation, BLL construction and direct-return evidence | Read and assembled from the existing exact pin | 2026-12-14 | `fixtures/manifests/sdoneack-tests.manifest`, `docs/sdoneack-observations.md` |
+
 Phase 2 and Phase 3 research opened no emulator implementation source. Phase 3
 read the pinned cc65 BLL header/config source only as format evidence; the
 project-authored diagnostic does not copy that code. No firmware, commercial

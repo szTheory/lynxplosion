@@ -47,6 +47,15 @@ enum {
     SERIAL_TICK_MAX = 10000000,
     SERIAL_LABEL_MAX = 32,
     SERIAL_FIELD_MAX = 16,
+    SDONEACK_RESULT_COUNT = 20,
+    SDONEACK_CASE_COUNT = 10,
+    SDONEACK_CASE_NAME_MAX = 32,
+    SDONEACK_FIELD_MAX = 16,
+    SDONEACK_MIN_TICKS = 256,
+    SDONEACK_MAX_TICKS = 50000000,
+    SDONEACK_START_MAX_TICKS = 50000,
+    SDONEACK_ADVANCE_SLICE = 10000,
+    SDONEACK_WRITE_EVENTS_MAX = 2048,
     SOURCE_TICK_MIN = 256,
     SOURCE_TICK_MAX = 1000000,
     PAGE_MODE_RESULT_COUNT = 6,
@@ -164,6 +173,61 @@ typedef struct suite_serial_debug_write {
     uint64_t tick;
     uint8_t value;
 } suite_serial_debug_write;
+
+typedef struct suite_sdoneack_oracle {
+    char archive[65];
+    char revision[41];
+    char version[32];
+    char main_sha256[65];
+    char assembly_sha256[65];
+    char license_sha256[65];
+    char case_name[SDONEACK_CASE_COUNT][SDONEACK_CASE_NAME_MAX];
+    char field[SDONEACK_RESULT_COUNT][SDONEACK_FIELD_MAX];
+    uint8_t expected[SDONEACK_RESULT_COUNT];
+} suite_sdoneack_oracle;
+
+typedef struct suite_sdoneack_symbols {
+    uint32_t entry;
+    uint32_t test_entry;
+    uint32_t test_return;
+    uint32_t after_tests;
+    uint32_t result_begin;
+    uint32_t result_end;
+    uint32_t progress;
+    uint32_t model;
+    uint32_t done;
+    uint32_t probe;
+    uint32_t end;
+    uint32_t run_tests;
+    uint32_t results;
+    uint32_t idle;
+    uint32_t found;
+} suite_sdoneack_symbols;
+
+typedef struct suite_sdoneack_write {
+    uint32_t address;
+    uint8_t value;
+    uint64_t hit_tick;
+    uint64_t return_tick;
+} suite_sdoneack_write;
+
+typedef struct suite_sdoneack_capture {
+    uint8_t result[SDONEACK_RESULT_COUNT];
+    uint64_t result_tick[SDONEACK_RESULT_COUNT];
+    suite_sdoneack_write writes[SDONEACK_WRITE_EVENTS_MAX];
+    uint32_t write_count;
+    uint32_t result_count;
+    uint32_t register_mask;
+    uint8_t progress;
+    uint8_t done;
+    uint8_t probe;
+    uint8_t model;
+    uint64_t ticks;
+    uint64_t completion_tick;
+    uint64_t source_entry_tick;
+    int source_entered;
+    int completed;
+} suite_sdoneack_capture;
 
 typedef struct page_mode_oracle {
     char revision[41];
@@ -2617,6 +2681,8 @@ static int checked_join(char *out, size_t capacity, const char *directory, const
 static const char *profile_label(unsigned profile);
 static int profile_index(const char *name, unsigned *index);
 static int probe_model(uint8_t probe, uint8_t marker);
+static int parse_decimal(const char *text, uint32_t *out);
+static const char *stop_name(lynx_stop_reason stop);
 
 static int timer_paths_make(timer_paths *paths, const char *directory, const char *profile)
 {
@@ -3533,6 +3599,819 @@ static void machine_destroy(machine_instance *instance)
     if (instance->machine != NULL) lynx_machine_deinit(instance->machine);
     free(instance->storage);
     memset(instance, 0, sizeof *instance);
+}
+
+static int sdoneack_line_fields(char *line, char *fields[], size_t capacity, size_t *count)
+{
+    size_t used = 0u;
+    char *cursor = line;
+    for (;;) {
+        char *tab;
+        if (used >= capacity || cursor[0] == '\0') return 1;
+        fields[used++] = cursor;
+        tab = strchr(cursor, '\t');
+        if (tab == NULL) break;
+        *tab = '\0';
+        cursor = tab + 1;
+    }
+    *count = used;
+    return 0;
+}
+
+static int parse_sdoneack_oracle(const char *path, suite_sdoneack_oracle *oracle)
+{
+    char *text = NULL;
+    size_t length = 0u;
+    size_t offset = 0u;
+    char line[256];
+    size_t line_number = 0u;
+    unsigned case_count = 0u;
+    memset(oracle, 0, sizeof *oracle);
+    if (read_text(path, &text, &length, 16384u) != 0) return fail("sdoneack oracle is unreadable");
+    while (offset < length) {
+        size_t end = offset;
+        size_t line_length;
+        while (end < length && text[end] != '\n') end++;
+        line_length = end - offset;
+        if (line_length == 0u || line_length >= sizeof line) {
+            free(text);
+            return fail("sdoneack oracle has an invalid line length");
+        }
+        memcpy(line, text + offset, line_length);
+        line[line_length] = '\0';
+        offset = end + (end < length ? 1u : 0u);
+        line_number++;
+        if (line_number == 1u) {
+            if (strcmp(line, "LYNX-SDONEACK-ORACLE\t1") != 0) {
+                free(text);
+                return fail("sdoneack oracle has an unsupported header");
+            }
+        } else if (line_number <= 9u) {
+            char *fields[3];
+            size_t count = 0u;
+            if (sdoneack_line_fields(line, fields, 3u, &count) != 0 || count != 2u) {
+                free(text);
+                return fail("sdoneack oracle header row is malformed");
+            }
+            switch (line_number) {
+                case 2u:
+                    if (strcmp(fields[0], "archive_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->archive, fields[1], 65u);
+                    break;
+                case 3u:
+                    if (strcmp(fields[0], "revision") != 0 || !valid_hex(fields[1], 40u)) goto bad_header;
+                    (void)memcpy(oracle->revision, fields[1], 41u);
+                    break;
+                case 4u:
+                    if (strcmp(fields[0], "version") != 0 || strcmp(fields[1], "1.4.9") != 0) goto bad_header;
+                    (void)memcpy(oracle->version, fields[1], sizeof "1.4.9");
+                    break;
+                case 5u:
+                    if (strcmp(fields[0], "main_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->main_sha256, fields[1], 65u);
+                    break;
+                case 6u:
+                    if (strcmp(fields[0], "assembly_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->assembly_sha256, fields[1], 65u);
+                    break;
+                case 7u:
+                    if (strcmp(fields[0], "license_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->license_sha256, fields[1], 65u);
+                    break;
+                case 8u:
+                    if (strcmp(fields[0], "result_extent") != 0 || strcmp(fields[1], "20") != 0) goto bad_header;
+                    break;
+                case 9u:
+                    if (strcmp(fields[0], "test_count") != 0 || strcmp(fields[1], "10") != 0) goto bad_header;
+                    break;
+                default: break;
+            }
+        } else {
+            char *fields[6];
+            size_t count = 0u;
+            uint32_t index;
+            uint8_t expected;
+            if (sdoneack_line_fields(line, fields, 6u, &count) != 0 || count != 5u ||
+                strcmp(fields[0], "byte") != 0 || parse_decimal(fields[1], &index) != 0 ||
+                index != line_number - 10u || parse_byte(fields[4], &expected) != 0) {
+                free(text);
+                return fail("sdoneack oracle row is malformed or out of order");
+            }
+            if (index >= SDONEACK_RESULT_COUNT ||
+                (index % 2u == 0u && (strlen(fields[2]) == 0u || strlen(fields[2]) >= SDONEACK_CASE_NAME_MAX ||
+                 strlen(fields[3]) == 0u || strlen(fields[3]) >= SDONEACK_FIELD_MAX)) ||
+                (index % 2u != 0u && strcmp(fields[2], oracle->case_name[case_count - 1u]) != 0)) {
+                free(text);
+                return fail("sdoneack oracle case inventory is malformed");
+            }
+            if (index % 2u == 0u) {
+                unsigned seen;
+                for (seen = 0u; seen < case_count; seen++) {
+                    if (strcmp(oracle->case_name[seen], fields[2]) == 0) {
+                        free(text);
+                        return fail("sdoneack oracle contains a duplicate case name");
+                    }
+                }
+                if (strcmp(fields[3], "flags") != 0 || case_count >= SDONEACK_CASE_COUNT) {
+                    free(text);
+                    return fail("sdoneack oracle field inventory is malformed");
+                }
+                (void)snprintf(oracle->case_name[case_count], SDONEACK_CASE_NAME_MAX, "%s", fields[2]);
+                case_count++;
+            } else if (strcmp(fields[3], "irq_count") != 0) {
+                free(text);
+                return fail("sdoneack oracle field inventory is malformed");
+            }
+            (void)snprintf(oracle->field[index], SDONEACK_FIELD_MAX, "%s", fields[3]);
+            oracle->expected[index] = expected;
+        }
+        continue;
+bad_header:
+        free(text);
+        return fail("sdoneack oracle source identity header is malformed");
+    }
+    free(text);
+    if (line_number != 29u || case_count != SDONEACK_CASE_COUNT) {
+        return fail("sdoneack oracle requires exactly ten named cases and twenty ordered byte rows");
+    }
+    return 0;
+}
+
+static int verify_sdoneack_build_identity(const char *directory,
+                                          const suite_sdoneack_oracle *oracle,
+                                          char bll_sha[65], char labels_sha[65],
+                                          char oracle_sha[65], char record_sha[65])
+{
+    static const struct { const char *file; const char *record_key; } project_inputs[] = {
+        {"fixtures/suites/sdoneack-wrapper.s", "wrapper_sha256"},
+        {"fixtures/suites/bll.cfg", "linker_layout_sha256"},
+        {"fixtures/manifests/sdoneack-tests.manifest", "manifest_sha256"},
+        {"fixtures/suites/NOTICE", "fixture_notice_sha256"},
+        {"scripts/build-sdoneack.sh", "builder_sha256"},
+        {"scripts/generate-sdoneack-oracle.sh", "oracle_script_sha256"}
+    };
+    char path[4096];
+    char record_path[4096];
+    char expected[128];
+    char actual[65];
+    char shared_expected[65];
+    size_t i;
+    if (checked_join(path, sizeof path, directory, "sdoneack.bll") != 0 ||
+        !regular_nosymlink_file(path) || file_sha256(path, bll_sha) != 0 ||
+        checked_join(path, sizeof path, directory, "sdoneack.lbl") != 0 ||
+        !regular_nosymlink_file(path) || file_sha256(path, labels_sha) != 0 ||
+        checked_join(path, sizeof path, directory, "sdoneack.oracle") != 0 ||
+        !regular_nosymlink_file(path) || file_sha256(path, oracle_sha) != 0 ||
+        checked_join(path, sizeof path, directory, "build-record.txt") != 0 ||
+        !regular_nosymlink_file(path) || file_sha256(path, record_sha) != 0) {
+        return fail("sdoneack build artifacts are missing or aliased");
+    }
+    (void)snprintf(record_path, sizeof record_path, "%s", path);
+#define SDONEACK_RECORD_MATCH(key, expected_value) \
+    do { \
+        if (record_value(record_path, (key), expected, sizeof expected) != 0 || \
+            strcmp(expected, (expected_value)) != 0) \
+            return fail("sdoneack build record identity mismatch"); \
+    } while (0)
+    SDONEACK_RECORD_MATCH("format", "2");
+    SDONEACK_RECORD_MATCH("lynx_tests_revision", oracle->revision);
+    SDONEACK_RECORD_MATCH("lynx_tests_pin", oracle->archive);
+    SDONEACK_RECORD_MATCH("lynx_tests_version", oracle->version);
+    SDONEACK_RECORD_MATCH("lynx_main_sha256", oracle->main_sha256);
+    SDONEACK_RECORD_MATCH("lynx_assembly_sha256", oracle->assembly_sha256);
+    SDONEACK_RECORD_MATCH("license_sha256", oracle->license_sha256);
+    SDONEACK_RECORD_MATCH("oracle_sha256", oracle_sha);
+    SDONEACK_RECORD_MATCH("object_sha256", bll_sha);
+    SDONEACK_RECORD_MATCH("labels_sha256", labels_sha);
+#undef SDONEACK_RECORD_MATCH
+    if (verify_pinned_revision(oracle->revision, oracle->archive) != 0 ||
+        verify_pinned_source("sdoneack/main.c", oracle->main_sha256) != 0 ||
+        verify_pinned_source("sdoneack/tests.s", oracle->assembly_sha256) != 0 ||
+        verify_pinned_source("LICENSE", oracle->license_sha256) != 0 ||
+        pinned_manifest_hash("shared/sprites.inc", shared_expected) != 0 ||
+        record_value(record_path, "lynx_shared_sprites_sha256", expected, sizeof expected) != 0 ||
+        strcmp(expected, shared_expected) != 0 ||
+        checked_join(path, sizeof path, LYNX_PROJECT_ROOT, "build/pins/lynx-tests/shared/sprites.inc") != 0 ||
+        file_sha256(path, actual) != 0 || strcmp(actual, shared_expected) != 0) {
+        return fail("sdoneack build source or shared sprite identity mismatch");
+    }
+    for (i = 0u; i < sizeof project_inputs / sizeof project_inputs[0]; i++) {
+        if (checked_join(path, sizeof path, LYNX_PROJECT_ROOT, project_inputs[i].file) != 0 ||
+            file_sha256(path, actual) != 0 ||
+            record_value(record_path, project_inputs[i].record_key, expected, sizeof expected) != 0 ||
+            strcmp(actual, expected) != 0) {
+            return fail("sdoneack build record project-input identity mismatch");
+        }
+    }
+    return 0;
+}
+
+static int sdoneack_symbol_target(const char *name)
+{
+    static const char *const names[] = {
+        "suite_entry", "suite_test_entry", "suite_test_return", "suite_after_tests",
+        "suite_result_begin", "suite_result_end", "suite_progress", "suite_model",
+        "suite_done", "suite_probe_result", "suite_end", "_run_tests", "_g_results"
+    };
+    size_t i;
+    if (name[0] == '.') name++;
+    for (i = 0u; i < sizeof names / sizeof names[0]; i++) {
+        if (strcmp(name, names[i]) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static int parse_sdoneack_symbols(const char *text, size_t length, const uint8_t *bll,
+                                 size_t bll_length, suite_sdoneack_symbols *symbols)
+{
+    uint32_t values[14] = {0u};
+    uint8_t found[14] = {0u};
+    size_t offset = 0u;
+    char line[SYMBOL_LINE_MAX + 1];
+    uint32_t code_start, code_end;
+    memset(symbols, 0, sizeof *symbols);
+    while (offset < length) {
+        char *fields[4];
+        size_t field_count = 0u;
+        size_t line_length = 0u;
+        uint32_t address;
+        int target;
+        while (offset + line_length < length && text[offset + line_length] != '\n') line_length++;
+        if (line_length == 0u || line_length > SYMBOL_LINE_MAX) return fail("sdoneack label row is malformed");
+        memcpy(line, text + offset, line_length);
+        line[line_length] = '\0';
+        offset += line_length + (offset + line_length < length ? 1u : 0u);
+        /* ld65 labels are space-separated rather than TSV. */
+        {
+            char *cursor = line;
+            field_count = 0u;
+            while (*cursor != '\0') {
+                while (isspace((unsigned char)*cursor) != 0) cursor++;
+                if (*cursor == '\0') break;
+                if (field_count >= 4u) return fail("sdoneack label row has extra fields");
+                fields[field_count++] = cursor;
+                while (*cursor != '\0' && isspace((unsigned char)*cursor) == 0) cursor++;
+                if (*cursor != '\0') *cursor++ = '\0';
+            }
+        }
+        if (field_count != 3u || strcmp(fields[0], "al") != 0 ||
+            parse_symbol_address(fields[1], &address) != 0 || valid_label_name(fields[2]) == 0) {
+            return fail("sdoneack label row is malformed");
+        }
+        target = sdoneack_symbol_target(fields[2]);
+        if (target >= 0) {
+            if (found[target] != 0u) return fail("sdoneack required label is duplicated");
+            found[target] = 1u;
+            values[target] = address;
+        }
+    }
+    for (offset = 0u; offset < 13u; offset++) {
+        if (found[offset] == 0u) return fail("sdoneack required label is missing");
+    }
+    /* The pinned wrapper exports its return label but not the idle-loop label.
+       Its post-return sequence is fixed at ten bytes and the linked JMP target
+       is therefore derived and checked against the actual instruction below. */
+    if (values[3] > UINT32_MAX - 10u) return fail("sdoneack return witness overflows address space");
+    values[13] = values[3] + 10u;
+    found[13] = 1u;
+    code_start = values[0];
+    code_end = values[10];
+    if (code_start < SUITE_PAYLOAD_START || code_start >= code_end || code_end > SUITE_PAYLOAD_END ||
+        code_end - 0x01F6u != bll_length || values[1] != values[11] ||
+        values[2] != values[3] || values[4] != values[12] ||
+        values[5] - values[4] != SDONEACK_RESULT_COUNT ||
+        values[4] < SUITE_BSS_START || values[5] > SUITE_BSS_END ||
+        values[6] < SUITE_BSS_START || values[6] >= SUITE_BSS_END ||
+        values[7] < SUITE_BSS_START || values[7] >= SUITE_BSS_END ||
+        values[8] < SUITE_BSS_START || values[8] >= SUITE_BSS_END ||
+        values[9] < 13u || values[9] >= SUITE_ZP_END ||
+        values[13] != values[3] + 10u) {
+        return fail("sdoneack symbol extent or return aliases are invalid");
+    }
+    for (offset = 4u; offset <= 8u; offset++) {
+        size_t other;
+        if ((offset >= 6u && values[offset] >= values[4] && values[offset] < values[5]) ||
+            (values[offset] >= code_start && values[offset] < code_end)) {
+            return fail("sdoneack result and completion symbols overlap");
+        }
+        for (other = 4u; other < offset; other++) {
+            if (values[offset] == values[other] && !(other == 5u && offset == 6u)) {
+                return fail("sdoneack completion symbols overlap");
+            }
+        }
+    }
+    for (offset = 4u; offset <= 8u; offset++) {
+        if (values[9] == values[offset]) {
+            return fail("sdoneack zero-page profile probe aliases a result witness");
+        }
+    }
+    {
+        size_t return_offset = (size_t)(values[2] - 0x01F6u);
+        size_t after_offset = (size_t)(values[3] - 0x01F6u);
+        size_t idle_offset = (size_t)(values[13] - 0x01F6u);
+        if (return_offset < 3u || return_offset >= bll_length ||
+            after_offset + 12u > bll_length || idle_offset + 3u > bll_length ||
+            bll[return_offset - 3u] != 0x20u ||
+            bll[return_offset - 2u] != (uint8_t)values[11] ||
+            bll[return_offset - 1u] != (uint8_t)(values[11] >> 8) ||
+            bll[after_offset] != 0xA9u || bll[after_offset + 1u] != 0x08u ||
+            bll[after_offset + 2u] != 0x8Du || bll[after_offset + 3u] != (uint8_t)values[6] ||
+            bll[after_offset + 4u] != (uint8_t)(values[6] >> 8) ||
+            bll[after_offset + 5u] != 0xA9u || bll[after_offset + 6u] != 0xA7u ||
+            bll[after_offset + 7u] != 0x8Du || bll[after_offset + 8u] != (uint8_t)values[8] ||
+            bll[after_offset + 9u] != (uint8_t)(values[8] >> 8) ||
+            bll[idle_offset] != 0x4Cu || bll[idle_offset + 1u] != (uint8_t)values[13] ||
+            bll[idle_offset + 2u] != (uint8_t)(values[13] >> 8)) {
+            return fail("sdoneack direct return or completion witness differs from linked bytes");
+        }
+    }
+    symbols->entry = values[0];
+    symbols->test_entry = values[1];
+    symbols->test_return = values[2];
+    symbols->after_tests = values[3];
+    symbols->result_begin = values[4];
+    symbols->result_end = values[5];
+    symbols->progress = values[6];
+    symbols->model = values[7];
+    symbols->done = values[8];
+    symbols->probe = values[9];
+    symbols->end = values[10];
+    symbols->run_tests = values[11];
+    symbols->results = values[12];
+    symbols->idle = values[13];
+    symbols->found = 0x3FFFu;
+    return 0;
+}
+
+enum {
+    SDONEACK_SEEN_SPRINIT = 1u << 0,
+    SDONEACK_SEEN_SUZYBUSEN_ON = 1u << 1,
+    SDONEACK_SEEN_SUZYBUSEN_OFF = 1u << 2,
+    SDONEACK_SEEN_SPRGO_ON = 1u << 3,
+    SDONEACK_SEEN_SPRGO_OFF = 1u << 4,
+    SDONEACK_SEEN_SPRSYS = 1u << 5,
+    SDONEACK_SEEN_SDONEACK_ZERO = 1u << 6,
+    SDONEACK_SEEN_SDONEACK_VALUE = 1u << 7,
+    SDONEACK_SEEN_CPUSLEEP = 1u << 8,
+    SDONEACK_SEEN_DISPCTL_ZERO = 1u << 9,
+    SDONEACK_SEEN_DISPCTL_DMA = 1u << 10
+};
+
+#define SDONEACK_REQUIRED_REGISTERS \
+    (SDONEACK_SEEN_SPRINIT | SDONEACK_SEEN_SUZYBUSEN_ON | SDONEACK_SEEN_SUZYBUSEN_OFF | \
+     SDONEACK_SEEN_SPRGO_ON | SDONEACK_SEEN_SPRSYS | \
+     SDONEACK_SEEN_SDONEACK_ZERO | SDONEACK_SEEN_SDONEACK_VALUE | SDONEACK_SEEN_CPUSLEEP | \
+     SDONEACK_SEEN_DISPCTL_ZERO | SDONEACK_SEEN_DISPCTL_DMA)
+
+static void sdoneack_register_observation(suite_sdoneack_capture *capture,
+                                          uint32_t address, uint8_t value)
+{
+    if (address == 0xFC83u && value == 0xF3u) capture->register_mask |= SDONEACK_SEEN_SPRINIT;
+    if (address == 0xFC90u && value == 1u) capture->register_mask |= SDONEACK_SEEN_SUZYBUSEN_ON;
+    if (address == 0xFC90u && value == 0u) capture->register_mask |= SDONEACK_SEEN_SUZYBUSEN_OFF;
+    if (address == 0xFC91u && value == 1u) capture->register_mask |= SDONEACK_SEEN_SPRGO_ON;
+    if (address == 0xFC91u && value == 0u) capture->register_mask |= SDONEACK_SEEN_SPRGO_OFF;
+    if (address == 0xFC92u && value == 0x20u) capture->register_mask |= SDONEACK_SEEN_SPRSYS;
+    if (address == 0xFD90u && value == 0u) capture->register_mask |= SDONEACK_SEEN_SDONEACK_ZERO;
+    if (address == 0xFD90u && value != 0u) capture->register_mask |= SDONEACK_SEEN_SDONEACK_VALUE;
+    if (address == 0xFD91u && value == 0u) capture->register_mask |= SDONEACK_SEEN_CPUSLEEP;
+    if (address == 0xFD92u && value == 0u) capture->register_mask |= SDONEACK_SEEN_DISPCTL_ZERO;
+    if (address == 0xFD92u && value == 0x0Du) capture->register_mask |= SDONEACK_SEEN_DISPCTL_DMA;
+}
+
+static int sdoneack_process_watch(suite_sdoneack_capture *capture,
+                                  const suite_sdoneack_symbols *symbols,
+                                  const lynx_watch_event *event)
+{
+    suite_sdoneack_write *write;
+    if (event->hit != 1u || event->address < SUITE_BSS_START || event->address >= 0xFD93u ||
+        event->value > 0xFFu || event->hit_tick == 0u ||
+        event->return_tick != event->hit_tick + 1u || event->hit_tick > event->return_tick ||
+        capture->write_count >= SDONEACK_WRITE_EVENTS_MAX) {
+        return fail("sdoneack write observation is malformed or exceeds its bound");
+    }
+    write = &capture->writes[capture->write_count++];
+    write->address = event->address;
+    write->value = (uint8_t)event->value;
+    write->hit_tick = event->hit_tick;
+    write->return_tick = event->return_tick;
+    sdoneack_register_observation(capture, event->address, write->value);
+    if (event->address >= symbols->result_begin && event->address < symbols->result_end) {
+        if (capture->result_count >= SDONEACK_RESULT_COUNT ||
+            event->address != symbols->result_begin + capture->result_count) {
+            return fail("sdoneack result writes are duplicated or out of source order");
+        }
+        capture->result[capture->result_count] = write->value;
+        capture->result_tick[capture->result_count] = write->hit_tick;
+        capture->result_count++;
+    }
+    if (event->address == symbols->progress) {
+        if (event->value != 8u || capture->result_count != SDONEACK_RESULT_COUNT) {
+            return fail("sdoneack progress marker preceded complete result writes");
+        }
+        capture->progress = (uint8_t)event->value;
+    }
+    if (event->address == symbols->done) {
+        /* The PC is checked by the caller against suite_idle at this exact stop. */
+        if (event->value != 0xA7u || capture->progress != 8u) {
+            return fail("sdoneack post-return marker is forged or out of order");
+        }
+        capture->done = (uint8_t)event->value;
+        capture->completion_tick = event->return_tick;
+        capture->completed = 1;
+    }
+    return 0;
+}
+
+static int sdoneack_write_raw(const char *path, const suite_sdoneack_oracle *oracle,
+                              const char *profile, const char *selected_profile,
+                              const suite_sdoneack_symbols *symbols,
+                              const suite_sdoneack_capture *capture,
+                              uint8_t actual[SDONEACK_RESULT_COUNT], uint32_t actual_count,
+                              uint32_t detected_profile, uint32_t progress, uint32_t done,
+                              uint32_t probe, uint32_t model, const char *stop)
+{
+    atomic_output output = {0};
+    FILE *file;
+    uint32_t i;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "LYNX-SDONEACK-RAW\t1\nprofile\t%s\nselected_profile\t%s\nsource_revision\t%s\n"
+        "timing_policy\tsuzy1\nstartup_tier\tA\nsource_entry\t%04x\nrun_tests\t%04x\n"
+        "profile_probe_symbol\t%04x\n"
+        "source_entry_observed\t%s\nsource_entry_tick\t%" PRIu64 "\ndetected_profile\t%s\n"
+        "return_site\t%04x\npost_return_pc\t%04x\nstop\t%s\nguest_ticks\t%" PRIu64 "\n"
+        "tick_min\t%u\ntick_max\t%u\nguest_progress\t%02x\nguest_done\t%02x\n"
+        "guest_probe\t%02x\nguest_model\t%02x\nresult_extent\t%u\nresult_writes\t%u\n"
+        "register_mask\t%03x\ncompletion_tick\t%" PRIu64 "\nwrite_event_count\t%u\n",
+        profile, selected_profile, oracle->revision, symbols->entry, symbols->run_tests,
+        symbols->probe,
+        capture->source_entered != 0 ? "yes" : "no", capture->source_entry_tick,
+        detected_profile < 2u ? profile_label(detected_profile) : "unknown",
+        symbols->test_return, symbols->idle, stop, capture->ticks, SDONEACK_MIN_TICKS,
+        SDONEACK_MAX_TICKS, progress, done, probe, model, SDONEACK_RESULT_COUNT,
+        actual_count, capture->register_mask, capture->completion_tick, capture->write_count);
+    for (i = 0u; i < capture->write_count; i++) {
+        const suite_sdoneack_write *write = &capture->writes[i];
+        (void)fprintf(file, "write\t%u\t%04x\t%02x\t%" PRIu64 "\t%" PRIu64 "\n",
+                      i, write->address, write->value, write->hit_tick, write->return_tick);
+    }
+    for (i = 0u; i < SDONEACK_RESULT_COUNT; i++) {
+        const char *seen = i < actual_count ? "observed" : "unobserved";
+        (void)fprintf(file, "row\t%u\t%s\t%s\t%02x\t%" PRIu64 "\t%s\n",
+                      i, oracle->case_name[i / 2u], oracle->field[i], actual[i],
+                      capture->result_tick[i], seen);
+    }
+    if (atomic_output_commit(&output) != 0) return fail("cannot finish sdoneack raw observations");
+    return 0;
+}
+
+static int sdoneack_write_comparison(const char *path, const suite_sdoneack_oracle *oracle,
+                                     const char *profile, const suite_sdoneack_capture *capture,
+                                     const uint8_t actual[SDONEACK_RESULT_COUNT],
+                                     uint32_t actual_count, uint32_t *agreements,
+                                     uint32_t *mismatches)
+{
+    atomic_output output = {0};
+    FILE *file;
+    uint32_t i;
+    *agreements = 0u;
+    *mismatches = 0u;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "LYNX-SDONEACK-COMPARISON\t1\nprofile\t%s\nsource_revision\t%s\n"
+        "timing_policy\tsuzy1\nstartup_tier\tA\nguest_ticks\t%" PRIu64 "\n"
+        "completion_tick\t%" PRIu64 "\n",
+        profile, oracle->revision, capture->ticks, capture->completion_tick);
+    for (i = 0u; i < SDONEACK_RESULT_COUNT; i++) {
+        const char *status;
+        if (i >= actual_count || capture->completed == 0) status = "not-compared";
+        else if (actual[i] == oracle->expected[i]) {
+            status = "match";
+            (*agreements)++;
+        } else {
+            status = "mismatch";
+            (*mismatches)++;
+        }
+        (void)fprintf(file,
+            "row\t%u\t%s\t%s\t%02x\t%02x\t%" PRIu64 "\t%s\n",
+            i, oracle->case_name[i / 2u], oracle->field[i], actual[i], oracle->expected[i],
+            capture->result_tick[i], status);
+    }
+    if (atomic_output_commit(&output) != 0) return fail("cannot finish sdoneack source comparison");
+    return 0;
+}
+
+static int sdoneack_write_record(const char *path, const suite_sdoneack_oracle *oracle,
+                                 const char *profile, const char *selected_profile,
+                                 const suite_sdoneack_symbols *symbols,
+                                 const suite_sdoneack_capture *capture, uint32_t progress,
+                                 uint32_t done, uint32_t probe, uint32_t model,
+                                 uint32_t agreements, uint32_t mismatches,
+                                 const char *stop, const char *bll_sha,
+                                 const char *labels_sha, const char *oracle_sha,
+                                 const char *build_record_sha, const char *raw_sha,
+                                 const char *comparison_sha)
+{
+    atomic_output output = {0};
+    FILE *file;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "schema=lynxplosion.sdoneack-run\nversion=1\nfixture_version=%s\n"
+        "source_revision=%s\narchive_sha256=%s\nmain_sha256=%s\nassembly_sha256=%s\n"
+        "license_sha256=%s\nmachine_profile=%s\nprofile_input=%s\ndetected_model=%s\nprofile_probe=%02x\n"
+        "model_witness=%02x\n"
+        "timing_policy=suzy1\ntiming_policy_status=unverified\nstartup_tier=A\n"
+        "source_entry=%04x\nrun_tests_entry=%04x\nprofile_probe_symbol=%04x\n"
+        "direct_return_site=%04x\npost_return_pc=%04x\n"
+        "source_entry_observed=%u\nsource_entry_tick=%" PRIu64 "\n"
+        "guest_ticks=%" PRIu64 "\ntick_min=%u\ntick_max=%u\n"
+        "guest_progress=%02x\nguest_done=%02x\nresult_extent=%u\nresult_writes=%u\n"
+        "write_event_count=%u\nregister_observation_mask=%03x\nstop_reason=%s\n"
+        "completion_tick=%" PRIu64 "\nhardware_accuracy=unverified\nprofile_qualification=unresolved\n"
+        "source_agreements=%u\nstrict_mismatches=%u\ncomparison=%s\n"
+        "bll_sha256=%s\nlabels_sha256=%s\noracle_sha256=%s\nbuild_record_sha256=%s\n"
+        "raw_sha256=%s\ncomparison_sha256=%s\n",
+        oracle->version, oracle->revision, oracle->archive, oracle->main_sha256,
+        oracle->assembly_sha256, oracle->license_sha256, profile, selected_profile,
+        profile, probe, model, symbols->entry, symbols->run_tests, symbols->probe, symbols->test_return,
+        symbols->idle, capture->source_entered, capture->source_entry_tick,
+        capture->ticks, SDONEACK_MIN_TICKS, SDONEACK_MAX_TICKS,
+        progress, done, SDONEACK_RESULT_COUNT, capture->result_count, capture->write_count,
+        capture->register_mask, stop, capture->completion_tick, agreements, mismatches,
+        capture->completed == 0 ? "not-compared" : mismatches == 0u ? "match" : "mismatch",
+        bll_sha, labels_sha, oracle_sha, build_record_sha, raw_sha, comparison_sha);
+    if (atomic_output_commit(&output) != 0) return fail("cannot finish sdoneack run record");
+    return 0;
+}
+
+static int run_sdoneack_observation(const char *machine_profile_name,
+                                   const char *selected_profile_name,
+                                   const char *build_directory,
+                                   const char *output_directory, int strict_mode)
+{
+    char oracle_path[4096], bll_path[4096], labels_path[4096];
+    char raw_path[4096], comparison_path[4096], record_path[4096];
+    char output_name[128];
+    char bll_sha[65], labels_sha[65], oracle_sha[65], build_record_sha[65];
+    uint8_t *bll = NULL, actual[SDONEACK_RESULT_COUNT] = {0u};
+    size_t bll_length = 0u, labels_length = 0u;
+    char *labels = NULL;
+    unsigned machine_profile_index = 0u, selected_profile_index = 0u;
+    uint32_t machine_profile, pc = 0u, cpu_state = 0u, runtime_stack = 0u;
+    uint8_t progress_byte = 0u, done_byte = 0u, probe_byte = 0u, model_byte = 0u;
+    uint32_t progress = 0u, done = 0u, probe = 0u, model = 0u;
+    uint32_t agreements = 0u, mismatches = 0u;
+    uint64_t used = 0u, before = 0u, after = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    lynx_watch_event event;
+    lynx_identity identity;
+    suite_sdoneack_oracle oracle;
+    suite_sdoneack_symbols symbols;
+    suite_sdoneack_capture capture;
+    machine_instance instance = {0};
+    const char *failure = NULL;
+    const char *stop_label = "not-started";
+    int output_written = 0;
+    int result = 1;
+
+    memset(&capture, 0, sizeof capture);
+    if (profile_index(machine_profile_name, &machine_profile_index) != 0 ||
+        profile_index(selected_profile_name, &selected_profile_index) != 0 ||
+        validate_owned_output_directory(output_directory) != 0 ||
+        checked_join(oracle_path, sizeof oracle_path, build_directory, "sdoneack.oracle") != 0 ||
+        parse_sdoneack_oracle(oracle_path, &oracle) != 0 ||
+        verify_sdoneack_build_identity(build_directory, &oracle, bll_sha, labels_sha,
+                                       oracle_sha, build_record_sha) != 0 ||
+        checked_join(bll_path, sizeof bll_path, build_directory, "sdoneack.bll") != 0 ||
+        checked_join(labels_path, sizeof labels_path, build_directory, "sdoneack.lbl") != 0 ||
+        read_file(bll_path, &bll, &bll_length, 65536u) != 0 ||
+        read_text(labels_path, &labels, &labels_length, 32768u) != 0 ||
+        parse_sdoneack_symbols(labels, labels_length, bll, bll_length, &symbols) != 0) {
+        (void)fail("sdoneack observation source, build, oracle, or linked symbols are invalid");
+        goto done;
+    }
+    machine_profile = machine_profile_index == 0u ? LYNX_PROFILE_LYNX1 : LYNX_PROFILE_LYNX2;
+    if (machine_create_selected(&instance, bll, bll_length, machine_profile,
+                                LYNX_TIMING_POLICY_SUZY1, 0u) != 0 ||
+        lynx_get_identity(instance.machine, &identity) != LYNX_OK ||
+        identity.profile != machine_profile || identity.has_content != 1u ||
+        identity.content_format != LYNX_CONTENT_BS93 || identity.startup_tier != LYNX_STARTUP_A ||
+        identity.entry_addr != symbols.entry || identity.object_len != bll_length ||
+        identity.timing_policy != LYNX_TIMING_POLICY_SUZY1 ||
+        instance.machine->cfg.profile != machine_profile ||
+        instance.machine->cfg.timing_policy != LYNX_TIMING_POLICY_SUZY1 ||
+        instance.machine->feature_flags != 0u || instance.machine->guest_ticks != 0u) {
+        failure = "sdoneack guest did not start on a fresh direct-load SUZY1 machine";
+        goto capture_done;
+    }
+    {
+        lynx__sha256 sha;
+        uint8_t digest[32];
+        char content_hash[65];
+        lynx__sha256_init(&sha);
+        lynx__sha256_update(&sha, bll, bll_length);
+        lynx__sha256_final(&sha, digest);
+        lynx__sha256_hex(digest, content_hash);
+        if (strcmp(content_hash, bll_sha) != 0 ||
+            memcmp(identity.content_sha256, digest, sizeof digest) != 0) {
+            failure = "sdoneack direct-load identity does not match its verified BLL";
+            goto capture_done;
+        }
+    }
+    while (capture.ticks < SDONEACK_START_MAX_TICKS) {
+        if (lynx_read_register(instance.machine, LYNX_REG_PC, &pc) != LYNX_OK ||
+            lynx_read_register(instance.machine, LYNX_REG_CPU_STATE, &cpu_state) != LYNX_OK) {
+            failure = "sdoneack source entry could not be inspected";
+            goto capture_done;
+        }
+        if (pc == symbols.run_tests && (cpu_state & 0x00FFFF00u) == 0u &&
+            (cpu_state & 0xFF000000u) == 0u) {
+            capture.source_entered = 1;
+            capture.source_entry_tick = capture.ticks;
+            break;
+        }
+        if (lynx_advance(instance.machine, 1u, &used, &stop) != LYNX_OK || used != 1u ||
+            stop != LYNX_STOP_BUDGET || lynx_guest_ticks(instance.machine, &after) != LYNX_OK ||
+            after != capture.ticks + 1u) {
+            failure = "sdoneack wrapper did not reach _run_tests within the prelude bound";
+            stop_label = stop_name(stop);
+            goto capture_done;
+        }
+        capture.ticks = after;
+    }
+    if (capture.source_entered == 0) {
+        failure = "sdoneack wrapper did not reach _run_tests within the prelude bound";
+        goto capture_done;
+    }
+    {
+        const uint32_t watch_start = SUITE_BSS_START;
+        const size_t watch_length = (size_t)0xFD93u - (size_t)watch_start;
+        if (lynx_watch_configure(instance.machine, watch_start, watch_length) != LYNX_OK) {
+            failure = "sdoneack result and MMIO write watch could not be armed";
+            goto capture_done;
+        }
+    }
+    while (capture.ticks < SDONEACK_MAX_TICKS) {
+        uint64_t budget = SDONEACK_MAX_TICKS - capture.ticks;
+        if (budget > SDONEACK_ADVANCE_SLICE) budget = SDONEACK_ADVANCE_SLICE;
+        before = capture.ticks;
+        if (lynx_advance(instance.machine, budget, &used, &stop) != LYNX_OK || used > budget ||
+            lynx_guest_ticks(instance.machine, &after) != LYNX_OK || after < before ||
+            after - before != used || after > SDONEACK_MAX_TICKS) {
+            failure = "sdoneack bounded guest advance or tick accounting failed";
+            stop_label = stop_name(stop);
+            break;
+        }
+        capture.ticks = after;
+        if (stop == LYNX_STOP_WATCH) {
+            if (lynx_watch_get(instance.machine, &event) != LYNX_OK || event.hit != 1u ||
+                event.return_tick != after) {
+                failure = "sdoneack write watch did not match its committed CPU write";
+                stop_label = "invalid-watch";
+                break;
+            }
+            if (sdoneack_process_watch(&capture, &symbols, &event) != 0) {
+                failure = "sdoneack guest write evidence failed its address/value/tick assertion";
+                stop_label = "watch-assertion";
+                break;
+            }
+            if (capture.completed != 0) {
+                if (lynx_read_register(instance.machine, LYNX_REG_PC, &pc) != LYNX_OK ||
+                    lynx_read_register(instance.machine, LYNX_REG_S, &runtime_stack) != LYNX_OK ||
+                    pc != symbols.idle || runtime_stack != 0xFFu) {
+                    failure = "sdoneack marker did not prove the linked direct return boundary";
+                    stop_label = "return-boundary-invalid";
+                    capture.completed = 0;
+                    break;
+                }
+                capture.completion_tick = after;
+                stop_label = "watch";
+                break;
+            }
+            if (lynx_watch_configure(instance.machine, SUITE_BSS_START,
+                                     (size_t)0xFD93u - (size_t)SUITE_BSS_START) != LYNX_OK) {
+                failure = "sdoneack write watch could not be rearmed";
+                stop_label = "watch-rearm-failed";
+                break;
+            }
+            continue;
+        }
+        if (stop != LYNX_STOP_BUDGET || used == 0u || after <= before) {
+            failure = "sdoneack guest stopped before its bounded direct return";
+            stop_label = stop_name(stop);
+            break;
+        }
+    }
+    if (failure == NULL && capture.completed == 0) {
+        failure = "sdoneack guest did not return within the declared guest tick budget";
+        stop_label = "tick-limit";
+    }
+capture_done:
+    if (instance.machine != NULL) {
+        uint8_t bytes[SDONEACK_RESULT_COUNT] = {0u};
+        if (lynx_read_memory(instance.machine, symbols.progress, &progress_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.done, &done_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.probe, &probe_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.model, &model_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.result_begin, bytes, sizeof bytes) != LYNX_OK) {
+            if (failure == NULL) failure = "sdoneack result and completion witnesses could not be read";
+        } else {
+            progress = progress_byte;
+            done = done_byte;
+            probe = probe_byte;
+            model = model_byte;
+            memcpy(actual, bytes, sizeof actual);
+            if (capture.completed != 0 && capture.result_count == SDONEACK_RESULT_COUNT) {
+                uint32_t index;
+                for (index = 0u; index < SDONEACK_RESULT_COUNT; index++) {
+                    if (actual[index] != capture.result[index]) {
+                        failure = "sdoneack returned RAM differs from the ordered CPU result writes";
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (instance.machine != NULL && output_directory[0] != '\0') {
+        if (snprintf(output_name, sizeof output_name, "raw-results-sdoneack-%s.tsv", machine_profile_name) >= (int)sizeof output_name ||
+            checked_join(raw_path, sizeof raw_path, output_directory, output_name) != 0 ||
+            snprintf(output_name, sizeof output_name, "comparison-sdoneack-%s.tsv", machine_profile_name) >= (int)sizeof output_name ||
+            checked_join(comparison_path, sizeof comparison_path, output_directory, output_name) != 0 ||
+            snprintf(output_name, sizeof output_name, "run-record-sdoneack-%s.txt", machine_profile_name) >= (int)sizeof output_name ||
+            checked_join(record_path, sizeof record_path, output_directory, output_name) != 0 ||
+            sdoneack_write_raw(raw_path, &oracle, machine_profile_name, selected_profile_name,
+                               &symbols, &capture, actual, capture.result_count,
+                               probe_model((uint8_t)probe, (uint8_t)model) < 0 ? UINT32_MAX :
+                                   (uint32_t)probe_model((uint8_t)probe, (uint8_t)model),
+                               progress, done, probe, model, stop_label) != 0 ||
+            sdoneack_write_comparison(comparison_path, &oracle, machine_profile_name,
+                                      &capture, actual, capture.result_count,
+                                      &agreements, &mismatches) != 0) {
+            if (failure == NULL) failure = "sdoneack observation files could not be retained";
+            goto done;
+        }
+        {
+            char raw_sha[65], comparison_sha[65];
+            if (file_sha256(raw_path, raw_sha) != 0 || file_sha256(comparison_path, comparison_sha) != 0 ||
+                sdoneack_write_record(record_path, &oracle, machine_profile_name, selected_profile_name,
+                    &symbols, &capture, progress, done, probe, model, agreements, mismatches,
+                    stop_label, bll_sha, labels_sha, oracle_sha, build_record_sha, raw_sha,
+                    comparison_sha) != 0) {
+                if (failure == NULL) failure = "sdoneack run record could not bind retained source rows";
+                goto done;
+            }
+        }
+        output_written = 1;
+    }
+    /* The source writes SPRGO=0 only on its recovery path. The separate
+       cancellation control proves the behavior even on a clean suite run. */
+    if (failure == NULL && (capture.completed == 0 || capture.source_entered == 0 ||
+        capture.result_count != SDONEACK_RESULT_COUNT ||
+        (capture.register_mask & SDONEACK_REQUIRED_REGISTERS) != SDONEACK_REQUIRED_REGISTERS ||
+        progress != 8u || done != 0xA7u || capture.ticks < SDONEACK_MIN_TICKS ||
+        capture.ticks > SDONEACK_MAX_TICKS)) {
+        failure = "sdoneack source return, profile, register, row, or guest-time witness is incomplete";
+    }
+    if (failure == NULL && (probe_model((uint8_t)probe, (uint8_t)model) != (int)machine_profile_index ||
+        machine_profile_index != selected_profile_index)) {
+        failure = "sdoneack guest profile witness does not match machine and selected profile";
+    }
+    if (failure == NULL && strict_mode != 0 && mismatches != 0u) {
+        uint32_t index;
+        for (index = 0u; index < SDONEACK_RESULT_COUNT; index++) {
+            if (actual[index] != oracle.expected[index]) {
+                fprintf(stderr, "strict source mismatch row: strict-mismatch\t%u\t%s\t%s\t%02x\t%02x\ttick=%" PRIu64 "\n",
+                        index, oracle.case_name[index / 2u], oracle.field[index], actual[index],
+                        oracle.expected[index], capture.result_tick[index]);
+            }
+        }
+        failure = "sdoneack source oracle comparison mismatch";
+    }
+    if (failure != NULL) {
+        fprintf(stderr, "sdoneack evidence: raw=%s comparison=%s record=%s\n",
+                output_written != 0 ? raw_path : "not-written",
+                output_written != 0 ? comparison_path : "not-written",
+                output_written != 0 ? record_path : "not-written");
+        result = fail(failure);
+    } else {
+        printf("sdoneack %s complete profile=%s selected=%s timing_policy=suzy1"
+               " startup_tier=A source_entry=observed guest_return=observed ticks=%" PRIu64
+               " writes=%u rows=%u agreements=%u strict_mismatches=%u register_mask=%03x\n",
+               strict_mode != 0 ? "strict" : "observe", machine_profile_name,
+               selected_profile_name, capture.ticks, capture.write_count,
+               capture.result_count, agreements, mismatches, capture.register_mask);
+        puts("hardware_accuracy=unverified profile_qualification=unresolved");
+        result = 0;
+    }
+done:
+    machine_destroy(&instance);
+    free(labels);
+    free(bll);
+    return result;
 }
 
 static const char *stop_name(lynx_stop_reason stop)
@@ -7960,6 +8839,24 @@ static int validate_cpu_record_mode(const char *selected_profile,
 
 int main(int argc, char **argv)
 {
+    if (argc == 6 && strcmp(argv[1], "strict-sdoneack") == 0) {
+        return run_sdoneack_observation(argv[2], argv[3], argv[4], argv[5], 1);
+    }
+    if (argc == 6 && strcmp(argv[1], "observe-sdoneack") == 0) {
+        return run_sdoneack_observation(argv[2], argv[3], argv[4], argv[5], 0);
+    }
+    if (argc == 2 && strcmp(argv[1], "sdoneack-early-done-control") == 0) {
+        suite_sdoneack_capture capture = {0};
+        suite_sdoneack_symbols symbols = {0};
+        lynx_watch_event event = {0};
+        symbols.done = SUITE_BSS_START;
+        event.hit = 1u;
+        event.address = symbols.done;
+        event.value = 0xA7u;
+        event.hit_tick = 1u;
+        event.return_tick = 2u;
+        return sdoneack_process_watch(&capture, &symbols, &event);
+    }
     if (argc == 4 && strcmp(argv[1], "serial-legacy-control") == 0) {
         return run_serial_legacy_control(argv[2], argv[3]);
     }
