@@ -216,10 +216,10 @@ if ! printf '%s\n' "$CC65_REVISION" | grep -Eq '^[0-9a-f]{40}$' ||
   exit 1
 fi
 for record in "$SUITES_DIR/.lynx-pin" "$CC65_DIR/.lynx-pin"; do
-  [ -f "$record" ] && [ ! -L "$record" ] || {
+  if [ ! -f "$record" ] || [ -L "$record" ]; then
     printf 'sdoneack build: pinned archive marker missing or aliased: %s\n' "$record" >&2
     exit 1
-  }
+  fi
 done
 [ "$(cat "$SUITES_DIR/.lynx-pin")" = "$LYNX_PIN" ] || {
   printf 'sdoneack build: lynx-tests pin marker mismatch\n' >&2
@@ -229,14 +229,14 @@ done
   printf 'sdoneack build: cc65 pin marker mismatch\n' >&2
   exit 1
 }
-[ -f "$SUITES_DIR/.lynx-pin-files" ] && [ ! -L "$SUITES_DIR/.lynx-pin-files" ] || {
+if [ ! -f "$SUITES_DIR/.lynx-pin-files" ] || [ -L "$SUITES_DIR/.lynx-pin-files" ]; then
   printf 'sdoneack build: lynx-tests file hash list missing or aliased\n' >&2
   exit 1
-}
-[ -f "$CC65_DIR/.lynx-build" ] && [ -f "$CC65_DIR/.lynx-build-files" ] || {
+fi
+if [ ! -f "$CC65_DIR/.lynx-build" ] || [ ! -f "$CC65_DIR/.lynx-build-files" ]; then
   printf 'sdoneack build: verified cc65 build records are missing\n' >&2
   exit 1
-}
+fi
 if ! awk -v pin="$CC65_PIN" '
   $1 == "pin_sha256" && $2 == "=" { pin_seen++; pin_value = $3 }
   $1 == "recipe" && $2 == "=" { recipe_seen++; recipe_value = $3 }
@@ -374,15 +374,15 @@ EOF_WITNESS
 
 verify_inputs
 if [ "$MODE" = verify ]; then
-  [ -f "$OUT/build-record.txt" ] && [ ! -L "$OUT/build-record.txt" ] || {
+  if [ ! -f "$OUT/build-record.txt" ] || [ -L "$OUT/build-record.txt" ]; then
     printf 'sdoneack build: build record missing or aliased\n' >&2
     exit 1
-  }
+  fi
   for relative in sdoneack.bll sdoneack.lbl sdoneack-tests.manifest sdoneack.oracle NOTICE; do
-    [ -f "$OUT/$relative" ] && [ ! -L "$OUT/$relative" ] || {
+    if [ ! -f "$OUT/$relative" ] || [ -L "$OUT/$relative" ]; then
       printf 'sdoneack build: output artifact missing or aliased: %s\n' "$relative" >&2
       exit 1
-    }
+    fi
   done
   for artifact in "$OUT"/*; do
     [ -e "$artifact" ] || continue

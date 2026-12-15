@@ -80,14 +80,14 @@ if ! printf '%s\n' "$LYNX_REVISION" | grep -Eq '^[0-9a-f]{40}$' ||
   printf 'sdoneack oracle: lynx-tests pin is not an immutable commit archive\n' >&2
   exit 1
 fi
-[ -f "$SOURCE/.lynx-pin" ] && [ ! -L "$SOURCE/.lynx-pin" ] || {
+if [ ! -f "$SOURCE/.lynx-pin" ] || [ -L "$SOURCE/.lynx-pin" ]; then
   printf 'sdoneack oracle: lynx-tests pin marker missing or aliased\n' >&2
   exit 1
-}
-[ -f "$SOURCE/.lynx-pin-files" ] && [ ! -L "$SOURCE/.lynx-pin-files" ] || {
+fi
+if [ ! -f "$SOURCE/.lynx-pin-files" ] || [ -L "$SOURCE/.lynx-pin-files" ]; then
   printf 'sdoneack oracle: lynx-tests file hash list missing or aliased\n' >&2
   exit 1
-}
+fi
 [ "$(cat "$SOURCE/.lynx-pin")" = "$LYNX_PIN" ] || {
   printf 'sdoneack oracle: lynx-tests pin marker mismatch\n' >&2
   exit 1
@@ -100,14 +100,14 @@ parse_source() {
   source_dir=$1
   main_file=$source_dir/sdoneack/main.c
   asm_file=$source_dir/sdoneack/tests.s
-  [ -f "$main_file" ] && [ ! -L "$main_file" ] || {
+  if [ ! -f "$main_file" ] || [ -L "$main_file" ]; then
     printf 'sdoneack oracle: source main.c missing or aliased\n' >&2
     return 1
-  }
-  [ -f "$asm_file" ] && [ ! -L "$asm_file" ] || {
+  fi
+  if [ ! -f "$asm_file" ] || [ -L "$asm_file" ]; then
     printf 'sdoneack oracle: source tests.s missing or aliased\n' >&2
     return 1
-  }
+  fi
   awk -v mainfile="$main_file" -v asmfile="$asm_file" '
     function reject(message) {
       if (!bad) print "sdoneack oracle: source shape: " message > "/dev/stderr"
@@ -231,10 +231,10 @@ parse_source() {
 
 validate_oracle_file() {
   oracle_file=$1
-  [ -f "$oracle_file" ] && [ ! -L "$oracle_file" ] || {
+  if [ ! -f "$oracle_file" ] || [ -L "$oracle_file" ]; then
     printf 'sdoneack oracle: oracle missing or aliased\n' >&2
     return 1
-  }
+  fi
   awk -F '\t' -v archive="$LYNX_PIN" -v revision="$LYNX_REVISION" \
     -v version="$LYNX_VERSION" -v main_sha="$MAIN_SHA" -v asm_sha="$ASM_SHA" \
     -v license_sha="$LICENSE_SHA" '
@@ -352,17 +352,17 @@ copy_source() {
 
 run_self_test() {
   test_root=$1
-  [ -d "$test_root" ] && [ ! -L "$test_root" ] || {
+  if [ ! -d "$test_root" ] || [ -L "$test_root" ]; then
     printf 'sdoneack oracle self-test: scratch root missing or aliased\n' >&2
     return 1
-  }
+  fi
   TEST_REAL=$(CDPATH='' cd -P -- "$test_root" && pwd -P)
   SCRATCH_ROOT=$ROOT/build/check/scratch
   TMP_ROOT=${TMPDIR:-/tmp}
-  [ -d "$SCRATCH_ROOT" ] && [ -d "$TMP_ROOT" ] || {
+  if [ ! -d "$SCRATCH_ROOT" ] || [ ! -d "$TMP_ROOT" ]; then
     printf 'sdoneack oracle self-test: owned scratch root is missing\n' >&2
     return 1
-  }
+  fi
   SCRATCH_REAL=$(CDPATH='' cd -P -- "$SCRATCH_ROOT" && pwd -P)
   TMP_REAL=$(CDPATH='' cd -P -- "$TMP_ROOT" && pwd -P)
   case "$TEST_REAL" in
@@ -453,17 +453,17 @@ if [ -z "$OUTPUT_NAME" ] || [ "$OUTPUT_NAME" = . ] || [ "$OUTPUT_NAME" = .. ]; t
   printf 'sdoneack oracle: invalid output path\n' >&2
   exit 1
 fi
-[ -d "$OUTPUT_PARENT" ] && [ ! -L "$OUTPUT_PARENT" ] || {
+if [ ! -d "$OUTPUT_PARENT" ] || [ -L "$OUTPUT_PARENT" ]; then
   printf 'sdoneack oracle: output parent missing or aliased\n' >&2
   exit 1
-}
+fi
 OUTPUT_PARENT_REAL=$(CDPATH='' cd -P -- "$OUTPUT_PARENT" && pwd -P)
 SCRATCH_ROOT=$ROOT/build/check/scratch
 TMP_ROOT=${TMPDIR:-/tmp}
-[ -d "$SCRATCH_ROOT" ] && [ -d "$TMP_ROOT" ] || {
+if [ ! -d "$SCRATCH_ROOT" ] || [ ! -d "$TMP_ROOT" ]; then
   printf 'sdoneack oracle: owned scratch root is missing\n' >&2
   exit 1
-}
+fi
 SCRATCH_REAL=$(CDPATH='' cd -P -- "$SCRATCH_ROOT" && pwd -P)
 TMP_REAL=$(CDPATH='' cd -P -- "$TMP_ROOT" && pwd -P)
 case "$OUTPUT_PARENT_REAL" in
@@ -496,9 +496,9 @@ if [ "$MODE" = verify ]; then
 else
   mv -- "$TEMP" "$OUTPUT"
   TEMP=
-  [ -f "$OUTPUT" ] && [ ! -L "$OUTPUT" ] || {
+  if [ ! -f "$OUTPUT" ] || [ -L "$OUTPUT" ]; then
     printf 'sdoneack oracle: generated output is not a regular file\n' >&2
     exit 1
-  }
+  fi
   printf 'sdoneack oracle generated: %s\n' "$OUTPUT"
 fi
