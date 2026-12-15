@@ -48,11 +48,11 @@ of this 176-byte record.
 | 3 | 1 | `done_pending` | Boolean sticky completion awaiting acknowledgement. It can remain set after the engine becomes idle. |
 | 4 | 1 | `cpu_sleeping` | Boolean. If set, the engine must be busy and bus-enabled, with no timer/UART IRQ pending and no sticky completion. |
 | 5 | 1 | `collision_inhibit` | Boolean copied from the Suzy system control. Collision output is not yet implemented. |
-| 6 | 1 | `grant_kind` | Tag: `0` none, `1` raw-RAM read, `2` scaled-column work, `3` full-byte video write, `4` partial-byte video read-modify-write. |
+| 6 | 1 | `grant_kind` | Tag: `0` none, `1` raw-RAM read, `2` scaled-column work, `3` aligned full-byte literal paint, `4` partial-byte literal paint read-modify-write. |
 | 7 | 1 | `phase` | Tag: `0` idle, `1` SCB fetch, `2` row-offset fetch, `3` row-data fetch, `4` scaled row work. Active state requires a nonzero phase and SCB address. |
 | 8 | 2 | `grant_addr` | 16-bit raw RAM address for a read or paint grant. Zero for a column grant or no grant. |
-| 10 | 1 | `grant_data` | Latched byte read from raw RAM, or the committed byte for a paint grant. Zero for a column grant. |
-| 11 | 1 | `read_latch` | Byte read for a raw read or partial-byte update. Zero when absent. |
+| 10 | 1 | `grant_data` | Latched byte read from raw RAM, or the committed output byte for a literal paint grant. Zero for a column grant. |
+| 11 | 1 | `read_latch` | Byte read for a raw read or the original byte for a partial-byte literal update. Zero when absent. |
 | 12 | 1 | `scb_cursor` | Next byte index in the staged SCB; at most `scb_length`. |
 | 13 | 1 | `scb_length` | Staged SCB byte count. The 11-byte prefix may be extended by the control byte; valid length is derived from the staged SCB control bits. |
 | 14 | 1 | `quadrant` | Quadrant progress, from 0 through 4. |
@@ -62,7 +62,7 @@ of this 176-byte record.
 | 32 | 2 | `scb` | Current SCB raw RAM address. |
 | 34 | 2 | `next_scb` | Chained SCB raw RAM address staged from the current SCB. |
 | 36 | 2 | `source` | Current raw RAM source position; incremented as row bytes are read. |
-| 38 | 2 | `destination` | Painter destination address. Must be zero in Phase 9 restore states. |
+| 38 | 2 | `destination` | Active literal paint address; must match `grant_addr`. Zero when no paint grant is active. |
 | 40 | 2 | `collision` | Collision state/address slot for the painter. Must be zero in Phase 9 restore states. |
 | 42 | 2 | `depository` | Painter depository address. Must be zero in Phase 9 restore states. |
 | 44 | 2 | `row` | Row progress from the SCB stream. |
@@ -82,21 +82,21 @@ of this 176-byte record.
 | 80 | 4 | `decoder_shift` | Packed source bits, most-significant valid bits first; bits beyond `bit_count` must be zero. |
 | 84 | 4 | `chain_counter` | Sprite work count; the runtime stops before issuing work at 4,096 steps. |
 | 88 | 32 | `scb_staging` | Staged SCB bytes. Meaningful SCB length is at most 27 bytes; during phase 1 the unread tail is zero, and capacity bytes 27–31 are always zero. |
-| 120 | 16 | `pens` | Decoded painter pen values. Must be zero in Phase 9 restore states. |
+| 120 | 16 | `pens` | For an active supported literal painter, the 16 nibbles from its staged SCB palette, in index order. Otherwise zero. |
 | 136 | 8 | `packed_source_latch` | Circular byte latch for packed row input. |
 | 144 | 8 | `output_latch` | Ordered painter output bytes. Must be zero in Phase 9 restore states. |
 | 152 | 1 | `input_cursor` | Bytes consumed from the current row input. |
 | 153 | 1 | `input_length` | Bytes in the current row input; equals `row_source_length` in phases 3 and 4. |
 | 154 | 1 | `output_cursor` | Current decoded packet's source-column count/bookkeeping; at most 16. |
 | 155 | 1 | `output_length` | Current decoded packet's remaining payload bits; at most 64. |
-| 156 | 1 | `pending_pixel_value` | Pending painter pixel value. Must be zero in Phase 9 restore states. |
+| 156 | 1 | `pending_pixel_value` | Committed literal paint byte for an active paint grant; equals `grant_data`. Otherwise zero. |
 | 157 | 1 | `collision_data` | Pending collision read-modify-write data. Must be zero in Phase 9 restore states. |
 | 158 | 1 | `collision_mask` | Pending collision read-modify-write mask. Must be zero in Phase 9 restore states. |
 | 159 | 1 | `pending_operation` | Outstanding operation tag. It must equal `grant_kind`. |
-| 160 | 2 | `pending_pixel_address` | Address for a pending pixel write. Must be zero in Phase 9 restore states. |
+| 160 | 2 | `pending_pixel_address` | Address for an active literal paint grant; equals `grant_addr`. Otherwise zero. |
 | 162 | 2 | `pending_collision_address` | Address for a pending collision update. Must be zero in Phase 9 restore states. |
-| 164 | 2 | `quadrant_origin_x` | Painter origin for the current quadrant. Must be zero in Phase 9 restore states. |
-| 166 | 2 | `quadrant_origin_y` | Painter origin for the current quadrant. Must be zero in Phase 9 restore states. |
+| 164 | 2 | `quadrant_origin_x` | Raw signed SCB X reference retained for an active supported literal painter. Otherwise zero. |
+| 166 | 2 | `quadrant_origin_y` | Raw signed SCB Y reference retained for an active supported literal painter. Otherwise zero. |
 | 168 | 2 | `row_repeat_count` | Number of vertical repeats for the current row, from 0 through 256. |
 | 170 | 2 | `row_source_length` | Row stream length in bytes, at most 254. |
 | 172 | 1 | `sprinit` | Last mapped SPRINIT byte. |
@@ -117,7 +117,11 @@ payload checksum, before applying any machine state. A bad Suzy record returns
 bytes. The sprite validator also checks boolean and tag ranges, SCB/cursor
 bounds, row-state consistency, decoder tail bits, canonical zero capacity,
 grant duration and tick order, sleep/IRQ/completion relations, and the exact
-pending-operation relationship.
+pending-operation relationship. A live literal painter is limited to 4-bpp
+literal REHV reload mode and the supported noncolliding background types:
+type 0 requires global collision inhibit or the SCB no-collision bit;
+type 1 is intrinsically noncolliding. Its staged pen array must match the SCB
+palette, and its stored origin must match the signed SCB reference.
 
 No bus owner can overlap another. For an active sprite grant, the Video DMA
 and refresh release timestamps must be at or before `grant_start_tick`;
@@ -127,15 +131,24 @@ are checked across the video, timer, CPU and sprite candidates before apply.
 No grant is replayed by applying a validated record.
 
 With no grant, its address, data, read latch, start tick, release tick and
-pending-operation tag are all zero. With a read grant, the saved byte and read
-latch agree. A column grant has no RAM address or byte latch and is legal only
-in phase 4. For phases 3 and 4, input length is nonzero and matches the row
-length; phase 3 has unread bytes, while phase 4 has positive remaining work.
-Outside those phases the input and decoder continuation fields must be absent.
-An idle record has phase 0 and no stop request; an active record has a valid
-SCB and a non-idle phase. Completion may be sticky while the engine is idle.
+pending-operation tag are all zero; destination and pending-pixel fields are
+also zero. With a read grant, the saved byte and read latch agree. A column
+grant has no RAM address or byte latch and is legal only in phase 4. An active
+literal paint grant stores the same address and committed byte in the grant
+and pending-pixel fields. Restore recomputes its operation through the shared
+pure geometry and palette calculation, checks its grant kind and fixed
+operation count, and verifies the committed raw RAM byte. For a partial-byte
+update, the original byte latch must reproduce the committed byte while
+preserving the untouched nibble. Applying a validated snapshot resumes at the
+exclusive grant boundary; it never replays the committed write.
 
-## Phase 9 coverage and Phase 10 handoff
+For phases 3 and 4, input length is nonzero and matches the row length; phase 3
+has unread bytes, while phase 4 has positive remaining work. Outside those
+phases the input and decoder continuation fields must be absent. An idle record
+has phase 0 and no stop request; an active record has a valid SCB and a
+non-idle phase. Completion may be sticky while the engine is idle.
+
+## Phase 9 compatibility and Phase 10 literal coverage
 
 The control-plane tests save and resume real read, scaled-column and paint grants,
 including the exclusive release boundary, a sleeping scaled row, watched CPU
@@ -143,23 +156,23 @@ writes and repeated restores on Lynx I and Lynx II profiles. They compare
 source and restored state at common guest ticks and through completion. The
 refusal tests repair the payload checksum after independently corrupting tags,
 cursor/length fields, absent bytes, sleep/IRQ relations and video/sprite bus
-ownership. An in-flight paint byte must match raw RAM. For a partial update
-at least one nibble must still match the byte read at grant start. A separate
-codec fixture checks the wire offset and digest
-sensitivity of each scalar and representative bytes of the fixed arrays; that
-fixture does not create unfinished painter stages through guest code.
+ownership. The Phase 10 literal guest adds real format-10 checkpoints at a
+committed partial-byte update and in a later-quadrant transition. It resumes
+fresh machines through coarse, sliced and watched execution, compares public
+digest, registers and all raw RAM at common ticks, and checks completion. Its
+repaired-checksum refusal probes cover an unreachable operation tag and a
+palette that disagrees with the staged SCB. A separate codec fixture checks
+the wire offset and digest sensitivity of each scalar and representative bytes
+of the fixed arrays.
 
 After a packed end marker, the decoder and pending packet are empty. The
 row-data phase can still have declared padding to read, including while a
 higher-priority owner holds the bus between sprite grants.
 
-The painter-ready fields already occupy the format-10 record and feed the v6
-digest through the same fieldwise serializer. Phase 9 restore states still
-require the pen and output arrays, pending pixel/collision values and addresses,
-and painter origins to be zero. Phase 10 can make those states reachable by
-implementing the named continuation and updating candidate invariants against
-real painter checkpoints. Keep the 176-byte record, field order and digest
-domain fixed while doing so; do not add C-struct copies or a second serializer.
+The painter fields feed the existing v6 digest through the same fieldwise
+serializer. Unsupported painter fields, collision data and output arrays stay
+zero. Keep the 176-byte record, field order and digest domain fixed; do not add
+C-struct copies or a second serializer.
 
 The five-tick raw RAM price and one-tick column price are deterministic
 software prices. Physical Lynx/Suzy timing remains unverified.

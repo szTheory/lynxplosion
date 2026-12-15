@@ -277,16 +277,120 @@ typedef struct lynx__sprite_state {
 
 enum {
     LYNX__SPRITE_RAM_TICKS = 5u,
+    LYNX__SPRITE_GRANT_READ = 1u,
+    LYNX__SPRITE_GRANT_COLUMN = 2u,
     LYNX__SPRITE_GRANT_WRITE = 3u,
     LYNX__SPRITE_GRANT_RMW = 4u
 };
 
-static inline bool lynx__sprite_literal_background(const lynx__sprite_state *sprite)
+static inline bool lynx__sprite_literal_painter(const lynx__sprite_state *sprite)
 {
-    /* Forward 4-bpp literal background without collision, with H/V and
-       pens reloaded, in the first quadrant and without ever-on output. */
-    return sprite->scb_staging[0] == 0xC1u && sprite->scb_staging[1] == 0x90u &&
-           sprite->quadrant == 0u && (sprite->latched_mode_bits & 0x04u) == 0u;
+    const uint8_t type = (uint8_t)(sprite->scb_staging[0] & 0x07u);
+    const uint8_t reload = (uint8_t)((sprite->scb_staging[1] >> 4) & 0x03u);
+    /* The shared first painter handles 4-bpp literal REHV backgrounds.
+       Other operation types remain fetch-only until their own priced path is
+       implemented. */
+    return (sprite->scb_staging[0] & 0xC0u) == 0xC0u &&
+           (sprite->scb_staging[1] & 0x80u) != 0u && reload == 1u &&
+           (sprite->scb_staging[1] & 0x08u) == 0u &&
+           (type == 1u || (type == 0u &&
+             (sprite->collision_inhibit != 0u ||
+              (sprite->scb_staging[2] & 0x80u) != 0u)));
+}
+
+typedef struct lynx__sprite_paint_operation {
+    uint8_t kind;
+    uint8_t columns;
+    uint16_t address;
+    uint8_t value;
+    uint8_t old_value;
+} lynx__sprite_paint_operation;
+
+static inline int32_t lynx__sprite_signed_word(uint16_t raw)
+{
+    return raw <= INT16_MAX ? (int32_t)raw : -(int32_t)(0x10000u - raw);
+}
+
+static inline uint16_t lynx__sprite_suzy_word(const lynx__suzy_state *suzy,
+                                               uint8_t index)
+{
+    return (uint16_t)((uint16_t)suzy->registers[index] |
+                      ((uint16_t)suzy->registers[(uint8_t)(index + 1u)] << 8));
+}
+
+/* Pure literal-pixel calculation shared by grant issuance and format-10
+   reachability checks. `remaining` is the work count before this operation. */
+static inline bool lynx__sprite_literal_operation(
+    const lynx__sprite_state *sprite, const lynx__suzy_state *suzy,
+    uint32_t remaining, uint8_t old_value,
+    lynx__sprite_paint_operation *operation)
+{
+    operation->kind = 2u; /* scaled-column work or a clipped pixel */
+    operation->columns = 1u;
+    operation->address = 0u;
+    operation->value = 0u;
+    operation->old_value = 0u;
+    if (sprite->input_cursor == 0u || sprite->row == 0u) return false;
+
+    const uint32_t scale = sprite->horizontal_scale;
+    const uint32_t pen = ((uint32_t)sprite->input_cursor - 1u) * 2u;
+    const uint32_t first = (pen * scale) >> 8;
+    const uint32_t middle = ((pen + 1u) * scale) >> 8;
+    const uint32_t end = ((pen + 2u) * scale) >> 8;
+    const uint32_t width = end - first;
+    const uint32_t area = width * sprite->row_repeat_count;
+    if (width == 0u || remaining > area) return false;
+
+    const uint32_t position = area - remaining;
+    const uint32_t column = first + position % width;
+    const uint32_t first_row = (((uint32_t)sprite->row - 1u) *
+                                sprite->vertical_scale) >> 8;
+    const uint8_t control0 = sprite->scb_staging[0];
+    const bool quadrant_left = sprite->quadrant == 1u || sprite->quadrant == 2u;
+    const bool quadrant_up = sprite->quadrant >= 2u;
+    const int32_t x_direction = (((control0 & 0x20u) != 0u) != quadrant_left) ? -1 : 1;
+    const int32_t y_direction = (((control0 & 0x10u) != 0u) != quadrant_up) ? -1 : 1;
+    const int32_t x_origin = lynx__sprite_signed_word(sprite->quadrant_origin_x) -
+        lynx__sprite_signed_word(lynx__sprite_suzy_word(suzy, 0x04u));
+    const int32_t y_origin = lynx__sprite_signed_word(sprite->quadrant_origin_y) -
+        lynx__sprite_signed_word(lynx__sprite_suzy_word(suzy, 0x06u));
+    const int32_t x = x_origin + x_direction * (int32_t)column;
+    const int32_t y = y_origin + y_direction *
+        (int32_t)(first_row + position / width);
+    if (x < 0 || x >= 160 || y < 0 || y >= 102) return true;
+
+    const uint16_t address = (uint16_t)((uint32_t)lynx__sprite_suzy_word(suzy, 0x08u) +
+                                        (uint32_t)y * 80u + (uint32_t)x / 2u);
+    const uint8_t source = sprite->packed_source_latch[(sprite->input_cursor - 1u) & 7u];
+    const uint8_t index = column >= middle ? (uint8_t)(source & 0x0Fu) :
+                                             (uint8_t)(source >> 4);
+    const uint8_t pair = sprite->scb_staging[15u + index / 2u];
+    const uint8_t color = (index & 1u) != 0u ? (uint8_t)(pair & 0x0Fu) :
+                                               (uint8_t)(pair >> 4);
+    const bool low_nibble = ((uint32_t)x & 1u) != 0u;
+    const int32_t next_x = x + x_direction;
+    const bool can_pair = column + 1u < end && next_x >= 0 && next_x < 160 &&
+        (next_x / 2) == (x / 2);
+    operation->address = address;
+    if (can_pair) {
+        const uint8_t next_index = column + 1u >= middle ?
+            (uint8_t)(source & 0x0Fu) : (uint8_t)(source >> 4);
+        const uint8_t next_pair = sprite->scb_staging[15u + next_index / 2u];
+        const uint8_t next = (next_index & 1u) != 0u ?
+            (uint8_t)(next_pair & 0x0Fu) : (uint8_t)(next_pair >> 4);
+        operation->kind = LYNX__SPRITE_GRANT_WRITE;
+        operation->columns = 2u;
+        operation->value = low_nibble ?
+            (uint8_t)(((uint32_t)next << 4) | color) :
+            (uint8_t)(((uint32_t)color << 4) | next);
+    } else {
+        operation->kind = LYNX__SPRITE_GRANT_RMW;
+        operation->value = low_nibble ?
+            (uint8_t)((old_value & 0xF0u) | color) :
+            (uint8_t)(((uint32_t)color << 4) | (old_value & 0x0Fu));
+        operation->old_value = old_value;
+    }
+    return true;
 }
 
 /* Host-side watch and UART output observations are deliberately separate

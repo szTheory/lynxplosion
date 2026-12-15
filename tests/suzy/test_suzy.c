@@ -471,6 +471,14 @@ static void run_suzy_packed_padding_restore(uint32_t profile);
 static void run_suzy_snapshot_field_sensitivity(uint32_t profile);
 static void run_suzy_sprite_cpu_release(uint32_t profile);
 static void run_suzy_video_refresh_sprite_order(uint32_t profile);
+static void run_painter_literal_scale_step(uint32_t profile);
+static void run_painter_literal_flip_controls(uint32_t profile);
+static void run_painter_literal_quadrants(uint32_t profile);
+static void run_painter_literal_clip_edges(uint32_t profile);
+static void run_painter_literal_restore(uint32_t profile, bool later_quadrant);
+static void assert_video_span(const lynx_machine *machine, uint16_t address,
+                              const uint8_t *expected, size_t length,
+                              const char *name);
 
 static int case_tracer(void)
 {
@@ -508,6 +516,23 @@ static int case_tracer(void)
     run_suzy_video_refresh_sprite_order(LYNX_PROFILE_LYNX1);
     run_suzy_video_refresh_sprite_order(LYNX_PROFILE_LYNX2);
     test_timing_policy = LYNX_TIMING_POLICY_LEGACY_FLAT5;
+    return check_failures == 0 ? 0 : 1;
+}
+
+static int case_painter_literal(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
+        run_painter_literal_scale_step(profiles[i]);
+        run_painter_literal_flip_controls(profiles[i]);
+        run_painter_literal_quadrants(profiles[i]);
+        run_painter_literal_clip_edges(profiles[i]);
+        run_painter_literal_restore(profiles[i], false);
+        run_painter_literal_restore(profiles[i], true);
+    }
+    test_timing_policy = previous_policy;
     return check_failures == 0 ? 0 : 1;
 }
 
@@ -777,6 +802,484 @@ cleanup:
     destroy_live_machine(&clipped);
     destroy_live_machine(&restored);
     destroy_live_machine(&live);
+}
+
+static suzy_live_machine load_painter_literal_guest(uint32_t profile,
+                                                    uint8_t control0,
+                                                    int16_t x, int16_t y,
+                                                    uint16_t horizontal_scale,
+                                                    uint16_t vertical_scale,
+                                                    const uint8_t *rows,
+                                                    size_t rows_length)
+{
+    enum { LOAD = 0x0200u, SCB = 0x0300u, ROWS = 0x0320u, WITNESS = 0x03F0u };
+    uint8_t program[256];
+    size_t length = 0u;
+    append(program, &length, 0x78u); /* SEI */
+    (void)emit_write(program, &length, 0xFC08u, 0x00u); /* VIDBAS low */
+    (void)emit_write(program, &length, 0xFC09u, 0x40u); /* VIDBAS high */
+    (void)emit_write(program, &length, 0xFC04u, 0x00u); /* HOFF */
+    (void)emit_write(program, &length, 0xFC05u, 0x00u);
+    (void)emit_write(program, &length, 0xFC06u, 0x00u); /* VOFF */
+    (void)emit_write(program, &length, 0xFC07u, 0x00u);
+    (void)emit_write(program, &length, 0xFC28u, 0x00u); /* HSIZOFF */
+    (void)emit_write(program, &length, 0xFC29u, 0x00u);
+    (void)emit_write(program, &length, 0xFC2Au, 0x00u); /* VSIZOFF */
+    (void)emit_write(program, &length, 0xFC2Bu, 0x00u);
+    (void)emit_write(program, &length, 0xFC10u, (uint8_t)SCB);
+    (void)emit_write(program, &length, 0xFC11u, (uint8_t)(SCB >> 8));
+    (void)emit_write(program, &length, 0xFC90u, 0x01u); /* SUZYBUSEN */
+    (void)emit_write(program, &length, 0xFC92u, 0x20u); /* collision inhibit */
+    (void)emit_write(program, &length, 0xFC91u, 0x01u); /* SPRGO */
+    (void)emit_write(program, &length, 0xFD91u, 0x00u); /* CPUSLEEP */
+    append(program, &length, 0xA9u); append(program, &length, 0xA5u);
+    append(program, &length, 0x8Du); append(program, &length, (uint8_t)WITNESS);
+    append(program, &length, (uint8_t)(WITNESS >> 8));
+    const uint16_t loop = (uint16_t)(LOAD + length);
+    append(program, &length, 0x4Cu);
+    append(program, &length, (uint8_t)loop);
+    append(program, &length, (uint8_t)(loop >> 8));
+
+    suzy_live_machine live = load_guest_program(profile, program, length);
+    if (live.machine != NULL) {
+        const uint8_t scb[] = {
+            control0, 0x90u, 0x00u, 0x00u, 0x00u,
+            (uint8_t)ROWS, (uint8_t)(ROWS >> 8),
+            (uint8_t)x, (uint8_t)((uint16_t)x >> 8),
+            (uint8_t)y, (uint8_t)((uint16_t)y >> 8),
+            (uint8_t)horizontal_scale, (uint8_t)(horizontal_scale >> 8),
+            (uint8_t)vertical_scale, (uint8_t)(vertical_scale >> 8),
+            0x0Au, 0x56u, 0x78u, 0x9Bu, 0xCDu, 0xEFu, 0x12u, 0x34u
+        };
+        memcpy(live.machine->ram + SCB, scb, sizeof scb);
+        if (rows_length <= 256u) memcpy(live.machine->ram + ROWS, rows, rows_length);
+        memset(live.machine->ram + 0x4000u, 0xC7u, 8160u);
+    }
+    return live;
+}
+
+static void run_painter_literal_scale_step(uint32_t profile)
+{
+    static const uint8_t rows[] = {2u, 0x12u, 0u};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    suzy_live_machine live = load_painter_literal_guest(
+        profile, 0xC0u, 1, 2, 0x0180u, 0x0100u, rows, sizeof rows);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        test_timing_policy = previous_policy;
+        return;
+    }
+    uint8_t before[3] = {0u, 0u, 0u};
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x40A0u, before, sizeof before), LYNX_OK);
+    CHECK_NAMED(before[0] == 0xC7u && before[1] == 0xC7u && before[2] == 0xC7u,
+                "sprite.literal.scale-step-sentinels-before");
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(live.machine, 5000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 5000u);
+    uint8_t after[3] = {0u, 0u, 0u};
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x40A0u, after, sizeof after), LYNX_OK);
+    CHECK_NAMED(after[0] == 0xCAu && after[1] == 0x55u,
+                "sprite.literal.scale-step");
+    CHECK_NAMED(after[2] == 0xC7u && after[0] == 0xCAu && after[1] == 0x55u,
+                "sprite.literal.scale-step-neighbor-preservation");
+    uint8_t witness = 0u;
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x03F0u, &witness, 1u), LYNX_OK);
+    CHECK_NAMED(witness == 0xA5u && live.machine->sprite.done_pending != 0u,
+                "sprite.literal.scale-step-cpu-resumes-after-completion");
+    destroy_live_machine(&live);
+
+    live = load_painter_literal_guest(
+        profile, 0xC0u, -1, 2, 0x0180u, 0x0100u, rows, sizeof rows);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        test_timing_policy = previous_policy;
+        return;
+    }
+    static const uint8_t negative_before[] = {0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t negative_after[] = {0x55u, 0xC7u, 0xC7u};
+    assert_video_span(live.machine, 0x40A0u, negative_before,
+                      sizeof negative_before, "sprite.literal.clip-edge-negative-x-before");
+    CHECK_EQ_U64(lynx_advance(live.machine, 5000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 5000u);
+    assert_video_span(live.machine, 0x40A0u, negative_after,
+                      sizeof negative_after, "sprite.literal.clip-edge-negative-x");
+    CHECK_NAMED(live.machine->sprite.done_pending != 0u,
+                "sprite.literal.clip-edge-negative-x-completes");
+    destroy_live_machine(&live);
+    test_timing_policy = previous_policy;
+}
+
+static void assert_video_span(const lynx_machine *machine, uint16_t address,
+                              const uint8_t *expected, size_t length,
+                              const char *name)
+{
+    uint8_t actual[16] = {0u};
+    CHECK(length <= sizeof actual);
+    if (length > sizeof actual) return;
+    CHECK_EQ_U64(lynx_read_memory(machine, address, actual, length), LYNX_OK);
+    CHECK_NAMED(memcmp(actual, expected, length) == 0, name);
+}
+
+static void run_painter_literal_flip_controls(uint32_t profile)
+{
+    static const uint8_t rows[] = {3u, 0x12u, 0x34u, 3u, 0x43u, 0x21u, 0u};
+    static const uint8_t noflip_y19[] =
+        {0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t noflip_y20[] =
+        {0xC7u, 0xC7u, 0xA5u, 0x67u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t noflip_y21[] =
+        {0xC7u, 0xC7u, 0x76u, 0x5Au, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t hflip_y20[] =
+        {0xC7u, 0x65u, 0xA7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t hflip_y21[] =
+        {0xCAu, 0x56u, 0x77u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t vflip_y19[] =
+        {0xC7u, 0xC7u, 0x76u, 0x5Au, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t both_y19[] =
+        {0xCAu, 0x56u, 0x77u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t both_y20[] =
+        {0xC7u, 0x65u, 0xA7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const uint8_t blank_y21[] =
+        {0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+    static const struct {
+        uint8_t control0;
+        const uint8_t *y19;
+        const uint8_t *y20;
+        const uint8_t *y21;
+        const char *name;
+    } cases[] = {
+        {0xC0u, noflip_y19, noflip_y20, noflip_y21, "no-flip"},
+        {0xE0u, noflip_y19, hflip_y20, hflip_y21, "horizontal-flip"},
+        {0xD0u, vflip_y19, noflip_y20, blank_y21, "vertical-flip"},
+        {0xF0u, both_y19, both_y20, blank_y21, "both-flips"}
+    };
+
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        suzy_live_machine live = load_painter_literal_guest(
+            profile, cases[i].control0, 20, 20, 0x0100u, 0x0100u,
+            rows, sizeof rows);
+        if (live.machine == NULL) {
+            destroy_live_machine(&live);
+            continue;
+        }
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(live.machine, 5000u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 5000u);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        CHECK_NAMED(live.machine->sprite.done_pending != 0u,
+                    "sprite.literal.flip-guest-completes");
+        char name[96];
+        (void)snprintf(name, sizeof name, "sprite.literal.%s-pivot-row-above", cases[i].name);
+        assert_video_span(live.machine, (uint16_t)(0x4000u + 19u * 80u + 8u),
+                          cases[i].y19, 8u, name);
+        (void)snprintf(name, sizeof name, "sprite.literal.%s-pivot-row", cases[i].name);
+        assert_video_span(live.machine, (uint16_t)(0x4000u + 20u * 80u + 8u),
+                          cases[i].y20, 8u, name);
+        (void)snprintf(name, sizeof name, "sprite.literal.%s-pivot-row-below", cases[i].name);
+        assert_video_span(live.machine, (uint16_t)(0x4000u + 21u * 80u + 8u),
+                          cases[i].y21, 8u, name);
+        destroy_live_machine(&live);
+    }
+}
+
+static void run_painter_literal_quadrants(uint32_t profile)
+{
+    /* Hand-derived table at H=V=$0100, offsets 0, reference (20,20):
+       Q0 (+x,+y) leaves bottom-right bytes x=22..23/y=21 as $5A;
+       Q1 (-x,+y) leaves bottom-left x=17/y=21 as $C8; Q2 (-x,-y)
+       leaves top-left x=17/y=19 as $CD; Q3 (+x,-y)
+       leaves top-right bytes x=22..23/y=19 as $32.
+       Epyx specifies quadrant changes, flips, nibble order and the $007F
+       default size correction. This guest sets both size offsets to zero,
+       so the literal software interpretation anchors each quadrant at the
+       same signed SCB reference and steps its source pixels in that quadrant's
+       direction. The corners do not overlap and each packed byte preserves
+       the neighboring sentinel nibble. */
+    static const uint8_t rows[] = {
+        3u, 0x12u, 0x34u, 3u, 0x43u, 0x21u, 1u,
+        3u, 0x56u, 0x78u, 3u, 0x87u, 0x65u, 1u,
+        3u, 0x9Au, 0xBCu, 3u, 0xCBu, 0xA9u, 1u,
+        3u, 0xDEu, 0xF0u, 3u, 0x0Fu, 0xEDu, 0u
+    };
+    suzy_live_machine live = load_painter_literal_guest(
+        profile, 0xC0u, 20, 20, 0x0100u, 0x0100u, rows, sizeof rows);
+    if (live.machine == NULL) {
+        destroy_live_machine(&live);
+        return;
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, 10000u);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_NAMED(live.machine->sprite.done_pending != 0u,
+                "sprite.literal.four-quadrant-guest-completes");
+    uint8_t corners[4] = {0u, 0u, 0u, 0u};
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x469Bu, corners, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x4698u, corners + 1u, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x45F8u, corners + 2u, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x45FBu, corners + 3u, 1u), LYNX_OK);
+    CHECK_NAMED(corners[0] == 0x5Au && corners[1] == 0xC8u &&
+                corners[2] == 0xCDu && corners[3] == 0x32u,
+                "sprite.literal.asymmetric-four-quadrant-pixels-and-neighbor-nibbles");
+    destroy_live_machine(&live);
+}
+
+static void run_painter_literal_clip_edges(uint32_t profile)
+{
+    static const uint8_t one_row[] = {2u, 0x12u, 0u};
+    static const uint8_t two_rows[] = {2u, 0x12u, 2u, 0x34u, 0u};
+    static const struct {
+        uint8_t control0;
+        int16_t x, y;
+        const uint8_t *rows;
+        size_t rows_length;
+        uint16_t address;
+        uint8_t expected[4];
+        const char *name;
+    } cases[] = {
+        {0xC0u, 159, 5, one_row, sizeof one_row, 0x41DEu,
+         {0xC7u, 0xCAu, 0xC7u, 0xC7u}, "right"},
+        {0xE0u, 0, 5, one_row, sizeof one_row, 0x4190u,
+         {0xA7u, 0xC7u, 0xC7u, 0xC7u}, "left"},
+        {0xC0u, 5, 101, two_rows, sizeof two_rows, 0x5F92u,
+         {0xCAu, 0x57u, 0xC7u, 0xC7u}, "bottom"},
+        {0xD0u, 5, 0, two_rows, sizeof two_rows, 0x4002u,
+         {0xCAu, 0x57u, 0xC7u, 0xC7u}, "top"}
+    };
+
+    for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+        suzy_live_machine live = load_painter_literal_guest(
+            profile, cases[i].control0, cases[i].x, cases[i].y,
+            0x0100u, 0x0100u, cases[i].rows, cases[i].rows_length);
+        if (live.machine == NULL) {
+            destroy_live_machine(&live);
+            continue;
+        }
+        live.machine->ram[0x5FE0u] = 0xC7u; /* first raw byte below the raster */
+        static const uint8_t untouched[] = {0xC7u, 0xC7u, 0xC7u, 0xC7u};
+        char name[96];
+        (void)snprintf(name, sizeof name, "sprite.literal.clip-edge-%s-sentinels-before",
+                       cases[i].name);
+        assert_video_span(live.machine, cases[i].address, untouched,
+                          sizeof untouched, name);
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(live.machine, 6000u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 6000u);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        (void)snprintf(name, sizeof name, "sprite.literal.clip-edge-%s", cases[i].name);
+        assert_video_span(live.machine, cases[i].address, cases[i].expected,
+                          sizeof cases[i].expected, name);
+        CHECK_NAMED(live.machine->ram[0x5FE0u] == 0xC7u,
+                    "sprite.literal.clip-edge-never-writes-after-raster");
+        destroy_live_machine(&live);
+    }
+}
+
+static void advance_painter_sliced(lynx_machine *machine, uint64_t budget,
+                                   const char *name)
+{
+    static const uint64_t slices[] = {1u, 3u, 7u, 2u, 11u};
+    uint64_t remaining = budget;
+    size_t index = 0u;
+    while (remaining != 0u) {
+        const uint64_t amount = remaining < slices[index %
+            (sizeof slices / sizeof slices[0])] ? remaining :
+            slices[index % (sizeof slices / sizeof slices[0])];
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        const lynx_status status = lynx_advance(machine, amount, &consumed, &stop);
+        CHECK_NAMED(status == LYNX_OK && stop == LYNX_STOP_BUDGET &&
+                    consumed == amount, name);
+        if (status != LYNX_OK || stop != LYNX_STOP_BUDGET || consumed != amount) return;
+        remaining -= amount;
+        index++;
+    }
+}
+
+static void run_painter_literal_restore(uint32_t profile, bool later_quadrant)
+{
+    static const uint8_t partial_rows[] = {2u, 0x12u, 0u};
+    static const uint8_t quadrant_rows[] = {
+        3u, 0x12u, 0x34u, 3u, 0x43u, 0x21u, 1u,
+        3u, 0x56u, 0x78u, 3u, 0x87u, 0x65u, 1u,
+        3u, 0x9Au, 0xBCu, 3u, 0xCBu, 0xA9u, 1u,
+        3u, 0xDEu, 0xF0u, 3u, 0x0Fu, 0xEDu, 0u
+    };
+    const uint8_t *rows = later_quadrant ? quadrant_rows : partial_rows;
+    const size_t rows_length = later_quadrant ? sizeof quadrant_rows :
+                                                sizeof partial_rows;
+    suzy_live_machine source = load_painter_literal_guest(
+        profile, 0xC0u, later_quadrant ? 20 : 1, later_quadrant ? 20 : 2,
+        0x0100u, 0x0100u, rows, rows_length);
+    if (source.machine == NULL) {
+        destroy_live_machine(&source);
+        return;
+    }
+
+    bool found = false;
+    for (uint32_t step = 0u; step < 10000u && !found; step++) {
+        const lynx__sprite_state *sprite = &source.machine->sprite;
+        if (later_quadrant) {
+            found = sprite->quadrant == 1u && sprite->phase == 2u &&
+                    sprite->grant_kind == 1u &&
+                    source.machine->guest_ticks > sprite->grant_start_tick;
+        } else {
+            found = sprite->phase == 4u && sprite->grant_kind ==
+                        LYNX__SPRITE_GRANT_RMW &&
+                    source.machine->guest_ticks > sprite->grant_start_tick &&
+                    source.machine->guest_ticks < sprite->grant_release_tick &&
+                    source.machine->ram[sprite->grant_addr] == sprite->grant_data;
+        }
+        if (!found) {
+            uint64_t consumed = 0u;
+            lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(source.machine, 1u, &consumed, &stop), LYNX_OK);
+            CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+            CHECK_EQ_U64(consumed, 1u);
+        }
+    }
+    CHECK_NAMED(found, later_quadrant ?
+                "sprite.literal.snapshot-reaches-later-quadrant-read" :
+                "sprite.literal.snapshot-reaches-committed-partial-write");
+    if (!found) {
+        destroy_live_machine(&source);
+        return;
+    }
+    if (!later_quadrant) {
+        const lynx__sprite_state *sprite = &source.machine->sprite;
+        CHECK_NAMED(sprite->grant_data == 0xCAu &&
+                    ((sprite->grant_data ^ sprite->read_latch) & 0xF0u) == 0u &&
+                    ((sprite->grant_data ^ sprite->read_latch) & 0x0Fu) != 0u,
+                    "sprite.literal.snapshot-partial-write-preserves-committed-neighbor");
+    }
+
+    size_t snapshot_size = 0u;
+    uint8_t *snapshot = save_snapshot_blob(source.machine, &snapshot_size);
+    CHECK_NAMED(snapshot != NULL &&
+                snapshot_size == LYNX__SNAPSHOT_HEADER_LEN +
+                                 LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN,
+                "sprite.literal.snapshot-format-10-fixed-record");
+    if (snapshot == NULL) {
+        destroy_live_machine(&source);
+        return;
+    }
+
+    suzy_live_machine restored = load_painter_literal_guest(
+        profile, 0xC0u, later_quadrant ? 20 : 1, later_quadrant ? 20 : 2,
+        0x0100u, 0x0100u, rows, rows_length);
+    suzy_live_machine watched = load_painter_literal_guest(
+        profile, 0xC0u, later_quadrant ? 20 : 1, later_quadrant ? 20 : 2,
+        0x0100u, 0x0100u, rows, rows_length);
+    if (restored.machine == NULL || watched.machine == NULL) {
+        destroy_live_machine(&watched);
+        destroy_live_machine(&restored);
+        free(snapshot);
+        destroy_live_machine(&source);
+        return;
+    }
+    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, snapshot_size), LYNX_OK);
+    CHECK_EQ_U64(lynx_snapshot_restore(watched.machine, snapshot, snapshot_size), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(watched.machine, 0x03F0u, 1u), LYNX_OK);
+    compare_public_snapshot_observations(source.machine, restored.machine,
+        later_quadrant ? "sprite.literal.snapshot-quadrant-read-restores" :
+                         "sprite.literal.snapshot-partial-write-restores");
+    compare_public_snapshot_observations(source.machine, watched.machine,
+                                         "sprite.literal.snapshot-watched-restores");
+
+    /* Repaired-checksum mutations exercise reachable painter state. Rejected
+       data must leave the restored target and caller bytes untouched. */
+    const size_t record = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_OFFSET;
+    uint8_t *mutant = malloc(snapshot_size);
+    uint8_t *caller_before = malloc(snapshot_size);
+    uint8_t *target_before = save_snapshot_blob(restored.machine, &snapshot_size);
+    CHECK(mutant != NULL && caller_before != NULL && target_before != NULL);
+    if (mutant != NULL && caller_before != NULL && target_before != NULL) {
+        const struct { size_t offset; uint8_t value; const char *name; } cases[] = {
+            {record + 159u, 0u, "unreachable-pending-operation"},
+            {record + 120u, (uint8_t)(snapshot[record + 120u] ^ 1u),
+             "forged-literal-palette"}
+        };
+        for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
+            memcpy(mutant, snapshot, snapshot_size);
+            mutant[cases[i].offset] = cases[i].value;
+            rehash_snapshot_payload(mutant);
+            memcpy(caller_before, mutant, snapshot_size);
+            const lynx_status status = lynx_snapshot_restore(
+                restored.machine, mutant, snapshot_size);
+            char assertion[112];
+            (void)snprintf(assertion, sizeof assertion,
+                           "sprite.literal.snapshot-refuses-%s-profile-%u-atomically",
+                           cases[i].name, profile);
+            CHECK_NAMED(status == LYNX_ERR_SNAPSHOT_INVALID &&
+                        memcmp(caller_before, mutant, snapshot_size) == 0,
+                        assertion);
+            size_t after_size = 0u;
+            uint8_t *after = save_snapshot_blob(restored.machine, &after_size);
+            CHECK_NAMED(after != NULL && after_size == snapshot_size &&
+                        memcmp(target_before, after, snapshot_size) == 0,
+                        assertion);
+            free(after);
+            compare_public_snapshot_observations(source.machine, restored.machine,
+                                                  assertion);
+        }
+    }
+    free(target_before);
+    free(caller_before);
+    free(mutant);
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(source.machine, 37u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 37u);
+    CHECK_EQ_U64(lynx_advance(restored.machine, 37u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 37u);
+    advance_painter_sliced(watched.machine, 37u,
+                           "sprite.literal.snapshot-sliced-common-tick");
+    compare_public_snapshot_observations(source.machine, restored.machine,
+                                         "sprite.literal.snapshot-common-tick-coarse");
+    compare_public_snapshot_observations(source.machine, watched.machine,
+                                         "sprite.literal.snapshot-common-tick-sliced");
+
+    uint64_t watch_consumed = 0u;
+    CHECK_EQ_U64(lynx_advance(watched.machine, 10000u, &watch_consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK(watch_consumed > 0u && watch_consumed < 10000u);
+    CHECK_EQ_U64(lynx_advance(source.machine, watch_consumed, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, watch_consumed);
+    advance_painter_sliced(restored.machine, watch_consumed,
+                           "sprite.literal.snapshot-sliced-completion");
+    compare_public_snapshot_observations(source.machine, restored.machine,
+                                         "sprite.literal.snapshot-coarse-completion");
+    compare_public_snapshot_observations(source.machine, watched.machine,
+                                         "sprite.literal.snapshot-watched-completion");
+    lynx_watch_event event;
+    memset(&event, 0, sizeof event);
+    CHECK_EQ_U64(lynx_watch_get(watched.machine, &event), LYNX_OK);
+    CHECK_NAMED(event.hit == 1u && event.address == 0x03F0u &&
+                event.value == 0xA5u && event.return_tick == event.hit_tick + 1u,
+                "sprite.literal.snapshot-watched-completion-boundary");
+    uint8_t witness = 0u;
+    CHECK_EQ_U64(lynx_read_memory(source.machine, 0x03F0u, &witness, 1u), LYNX_OK);
+    CHECK_NAMED(witness == 0xA5u && source.machine->sprite.done_pending != 0u &&
+                restored.machine->sprite.done_pending != 0u &&
+                watched.machine->sprite.done_pending != 0u,
+                "sprite.literal.snapshot-all-resumes-complete-guest");
+
+    destroy_live_machine(&watched);
+    destroy_live_machine(&restored);
+    free(snapshot);
+    destroy_live_machine(&source);
 }
 
 typedef struct suzy_snapshot_probe {
@@ -4759,6 +5262,7 @@ int main(int argc, char **argv)
         phase9_selected = argv[1] + 13u;
     }
     if (strcmp(argv[1], "tracer") != 0 && strcmp(argv[1], "snapshot_tracer") != 0 &&
+        strcmp(argv[1], "painter_literal") != 0 &&
         strcmp(argv[1], "arithmetic") != 0 && strcmp(argv[1], "flags") != 0 &&
         strcmp(argv[1], "registers") != 0 && strcmp(argv[1], "lifecycle") != 0 &&
         strcmp(argv[1], "snapshot_refusal") != 0 && strcmp(argv[1], "fault_decoder") != 0 &&
@@ -4775,6 +5279,8 @@ int main(int argc, char **argv)
     int result = 0;
     if (strcmp(argv[1], "snapshot_tracer") == 0)
         result = case_snapshot_tracer();
+    else if (strcmp(argv[1], "painter_literal") == 0)
+        result = case_painter_literal();
     else if (strcmp(argv[1], "arithmetic") == 0)
         result = case_arithmetic();
     else if (strcmp(argv[1], "flags") == 0) result = case_flags();

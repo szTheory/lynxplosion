@@ -494,9 +494,29 @@ static uint8_t sprite_expected_scb_length(uint8_t control1)
     return length;
 }
 
+static int sprite_paint_grant_matches(const lynx__sprite_state *s,
+                                      const lynx__suzy_state *suzy,
+                                      const uint8_t *ram, bool write_grant)
+{
+    const uint32_t columns = write_grant ? 2u : 1u;
+    if (s->stretch_accumulator < 0 ||
+        (uint32_t)s->stretch_accumulator > UINT32_MAX - columns) return 0;
+    lynx__sprite_paint_operation operation;
+    const uint32_t remaining = (uint32_t)s->stretch_accumulator + columns;
+    if (!lynx__sprite_literal_operation(s, suzy, remaining,
+                                        write_grant ? 0u : s->read_latch,
+                                        &operation)) return 0;
+    const uint8_t expected_kind = write_grant ? LYNX__SPRITE_GRANT_WRITE :
+                                                LYNX__SPRITE_GRANT_RMW;
+    return operation.kind == expected_kind && operation.columns == columns &&
+           operation.address == s->grant_addr && operation.value == s->grant_data &&
+           operation.old_value == (write_grant ? 0u : s->read_latch) &&
+           ram[s->grant_addr] == operation.value;
+}
+
 static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
                               int irq_pending, const uint8_t *wire,
-                              const uint8_t *ram)
+                              const uint8_t *ram, const lynx__suzy_state *suzy)
 {
     const bool read_grant = s->grant_kind == 1u;
     const bool column_grant = s->grant_kind == 2u;
@@ -504,6 +524,8 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
     const bool rmw_grant = s->grant_kind == LYNX__SPRITE_GRANT_RMW;
     const bool paint_grant = write_grant || rmw_grant;
     const bool grant_active = s->grant_kind != 0u;
+    const bool painter_state = s->busy != 0u && s->phase >= 2u &&
+                               lynx__sprite_literal_painter(s);
     const uint8_t expected_scb_length = sprite_expected_scb_length(s->scb_staging[1]);
     const uint64_t grant_ticks = column_grant ? 1u :
         (rmw_grant ? 2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS);
@@ -519,16 +541,13 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
          (s->scb_length < 5u ||
           s->scb_length > LYNX__SUZY_SPRITE_SCB_BYTES)) ||
         s->row_source_length > 254u ||
-        s->destination != 0u || s->collision != 0u || s->depository != 0u ||
+        s->collision != 0u || s->depository != 0u ||
         s->horizontal_accumulator < 0 || s->horizontal_accumulator > 255 ||
         s->vertical_accumulator < 0 || s->vertical_accumulator > 255 ||
         s->stretch_accumulator < 0 || s->tilt_accumulator != 0 ||
         s->row_repeat_count > 256u ||
-        s->pending_pixel_value != 0u || s->collision_data != 0u ||
-        s->collision_mask != 0u || s->pending_pixel_address != 0u ||
-        s->pending_collision_address != 0u || s->quadrant_origin_x != 0u ||
-        s->quadrant_origin_y != 0u ||
-        !bytes_zero(s->pens, sizeof s->pens) ||
+        s->collision_data != 0u || s->collision_mask != 0u ||
+        s->pending_collision_address != 0u ||
         !bytes_zero(s->output_latch, sizeof s->output_latch) ||
         (s->cpu_sleeping != 0u && (s->busy == 0u || s->bus_enabled == 0u ||
                                    irq_pending || s->done_pending != 0u)) ||
@@ -536,6 +555,20 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         !bytes_zero(wire + S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES,
                     S_PENS - (S_SCB_STAGING + LYNX__SUZY_SPRITE_SCB_BYTES)) ||
         (s->bit_count < 32u && (s->decoder_shift >> s->bit_count) != 0u)) {
+        return 0;
+    }
+    if (painter_state) {
+        for (uint8_t index = 0u; index < 16u; index++) {
+            const uint8_t pair = s->scb_staging[15u + index / 2u];
+            const uint8_t expected_pen = (index & 1u) != 0u ?
+                (uint8_t)(pair & 0x0Fu) : (uint8_t)(pair >> 4);
+            if (s->pens[index] != expected_pen) return 0;
+        }
+        if (s->quadrant_origin_x != (uint16_t)s->x ||
+            s->quadrant_origin_y != (uint16_t)s->y) return 0;
+    } else if (s->destination != 0u || s->pending_pixel_value != 0u ||
+               s->pending_pixel_address != 0u || s->quadrant_origin_x != 0u ||
+               s->quadrant_origin_y != 0u || !bytes_zero(s->pens, sizeof s->pens)) {
         return 0;
     }
     if (s->busy != 0u) {
@@ -590,9 +623,13 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         if (column_grant && (s->grant_addr != 0u || s->grant_data != 0u ||
                              s->read_latch != 0u || s->phase != 4u)) return 0;
         if (paint_grant &&
-            (!lynx__sprite_literal_background(s) || s->phase != 4u ||
+            (!painter_state || s->phase != 4u ||
              s->input_cursor == 0u || s->row == 0u || s->row_repeat_count == 0u ||
+             s->destination != s->grant_addr ||
+             s->pending_pixel_address != s->grant_addr ||
+             s->pending_pixel_value != s->grant_data ||
              s->grant_data != ram[s->grant_addr] ||
+             !sprite_paint_grant_matches(s, suzy, ram, write_grant) ||
              (write_grant && s->read_latch != 0u) ||
              (rmw_grant && ((s->grant_data ^ s->read_latch) & 0xF0u) != 0u &&
               ((s->grant_data ^ s->read_latch) & 0x0Fu) != 0u))) return 0;
@@ -1486,7 +1523,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
             sprite_snapshot_read(&sprite_cand, sprite_record);
             const int irq_pending = timer_cand.pending != 0u || uart_cand.irq != 0u;
             if (!sprite_state_valid(&sprite_cand, ticks, irq_pending, sprite_record,
-                                    payload + P_RAM)) {
+                                    payload + P_RAM, &suzy_cand)) {
                 return LYNX_ERR_SNAPSHOT_INVALID;
             }
         } else if (expected_format == LYNX__SNAPSHOT_FORMAT_SUZY) {

@@ -270,6 +270,7 @@ suzy.fault.snapshot	suzy
 suzy.fault.wait	suzy
 suzy.flags	suzy
 suzy.lifecycle	suzy
+suzy.painter.literal	suzy
 suzy.registers	suzy
 suzy.snapshot_refusal	suzy
 suzy.snapshot_tracer	suzy
