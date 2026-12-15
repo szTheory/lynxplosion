@@ -272,7 +272,7 @@ typedef struct lynx__sprite_state {
     uint16_t quadrant_origin_x, quadrant_origin_y;
     uint16_t row_repeat_count, row_source_length;
     uint8_t sprinit, latched_mode_bits;
-    uint8_t row_end_seen, reserved;
+    uint8_t row_end_seen, reserved; /* row_end_seen is a decoder flag byte */
 } lynx__sprite_state;
 
 enum {
@@ -283,19 +283,28 @@ enum {
     LYNX__SPRITE_GRANT_RMW = 4u
 };
 
-static inline bool lynx__sprite_literal_painter(const lynx__sprite_state *sprite)
+enum {
+    LYNX__SPRITE_DECODER_ROW_END = 0x01u,
+    LYNX__SPRITE_DECODER_LITERAL_PACKET = 0x02u,
+    LYNX__SPRITE_DECODER_REPEAT_PACKET = 0x04u
+};
+
+static inline bool lynx__sprite_painter(const lynx__sprite_state *sprite)
 {
     const uint8_t type = (uint8_t)(sprite->scb_staging[0] & 0x07u);
-    const uint8_t reload = (uint8_t)((sprite->scb_staging[1] >> 4) & 0x03u);
-    /* The shared first painter handles 4-bpp literal REHV backgrounds.
-       Other operation types remain fetch-only until their own priced path is
-       implemented. */
-    return (sprite->scb_staging[0] & 0xC0u) == 0xC0u &&
-           (sprite->scb_staging[1] & 0x80u) != 0u && reload == 1u &&
-           (sprite->scb_staging[1] & 0x08u) == 0u &&
-           (type == 1u || (type == 0u &&
+    return type == 1u || (type == 0u &&
              (sprite->collision_inhibit != 0u ||
-              (sprite->scb_staging[2] & 0x80u) != 0u)));
+              (sprite->scb_staging[2] & 0x80u) != 0u));
+}
+
+static inline uint8_t lynx__sprite_palette_offset(uint8_t control1)
+{
+    const uint8_t reload = (uint8_t)((control1 >> 4) & 0x03u);
+    uint8_t offset = LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES;
+    if (reload >= 1u) offset = (uint8_t)(offset + 4u);
+    if (reload >= 2u) offset = (uint8_t)(offset + 2u);
+    if (reload >= 3u) offset = (uint8_t)(offset + 2u);
+    return offset;
 }
 
 typedef struct lynx__sprite_paint_operation {
@@ -318,9 +327,9 @@ static inline uint16_t lynx__sprite_suzy_word(const lynx__suzy_state *suzy,
                       ((uint16_t)suzy->registers[(uint8_t)(index + 1u)] << 8));
 }
 
-/* Pure literal-pixel calculation shared by grant issuance and format-10
-   reachability checks. `remaining` is the work count before this operation. */
-static inline bool lynx__sprite_literal_operation(
+/* Pure pixel calculation shared by grant issuance and format-10 reachability
+   checks. `remaining` is the work count before this operation. */
+static inline bool lynx__sprite_pixel_operation(
     const lynx__sprite_state *sprite, const lynx__suzy_state *suzy,
     uint32_t remaining, uint8_t old_value,
     lynx__sprite_paint_operation *operation)
@@ -330,21 +339,31 @@ static inline bool lynx__sprite_literal_operation(
     operation->address = 0u;
     operation->value = 0u;
     operation->old_value = 0u;
-    if (sprite->input_cursor == 0u || sprite->row == 0u) return false;
+    if (sprite->row == 0u) return false;
 
+    const bool packed = (sprite->scb_staging[1] & 0x80u) == 0u;
     const uint32_t scale = sprite->horizontal_scale;
-    const uint32_t pen = ((uint32_t)sprite->input_cursor - 1u) * 2u;
-    const uint32_t first = (pen * scale) >> 8;
-    const uint32_t middle = ((pen + 1u) * scale) >> 8;
-    const uint32_t end = ((pen + 2u) * scale) >> 8;
+    uint32_t first = 0u;
+    uint32_t middle = 0u;
+    uint32_t end = 0u;
+    uint32_t packed_first_index = 0u;
+    if (packed) {
+        if (sprite->output_cursor == 0u || sprite->column < sprite->output_cursor)
+            return false;
+        packed_first_index = (uint32_t)sprite->column - sprite->output_cursor;
+        first = (packed_first_index * scale) >> 8;
+        end = ((packed_first_index + sprite->output_cursor) * scale) >> 8;
+    } else {
+        if (sprite->input_cursor == 0u) return false;
+        const uint32_t pen = ((uint32_t)sprite->input_cursor - 1u) * 2u;
+        first = (pen * scale) >> 8;
+        middle = ((pen + 1u) * scale) >> 8;
+        end = ((pen + 2u) * scale) >> 8;
+    }
     const uint32_t width = end - first;
-    const uint32_t area = width * sprite->row_repeat_count;
-    if (width == 0u || remaining > area) return false;
+    if (width == 0u || remaining > width) return false;
 
-    const uint32_t position = area - remaining;
-    const uint32_t column = first + position % width;
-    const uint32_t first_row = (((uint32_t)sprite->row - 1u) *
-                                sprite->vertical_scale) >> 8;
+    const uint32_t column = first + width - remaining;
     const uint8_t control0 = sprite->scb_staging[0];
     const bool quadrant_left = sprite->quadrant == 1u || sprite->quadrant == 2u;
     const bool quadrant_up = sprite->quadrant >= 2u;
@@ -354,30 +373,61 @@ static inline bool lynx__sprite_literal_operation(
         lynx__sprite_signed_word(lynx__sprite_suzy_word(suzy, 0x04u));
     const int32_t y_origin = lynx__sprite_signed_word(sprite->quadrant_origin_y) -
         lynx__sprite_signed_word(lynx__sprite_suzy_word(suzy, 0x06u));
-    const int32_t x = x_origin + x_direction * (int32_t)column;
-    const int32_t y = y_origin + y_direction *
-        (int32_t)(first_row + position / width);
+    const uint16_t tilt_raw = (uint16_t)sprite->tilt_accumulator;
+    int32_t tilt_pixels = (int32_t)(tilt_raw >> 8);
+    if (tilt_pixels >= 128) tilt_pixels -= 256;
+    const int32_t x = x_origin + tilt_pixels + x_direction * (int32_t)column;
+    const int32_t y = y_origin + y_direction * (int32_t)(sprite->row - 1u);
     if (x < 0 || x >= 160 || y < 0 || y >= 102) return true;
 
     const uint16_t address = (uint16_t)((uint32_t)lynx__sprite_suzy_word(suzy, 0x08u) +
                                         (uint32_t)y * 80u + (uint32_t)x / 2u);
-    const uint8_t source = sprite->packed_source_latch[(sprite->input_cursor - 1u) & 7u];
-    const uint8_t index = column >= middle ? (uint8_t)(source & 0x0Fu) :
-                                             (uint8_t)(source >> 4);
-    const uint8_t pair = sprite->scb_staging[15u + index / 2u];
-    const uint8_t color = (index & 1u) != 0u ? (uint8_t)(pair & 0x0Fu) :
-                                               (uint8_t)(pair >> 4);
+    const uint8_t source = packed ? 0u :
+        sprite->packed_source_latch[(sprite->input_cursor - 1u) & 7u];
+    uint8_t index = 0u;
+    if (packed) {
+        for (uint8_t pen_index = 0u; pen_index < sprite->output_cursor; pen_index++) {
+            const uint32_t source_pen = packed_first_index + pen_index;
+            const uint32_t pen_first = (source_pen * scale) >> 8;
+            const uint32_t pen_end = ((source_pen + 1u) * scale) >> 8;
+            if (column >= pen_first && column < pen_end) {
+                const uint8_t packed_pens = sprite->output_latch[pen_index / 2u];
+                index = (pen_index & 1u) != 0u ?
+                    (uint8_t)(packed_pens & 0x0Fu) :
+                    (uint8_t)(packed_pens >> 4);
+                break;
+            }
+        }
+    } else {
+        index = column >= middle ? (uint8_t)(source & 0x0Fu) :
+                                   (uint8_t)(source >> 4);
+    }
+    const uint8_t color = sprite->pens[index];
     const bool low_nibble = ((uint32_t)x & 1u) != 0u;
     const int32_t next_x = x + x_direction;
     const bool can_pair = column + 1u < end && next_x >= 0 && next_x < 160 &&
         (next_x / 2) == (x / 2);
     operation->address = address;
     if (can_pair) {
-        const uint8_t next_index = column + 1u >= middle ?
-            (uint8_t)(source & 0x0Fu) : (uint8_t)(source >> 4);
-        const uint8_t next_pair = sprite->scb_staging[15u + next_index / 2u];
-        const uint8_t next = (next_index & 1u) != 0u ?
-            (uint8_t)(next_pair & 0x0Fu) : (uint8_t)(next_pair >> 4);
+        uint8_t next_index = 0u;
+        if (packed) {
+            for (uint8_t pen_index = 0u; pen_index < sprite->output_cursor; pen_index++) {
+                const uint32_t source_pen = packed_first_index + pen_index;
+                const uint32_t pen_first = (source_pen * scale) >> 8;
+                const uint32_t pen_end = ((source_pen + 1u) * scale) >> 8;
+                if (column + 1u >= pen_first && column + 1u < pen_end) {
+                    const uint8_t packed_pens = sprite->output_latch[pen_index / 2u];
+                    next_index = (pen_index & 1u) != 0u ?
+                        (uint8_t)(packed_pens & 0x0Fu) :
+                        (uint8_t)(packed_pens >> 4);
+                    break;
+                }
+            }
+        } else {
+            next_index = column + 1u >= middle ?
+                (uint8_t)(source & 0x0Fu) : (uint8_t)(source >> 4);
+        }
+        const uint8_t next = sprite->pens[next_index];
         operation->kind = LYNX__SPRITE_GRANT_WRITE;
         operation->columns = 2u;
         operation->value = low_nibble ?

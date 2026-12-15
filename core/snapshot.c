@@ -503,7 +503,7 @@ static int sprite_paint_grant_matches(const lynx__sprite_state *s,
         (uint32_t)s->stretch_accumulator > UINT32_MAX - columns) return 0;
     lynx__sprite_paint_operation operation;
     const uint32_t remaining = (uint32_t)s->stretch_accumulator + columns;
-    if (!lynx__sprite_literal_operation(s, suzy, remaining,
+    if (!lynx__sprite_pixel_operation(s, suzy, remaining,
                                         write_grant ? 0u : s->read_latch,
                                         &operation)) return 0;
     const uint8_t expected_kind = write_grant ? LYNX__SPRITE_GRANT_WRITE :
@@ -512,6 +512,58 @@ static int sprite_paint_grant_matches(const lynx__sprite_state *s,
            operation.address == s->grant_addr && operation.value == s->grant_data &&
            operation.old_value == (write_grant ? 0u : s->read_latch) &&
            ram[s->grant_addr] == operation.value;
+}
+
+static uint8_t sprite_output_index(const lynx__sprite_state *s, uint8_t index)
+{
+    const uint8_t pair = s->output_latch[index / 2u];
+    return (index & 1u) != 0u ? (uint8_t)(pair & 0x0Fu) :
+                               (uint8_t)(pair >> 4);
+}
+
+static int sprite_packed_output_valid(const lynx__sprite_state *s)
+{
+    const uint8_t flags = s->row_end_seen;
+    const uint8_t bpp = (uint8_t)(((s->scb_staging[0] >> 6) & 0x03u) + 1u);
+    const bool row_end = (flags & LYNX__SPRITE_DECODER_ROW_END) != 0u;
+    const bool literal_packet =
+        (flags & LYNX__SPRITE_DECODER_LITERAL_PACKET) != 0u;
+    const bool repeat_packet =
+        (flags & LYNX__SPRITE_DECODER_REPEAT_PACKET) != 0u;
+    const uint8_t mask = (uint8_t)((1u << bpp) - 1u);
+    if ((flags & (uint8_t)~0x07u) != 0u ||
+        (literal_packet && repeat_packet)) return 0;
+    if (row_end) {
+        return !literal_packet && !repeat_packet && s->bit_count == 0u &&
+               s->output_cursor == 0u && s->output_length == 0u &&
+               bytes_zero(s->output_latch, sizeof s->output_latch);
+    }
+    if (!literal_packet && !repeat_packet) {
+        return s->output_cursor == 0u && s->output_length == 0u &&
+               bytes_zero(s->output_latch, sizeof s->output_latch);
+    }
+    if (literal_packet) {
+        if (s->output_length > 64u || s->output_length % bpp != 0u ||
+            (s->output_cursor == 0u && s->output_length == 0u)) return 0;
+    } else {
+        if (s->output_cursor == 0u ||
+            (s->output_length != 0u && s->output_length != bpp)) return 0;
+        if (s->output_length == bpp &&
+            !bytes_zero(s->output_latch, sizeof s->output_latch)) return 0;
+    }
+    for (uint8_t index = 0u; index < 16u; index++) {
+        const uint8_t pen = sprite_output_index(s, index);
+        if (index < s->output_cursor) {
+            if (pen > mask) return 0;
+            if (repeat_packet && index != 0u &&
+                pen != sprite_output_index(s, 0u)) return 0;
+        } else if (pen != 0u) {
+            return 0;
+        }
+    }
+    if (repeat_packet && s->output_length == 0u && s->output_cursor == 0u)
+        return 0;
+    return 1;
 }
 
 static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
@@ -525,7 +577,7 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
     const bool paint_grant = write_grant || rmw_grant;
     const bool grant_active = s->grant_kind != 0u;
     const bool painter_state = s->busy != 0u && s->phase >= 2u &&
-                               lynx__sprite_literal_painter(s);
+                               lynx__sprite_painter(s);
     const uint8_t expected_scb_length = sprite_expected_scb_length(s->scb_staging[1]);
     const uint64_t grant_ticks = column_grant ? 1u :
         (rmw_grant ? 2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS);
@@ -534,7 +586,10 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         s->grant_kind > LYNX__SPRITE_GRANT_RMW || s->phase > 4u || s->scb_length > 32u ||
         s->scb_cursor > s->scb_length || s->quadrant > 4u || s->bit_count > 31u ||
         s->input_cursor > s->input_length || s->output_cursor > 16u ||
-        s->output_length > 64u || s->row_end_seen > 1u || s->reserved != 0u ||
+        s->output_length > 64u ||
+        (painter_state && (s->scb_staging[1] & 0x80u) == 0u ?
+            !sprite_packed_output_valid(s) : s->row_end_seen > 1u) ||
+        s->reserved != 0u ||
         s->pending_operation > LYNX__SPRITE_GRANT_RMW ||
         (s->latched_mode_bits & (uint8_t)~0x14u) != 0u ||
         (s->scb_length != 0u &&
@@ -544,11 +599,14 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         s->collision != 0u || s->depository != 0u ||
         s->horizontal_accumulator < 0 || s->horizontal_accumulator > 255 ||
         s->vertical_accumulator < 0 || s->vertical_accumulator > 255 ||
-        s->stretch_accumulator < 0 || s->tilt_accumulator != 0 ||
+        s->stretch_accumulator < 0 || s->tilt_accumulator < 0 ||
+        s->tilt_accumulator > UINT16_MAX ||
+        (!painter_state && s->tilt_accumulator != 0) ||
         s->row_repeat_count > 256u ||
         s->collision_data != 0u || s->collision_mask != 0u ||
         s->pending_collision_address != 0u ||
-        !bytes_zero(s->output_latch, sizeof s->output_latch) ||
+        ((painter_state && (s->scb_staging[1] & 0x80u) == 0u) ? 0 :
+         !bytes_zero(s->output_latch, sizeof s->output_latch)) ||
         (s->cpu_sleeping != 0u && (s->busy == 0u || s->bus_enabled == 0u ||
                                    irq_pending || s->done_pending != 0u)) ||
         wire[S_RESERVED + 1u] != 0u ||
@@ -558,11 +616,16 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         return 0;
     }
     if (painter_state) {
+        const uint8_t palette_offset = lynx__sprite_palette_offset(
+            s->scb_staging[1]);
         for (uint8_t index = 0u; index < 16u; index++) {
-            const uint8_t pair = s->scb_staging[15u + index / 2u];
-            const uint8_t expected_pen = (index & 1u) != 0u ?
-                (uint8_t)(pair & 0x0Fu) : (uint8_t)(pair >> 4);
-            if (s->pens[index] != expected_pen) return 0;
+            if (s->pens[index] > 0x0Fu) return 0;
+            if ((s->scb_staging[1] & 0x08u) == 0u) {
+                const uint8_t pair = s->scb_staging[palette_offset + index / 2u];
+                const uint8_t expected_pen = (index & 1u) != 0u ?
+                    (uint8_t)(pair & 0x0Fu) : (uint8_t)(pair >> 4);
+                if (s->pens[index] != expected_pen) return 0;
+            }
         }
         if (s->quadrant_origin_x != (uint16_t)s->x ||
             s->quadrant_origin_y != (uint16_t)s->y) return 0;
@@ -600,9 +663,13 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         } else {
             /* A new byte is requested only once fewer than five header bits
                remain. Column work may suspend decoding just after a header
-               and at least one payload bit were consumed from that refill. */
-            if (s->bit_count > (s->phase == 3u ? 4u : 6u)) return 0;
-            if (s->row_end_seen != 0u &&
+               and at least one payload bit were consumed from that refill.
+               Packed painter queues can retain seven trailing marker/pad bits
+               after completing a one- to four-bit pen. */
+            const uint8_t max_buffered_bits = painter_state && s->phase == 4u ?
+                7u : (s->phase == 3u ? 4u : 6u);
+            if (s->bit_count > max_buffered_bits) return 0;
+            if ((s->row_end_seen & LYNX__SPRITE_DECODER_ROW_END) != 0u &&
                 (s->phase != 3u || s->bit_count != 0u || s->output_cursor != 0u ||
                  s->output_length != 0u || s->stretch_accumulator != 0)) return 0;
         }
