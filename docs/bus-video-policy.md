@@ -116,7 +116,7 @@ Sources for the group schedule, instruction stream and normal color mode.
 ## SUZY1
 
 `SUZY1` keeps the `VIDEO_POLICY2` display, DISPCTL and CPU page-mode rules.
-It adds a fourth exclusive bus master for sprite fetch. One raw-RAM byte
+It adds a fourth exclusive bus master for sprite fetch and paint. One raw-RAM byte
 micro-operation holds the bus for five guest ticks, matching the core's
 existing five-tick RAM-cycle price. Video, Refresh, CPU and sprite work keep
 their declared priority. An in-flight grant holds its interval to release;
@@ -127,23 +127,29 @@ The sprite continuation stages the 11-byte SCB prefix, then reads the optional
 of 0 ends the sprite image, 1 advances the quadrant, and values 2–255 describe
 the next source-row address and its 1–254 bytes. Raw reads use the 16-bit RAM
 address directly, including addresses numerically in the CPU MMIO range, and
-wrap at `$FFFF`. A repeated SCB pointer cannot run forever: the current policy
-ends the sprite run after 4096 total raw-read and scaled-column steps and
-latches done.
+wrap at `$FFFF`. The current policy ends a sprite run after 4096 grant steps
+and latches done. The ceiling bounds cyclic chains and large scaled rows.
 
 The source describes horizontal and vertical size as 8.8 fixed point, with
 `$0100` representing one destination unit. Literal rows derive source pixels
 from bytes and bits per pixel; packed rows use their packet type and count.
 For scheduling, each decoded pixel contributes `horizontal size` columns and
 each source row contributes the integer repeat count from the vertical size
-accumulator. This path does not paint pixels or touch the video buffer. Each
-raw byte costs 5 guest ticks and each accounted destination column costs 1
-guest tick. Both prices are positive, and each interval is a non-preemptive
-sprite grant; the 4096-step ceiling bounds cyclic and maximal-scale guest data.
-These costs and the ceiling are explicit unverified software policy choices,
-not hardware timing measurements. The Epyx sprite chapter documents the SCB,
-row, packet and 8.8 scale fields, but not this scheduler price sequence
-([Sprite/Collision](https://www.monlynx.de/lynx/lynx6.html)).
+accumulator. The supported paint slice handles forward 4-bpp literal
+background non-colliding sprites in their first quadrant with explicit
+size and pen reload, zero hardware size offsets and ever-on disabled.
+It maps pens through the staged SCB palette, clips against 160 by 102 pixels,
+and writes packed nibbles through the raw 16-bit RAM address at `VIDBAS`.
+An aligned pair from the current source byte takes a five-tick write grant.
+A single nibble takes a ten-tick read-modify-write grant and preserves its
+neighbor. The operation commits at grant start and the interval stays reserved
+through its exclusive release. Other sprite modes and clipped columns use the
+one-tick column accounting path. Collision, later quadrants, flips, stretch,
+tilt and general painting remain Phase 10 work.
+
+The RAM prices and step ceiling are unverified software policy. The hardware
+reference describes SCB fields, fixed-point scale, clipping, background video
+stores and partial-byte preservation. [Epyx Sprite/Collision](https://www.monlynx.de/lynx/lynx6.html)
 
 Eligible equal-tick video and refresh requests retain their earlier priority,
 followed by CPU and then sprite work. A raw sprite RAM grant clears the saved
@@ -152,11 +158,8 @@ Video/Refresh invalidation rule. The scaled-column accounting step does not
 read RAM. This is a bounded software schedule; the numeric cost and exact
 physical grant timing have not been measured on hardware.
 
-The current path stages the SCBNEXT input, reads an SCB and its row stream from
-raw RAM, follows the SCB chain and reports terminal completion. The saved
-continuation preserves an in-flight grant across a host return and snapshot
-restore. Rendering pixels and collision output remain outside this first
-sprite-fetch slice.
+The saved continuation preserves fetch, column and paint grants across host
+returns and snapshot restore. CPU write watches remain scoped to CPU writes.
 
 Format 10 appends a fixed 176-byte sprite continuation to the unchanged
 format-9 payload. It uses a new SUZY feature bit and guest digest v6 only when

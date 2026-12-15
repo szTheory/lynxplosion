@@ -19,6 +19,7 @@
     } while (0)
 
 static void rehash_snapshot_payload(uint8_t *snapshot);
+static uint8_t *save_snapshot_blob(const lynx_machine *machine, size_t *size);
 
 static void append(uint8_t *program, size_t *length, uint8_t byte)
 {
@@ -465,6 +466,8 @@ static void run_snapshot_profile(uint32_t profile)
 
 static void run_suzy_sprite_tracer(uint32_t profile);
 static void run_suzy_scaled_sprite_work(uint32_t profile);
+static void run_suzy_literal_background(uint32_t profile);
+static void run_suzy_packed_padding_restore(uint32_t profile);
 static void run_suzy_snapshot_field_sensitivity(uint32_t profile);
 static void run_suzy_sprite_cpu_release(uint32_t profile);
 static void run_suzy_video_refresh_sprite_order(uint32_t profile);
@@ -498,6 +501,8 @@ static int case_tracer(void)
     run_suzy_sprite_tracer(LYNX_PROFILE_LYNX2);
     run_suzy_scaled_sprite_work(LYNX_PROFILE_LYNX1);
     run_suzy_scaled_sprite_work(LYNX_PROFILE_LYNX2);
+    run_suzy_literal_background(LYNX_PROFILE_LYNX1);
+    run_suzy_literal_background(LYNX_PROFILE_LYNX2);
     run_suzy_sprite_cpu_release(LYNX_PROFILE_LYNX1);
     run_suzy_sprite_cpu_release(LYNX_PROFILE_LYNX2);
     run_suzy_video_refresh_sprite_order(LYNX_PROFILE_LYNX1);
@@ -657,6 +662,121 @@ static suzy_live_machine load_scaled_sprite_guest(uint32_t profile,
         live.machine->ram[(uint16_t)(DATA_ADDRESS + i)] = row_data[i];
     }
     return live;
+}
+
+static suzy_live_machine load_literal_background(uint32_t profile, uint8_t x, uint8_t y)
+{
+    enum { LOAD = 0x0200u, SCB = 0x0400u, ROWS = 0x0500u };
+    const suzy_write launch[] = {
+        {0xFC08u, 0xFFu}, {0xFC09u, 0xFFu}, /* raw video base wraps */
+        {0xFC0Au, 0x00u}, {0xFC0Bu, 0x60u}, /* separate collision base */
+        {0xFC10u, 0x00u}, {0xFC11u, 0x04u},
+        {0xFC90u, 0x01u}, {0xFC91u, 0x01u}, {0xFD91u, 0x00u}
+    };
+    uint8_t program[128];
+    const size_t length = make_guest_writes(
+        program, LOAD, launch, sizeof launch / sizeof launch[0], false);
+    suzy_live_machine live = load_guest_program(profile, program, length);
+    if (live.machine != NULL) {
+        const uint8_t scb[] = {
+            0xC1u, 0x90u, 0u, 0u, 0u, 0u, 0x05u, x, 0u, y, 0u,
+            0u, 0x02u, 0u, 0x02u, /* 2x in both directions */
+            0x31u, 0xE2u, 0x45u, 0x67u, 0x89u, 0xABu, 0xCDu, 0xEFu
+        };
+        const uint8_t rows[] = {2u, 0x20u, 0u};
+        memcpy(live.machine->ram + SCB, scb, sizeof scb);
+        memcpy(live.machine->ram + ROWS, rows, sizeof rows);
+        memset(live.machine->ram + 0x6000u, 0x5Bu, 8160u);
+        live.machine->ram[0xFFFFu] = 0xC7u;
+        memset(live.machine->ram, 0xC7u, 163u);
+        live.machine->ram[8158u] = 0xC7u; /* x=159, y=101 */
+        live.machine->ram[8159u] = 0xC7u; /* first byte below the raster */
+    }
+    return live;
+}
+
+static void run_suzy_literal_background(uint32_t profile)
+{
+    suzy_live_machine live = load_literal_background(profile, 1u, 0u);
+    suzy_live_machine restored = load_literal_background(profile, 1u, 0u);
+    suzy_live_machine clipped = load_literal_background(profile, 159u, 101u);
+    if (live.machine == NULL || restored.machine == NULL || clipped.machine == NULL) {
+        CHECK(false);
+        goto cleanup;
+    }
+    unsigned full = 0u, partial = 0u, restored_grants = 0u;
+    uint8_t last_kind = 0u;
+    for (unsigned step = 0u; step < 1000u && live.machine->sprite.done_pending == 0u; step++) {
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(consumed, 1u);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        const lynx__sprite_state *sprite = &live.machine->sprite;
+        const uint8_t kind = sprite->grant_kind;
+        if ((kind == 3u || kind == 4u) &&
+            sprite->grant_start_tick + 1u == live.machine->guest_ticks) {
+            CHECK_EQ_U64(sprite->grant_release_tick - sprite->grant_start_tick,
+                         kind == 3u ? 5u : 10u);
+            CHECK_EQ_U64(sprite->cpu_sleeping, 1u);
+            full += kind == 3u ? 1u : 0u;
+            partial += kind == 4u ? 1u : 0u;
+            if (kind != last_kind || sprite->stretch_accumulator == 0) {
+                size_t size = 0u;
+                uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
+                if (snapshot != NULL) {
+                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size), LYNX_OK);
+                    compare_public_snapshot_observations(live.machine, restored.machine,
+                                                         "suzy.tracer.paint-grant-restores");
+                    const size_t data_offset =
+                        LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_OFFSET + 10u;
+                    snapshot[data_offset] ^= 0x01u;
+                    rehash_snapshot_payload(snapshot);
+                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                                 LYNX_ERR_SNAPSHOT_INVALID);
+                    compare_public_snapshot_observations(live.machine, restored.machine,
+                                                         "suzy.tracer.paint-grant-refusal-is-atomic");
+                    free(snapshot);
+                    restored_grants++;
+                }
+                last_kind = kind;
+            }
+        }
+    }
+    CHECK_NAMED(full == 2u && partial == 4u && restored_grants != 0u &&
+                live.machine->sprite.done_pending != 0u,
+                "suzy.tracer.literal-byte-paint-grants-complete");
+    const uint8_t *ram = live.machine->ram;
+    CHECK_NAMED(ram[0xFFFFu] == 0xCEu && ram[0u] == 0xE3u && ram[1u] == 0x37u &&
+                ram[79u] == 0xCEu && ram[80u] == 0xE3u && ram[81u] == 0x37u &&
+                ram[2u] == 0xC7u && ram[78u] == 0xC7u && ram[82u] == 0xC7u &&
+                ram[159u] == 0xC7u,
+                "suzy.tracer.literal-paint-pens-scale-wrap-and-preserve-nibbles");
+    for (size_t address = 0x6000u; address < 0x6000u + 8160u; address++) {
+        if (ram[address] != 0x5Bu) {
+            CHECK_NAMED(false, "suzy.tracer.literal-background-leaves-collision-untouched");
+            break;
+        }
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    if (restored_grants != 0u) {
+        const uint64_t remaining = live.machine->guest_ticks - restored.machine->guest_ticks;
+        CHECK_EQ_U64(lynx_advance(restored.machine, remaining, &consumed, &stop), LYNX_OK);
+        compare_public_snapshot_observations(live.machine, restored.machine,
+                                             "suzy.tracer.literal-paint-resumes-to-done");
+    }
+    CHECK_EQ_U64(lynx_advance(clipped.machine, 1000u, &consumed, &stop), LYNX_OK);
+    CHECK_NAMED(clipped.machine->sprite.done_pending != 0u &&
+                clipped.machine->ram[8157u] == 0u &&
+                clipped.machine->ram[8158u] == 0xCEu &&
+                clipped.machine->ram[8159u] == 0xC7u,
+                "suzy.tracer.literal-paint-clips-right-and-bottom");
+
+cleanup:
+    destroy_live_machine(&clipped);
+    destroy_live_machine(&restored);
+    destroy_live_machine(&live);
 }
 
 typedef struct suzy_snapshot_probe {
@@ -1418,12 +1538,79 @@ static void run_suzy_video_refresh_sprite_order(uint32_t profile)
     test_timing_policy = previous_policy;
 }
 
+static void run_suzy_packed_padding_restore(uint32_t profile)
+{
+    /* An early end marker leaves one declared padding byte to drain. */
+    const uint8_t rows[] = {3u, 0u, 0xFFu, 0u};
+    suzy_live_machine live =
+        load_scaled_sprite_guest(profile, 0x0100u, 0x0100u, rows, sizeof rows);
+    suzy_live_machine restored =
+        load_scaled_sprite_guest(profile, 0x0100u, 0x0100u, rows, sizeof rows);
+    if (live.machine == NULL || restored.machine == NULL) {
+        CHECK(false);
+        goto cleanup;
+    }
+    live.machine->ram[0xFCF1u] = 0x18u;
+    for (unsigned step = 0u; step < 1000u && live.machine->sprite.row_end_seen == 0u; step++) {
+        run_to_budget(&live, 1u);
+    }
+    lynx__sprite_state *sprite = &live.machine->sprite;
+    const bool in_flight = sprite->row_end_seen == 1u && sprite->grant_kind == 1u &&
+                           sprite->grant_release_tick >= live.machine->guest_ticks;
+    CHECK_NAMED(in_flight && sprite->input_cursor == 1u && sprite->input_length == 2u,
+                "suzy.snapshot-tracer.packed-marker-precedes-padding");
+    if (!in_flight) goto cleanup;
+
+    /* A waking CPU gets the bus at the read release before the next sprite
+       fetch. That leaves a reachable row-data state with no sprite grant. */
+    sprite->cpu_sleeping = 0u;
+    run_to_budget(&live, sprite->grant_release_tick - live.machine->guest_ticks + 1u);
+    CHECK_NAMED(sprite->grant_kind == 0u && sprite->row_end_seen == 1u,
+                "suzy.snapshot-tracer.packed-padding-waits-between-grants");
+    size_t size = 0u;
+    uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
+    if (snapshot != NULL) {
+        CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size), LYNX_OK);
+        compare_public_snapshot_observations(live.machine, restored.machine,
+                                             "suzy.snapshot-tracer.packed-padding-restores");
+
+        /* A pending packed fetch can retain at most four header bits. */
+        const size_t offset = LYNX__SNAPSHOT_HEADER_LEN + LYNX__SNAPSHOT_SUZY_OFFSET;
+        snapshot[offset + 174u] = 0u; /* row_end_seen */
+        snapshot[offset + 15u] = 5u;  /* one bit too many for row-data refill */
+        rehash_snapshot_payload(snapshot);
+        CHECK_NAMED(lynx_snapshot_restore(restored.machine, snapshot, size) ==
+                    LYNX_ERR_SNAPSHOT_INVALID, "suzy.snapshot-tracer.packed-refill-bit-bound");
+        compare_public_snapshot_observations(live.machine, restored.machine,
+                                             "suzy.snapshot-tracer.packed-refill-refusal-atomic");
+        free(snapshot);
+
+        sprite->cpu_sleeping = 1u;
+        restored.machine->sprite.cpu_sleeping = 1u;
+        run_to_budget(&live, 1000u);
+        run_to_budget(&restored, 1000u);
+        CHECK_NAMED(sprite->done_pending == 1u && sprite->input_cursor == 0u,
+                    "suzy.snapshot-tracer.packed-padding-drains-to-done");
+        compare_public_snapshot_observations(live.machine, restored.machine,
+                                             "suzy.snapshot-tracer.packed-padding-resumes");
+    }
+
+cleanup:
+    destroy_live_machine(&restored);
+    destroy_live_machine(&live);
+}
+
 static int case_snapshot_tracer(void)
 {
     run_snapshot_profile(LYNX_PROFILE_LYNX1);
     run_snapshot_profile(LYNX_PROFILE_LYNX2);
     run_suzy_snapshot_field_sensitivity(LYNX_PROFILE_LYNX1);
     run_suzy_snapshot_field_sensitivity(LYNX_PROFILE_LYNX2);
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    run_suzy_packed_padding_restore(LYNX_PROFILE_LYNX1);
+    run_suzy_packed_padding_restore(LYNX_PROFILE_LYNX2);
+    test_timing_policy = previous_policy;
     return check_failures == 0 ? 0 : 1;
 }
 

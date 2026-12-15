@@ -245,9 +245,10 @@ typedef struct lynx__uart_state {
    into a snapshot. grant_kind marks the occupied RAM interval, while phase
    marks the next raw-RAM or scaled-column operation after that interval
    releases. Capacities are fixed for Phase 10: 32 staged SCB bytes, a
-   254-byte row stream, 8 packed source bytes, 16 pen values, 8 ordered output bytes, one pending pixel and
-   one pending collision operation. This phase accepts only the SCB/row read
-   tags; unused painter fields and tags must remain zero on restore. */
+   254-byte row stream, 8 packed source bytes, 16 pen values, 8 ordered output
+   bytes, one pending pixel and one pending collision operation. Literal
+   background writes use the active grant fields. Unused painter fields must
+   remain zero on restore. */
 typedef struct lynx__sprite_state {
     uint8_t busy, bus_enabled, stop_requested, done_pending;
     uint8_t cpu_sleeping, collision_inhibit, grant_kind, phase;
@@ -273,6 +274,20 @@ typedef struct lynx__sprite_state {
     uint8_t sprinit, latched_mode_bits;
     uint8_t row_end_seen, reserved;
 } lynx__sprite_state;
+
+enum {
+    LYNX__SPRITE_RAM_TICKS = 5u,
+    LYNX__SPRITE_GRANT_WRITE = 3u,
+    LYNX__SPRITE_GRANT_RMW = 4u
+};
+
+static inline bool lynx__sprite_literal_background(const lynx__sprite_state *sprite)
+{
+    /* Forward 4-bpp literal background without collision, with H/V and
+       pens reloaded, in the first quadrant and without ever-on output. */
+    return sprite->scb_staging[0] == 0xC1u && sprite->scb_staging[1] == 0x90u &&
+           sprite->quadrant == 0u && (sprite->latched_mode_bits & 0x04u) == 0u;
+}
 
 /* Host-side watch and UART output observations are deliberately separate
    from guest machine state. Snapshots and guest digests omit this object. */

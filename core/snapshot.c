@@ -495,20 +495,25 @@ static uint8_t sprite_expected_scb_length(uint8_t control1)
 }
 
 static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
-                              int irq_pending, const uint8_t *wire)
+                              int irq_pending, const uint8_t *wire,
+                              const uint8_t *ram)
 {
     const bool read_grant = s->grant_kind == 1u;
     const bool column_grant = s->grant_kind == 2u;
-    const bool grant_active = read_grant || column_grant;
+    const bool write_grant = s->grant_kind == LYNX__SPRITE_GRANT_WRITE;
+    const bool rmw_grant = s->grant_kind == LYNX__SPRITE_GRANT_RMW;
+    const bool paint_grant = write_grant || rmw_grant;
+    const bool grant_active = s->grant_kind != 0u;
     const uint8_t expected_scb_length = sprite_expected_scb_length(s->scb_staging[1]);
-    const uint64_t grant_ticks = read_grant ? 5u : 1u;
+    const uint64_t grant_ticks = column_grant ? 1u :
+        (rmw_grant ? 2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS);
     if (s->busy > 1u || s->bus_enabled > 1u || s->stop_requested > 1u ||
         s->done_pending > 1u || s->cpu_sleeping > 1u || s->collision_inhibit > 1u ||
-        s->grant_kind > 2u || s->phase > 4u || s->scb_length > 32u ||
+        s->grant_kind > LYNX__SPRITE_GRANT_RMW || s->phase > 4u || s->scb_length > 32u ||
         s->scb_cursor > s->scb_length || s->quadrant > 4u || s->bit_count > 31u ||
         s->input_cursor > s->input_length || s->output_cursor > 16u ||
         s->output_length > 64u || s->row_end_seen > 1u || s->reserved != 0u ||
-        s->pending_operation > 2u ||
+        s->pending_operation > LYNX__SPRITE_GRANT_RMW ||
         (s->latched_mode_bits & (uint8_t)~0x14u) != 0u ||
         (s->scb_length != 0u &&
          (s->scb_length < 5u ||
@@ -552,10 +557,22 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         if (s->input_length == 0u || s->input_cursor > s->input_length ||
             s->input_length != s->row_source_length ||
             (s->phase == 3u && s->input_cursor >= s->input_length) ||
-            (s->phase == 4u && s->stretch_accumulator == 0)) return 0;
-        if ((s->scb_staging[1] & 0x80u) != 0u &&
-            (s->output_cursor != 0u || s->output_length != 0u)) return 0;
-        if (s->row_end_seen != 0u && (s->scb_staging[1] & 0x80u) != 0u) return 0;
+            (s->phase == 4u && s->stretch_accumulator == 0 &&
+             !column_grant && !paint_grant)) return 0;
+        const bool literal = (s->scb_staging[1] & 0x80u) != 0u;
+        const uint8_t bpp = (uint8_t)((s->scb_staging[0] >> 6) + 1u);
+        if (literal) {
+            if (s->bit_count >= bpp || s->output_cursor != 0u ||
+                s->output_length != 0u || s->row_end_seen != 0u) return 0;
+        } else {
+            /* A new byte is requested only once fewer than five header bits
+               remain. Column work may suspend decoding just after a header
+               and at least one payload bit were consumed from that refill. */
+            if (s->bit_count > (s->phase == 3u ? 4u : 6u)) return 0;
+            if (s->row_end_seen != 0u &&
+                (s->phase != 3u || s->bit_count != 0u || s->output_cursor != 0u ||
+                 s->output_length != 0u || s->stretch_accumulator != 0)) return 0;
+        }
     } else if (s->input_cursor != 0u || s->input_length != 0u ||
                s->row_source_length != 0u || s->row_repeat_count != 0u ||
                s->stretch_accumulator != 0 || s->column != 0u ||
@@ -572,12 +589,18 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
         if (read_grant && s->grant_data != s->read_latch) return 0;
         if (column_grant && (s->grant_addr != 0u || s->grant_data != 0u ||
                              s->read_latch != 0u || s->phase != 4u)) return 0;
+        if (paint_grant &&
+            (!lynx__sprite_literal_background(s) || s->phase != 4u ||
+             s->input_cursor == 0u || s->row == 0u || s->row_repeat_count == 0u ||
+             s->grant_data != ram[s->grant_addr] ||
+             (write_grant && s->read_latch != 0u) ||
+             (rmw_grant && ((s->grant_data ^ s->read_latch) & 0xF0u) != 0u &&
+              ((s->grant_data ^ s->read_latch) & 0x0Fu) != 0u))) return 0;
     } else if (s->grant_addr != 0u || s->grant_data != 0u || s->read_latch != 0u ||
                s->grant_start_tick != 0u || s->grant_release_tick != 0u ||
                s->pending_operation != 0u) {
         return 0;
     }
-    if (s->grant_kind == 0u && s->row_end_seen != 0u) return 0;
     return 1;
 }
 
@@ -1462,7 +1485,8 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
                 extension + LYNX__SNAPSHOT_SUZY_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET;
             sprite_snapshot_read(&sprite_cand, sprite_record);
             const int irq_pending = timer_cand.pending != 0u || uart_cand.irq != 0u;
-            if (!sprite_state_valid(&sprite_cand, ticks, irq_pending, sprite_record)) {
+            if (!sprite_state_valid(&sprite_cand, ticks, irq_pending, sprite_record,
+                                    payload + P_RAM)) {
                 return LYNX_ERR_SNAPSHOT_INVALID;
             }
         } else if (expected_format == LYNX__SNAPSHOT_FORMAT_SUZY) {
