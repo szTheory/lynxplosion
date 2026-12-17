@@ -1,0 +1,162 @@
+name: Platform gate
+
+# Owner decision (2026-12-16): pull-request CI is Linux only (ci.yml). macOS and
+# Windows do not have to pass on every pull request; they must pass before a
+# release, and publishing depends on this workflow (scripts/check-platform-gate.sh).
+#
+# This runs nightly, and only when main has moved since the last successful run,
+# so a shared macOS runner is not queued for an unchanged commit. Dispatch it by
+# hand (optionally forcing a run) when platform-specific code changes.
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test (default main)
+        required: false
+        default: main
+        type: string
+      force:
+        description: Run even if the ref has not changed since its last platform run
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  # A schedule and a default dispatch must share one group, or they overlap.
+  group: platforms-${{ inputs.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+          REF: ${{ inputs.ref || 'main' }}
+        run: |
+          set -eu
+          sha=$(git rev-parse HEAD)
+          printf 'sha=%s\n' "$sha" >>"$GITHUB_OUTPUT"
+          # A dispatch for a branch or commit always runs: the change gate only
+          # reuses a previous run of main, which is the release baseline.
+          if [ "$REF" != "main" ]; then
+            printf 'run=true\n' >>"$GITHUB_OUTPUT"
+            printf 'explicit ref %s at %s\n' "$REF" "$sha"
+            exit 0
+          fi
+          if [ "${FORCE:-false}" = "true" ]; then
+            printf 'run=true\n' >>"$GITHUB_OUTPUT"
+            printf 'forced run for %s\n' "$sha"
+            exit 0
+          fi
+          # The last successful run of this same workflow is the only reuse
+          # source. A Linux pull-request pass never counts as platform proof.
+          last=$(gh run list --repo "$REPO" --workflow platforms.yml --branch main \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+          if [ "$last" = "$sha" ]; then
+            printf 'run=false\n' >>"$GITHUB_OUTPUT"
+            printf 'main is unchanged since the last successful platform run (%s)\n' "$sha"
+          else
+            printf 'run=true\n' >>"$GITHUB_OUTPUT"
+            printf 'main moved to %s since %s\n' "$sha" "${last:-no successful run}"
+          fi
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - name: Install gate tools
+        run: |
+          set -eu
+          brew list --versions shellcheck >/dev/null 2>&1 || brew install shellcheck
+          brew list --versions ninja >/dev/null 2>&1 || brew install ninja
+      - name: Run the full gate
+        run: scripts/check.sh
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      # The core and the public header are portable C17; the runner, consumer
+      # and test harness are POSIX-only (fork, unistd) and stay on Linux/macOS.
+      # This job proves the core compiles under MSVC and the public API links.
+      - name: Configure the core with MSVC
+        shell: bash
+        run: cmake -S . -B build/win -G "Visual Studio 17 2022" -A x64
+      - name: Build the core and the public header check
+        shell: bash
+        run: cmake --build build/win --config Release --target lynx-test-header
+      - name: Run the public header check
+        shell: bash
+        run: |
+          set -eu
+          exe=$(find build/win -type f -name lynx-test-header.exe | head -n 1)
+          if [ -z "$exe" ]; then
+            printf 'lynx-test-header.exe was not built\n' >&2
+            exit 1
+          fi
+          "$exe"
+
+  platform-gate:
+    needs: [plan, macos, windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a real result from every platform
+        env:
+          RUN: ${{ needs.plan.outputs.run }}
+          MACOS: ${{ needs.macos.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          set -eu
+          printf 'run=%s macos=%s windows=%s\n' "$RUN" "$MACOS" "$WINDOWS"
+          if [ "$RUN" = "false" ]; then
+            printf 'main unchanged since the last successful platform run; nothing new to prove\n'
+            exit 0
+          fi
+          if [ "$RUN" != "true" ]; then
+            printf 'the plan job produced no decision; refusing to pass\n' >&2
+            exit 1
+          fi
+          for result in "$MACOS" "$WINDOWS"; do
+            if [ "$result" != "success" ]; then
+              printf 'a platform job did not succeed: %s\n' "$result" >&2
+              exit 1
+            fi
+          done

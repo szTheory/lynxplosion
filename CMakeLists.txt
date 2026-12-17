@@ -8,9 +8,16 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(LYNX_TESTS "Build and register the tests" OFF)
 
 # Warnings are errors. Applied per target.
+# MSVC is the exception: its warning set differs, so /W4 is used without /WX
+# until a green Windows run records which warnings are real. Tighten to /WX
+# after that, with any required suppressions named.
 function(lynx_warnings target)
-  target_compile_options(${target} PRIVATE
-    -Wall -Wextra -Wpedantic -pedantic-errors -Wconversion -Wshadow -Werror)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4)
+  else()
+    target_compile_options(${target} PRIVATE
+      -Wall -Wextra -Wpedantic -pedantic-errors -Wconversion -Wshadow -Werror)
+  endif()
 endfunction()
 
 # AddressSanitizer and UndefinedBehaviorSanitizer that stop the program on a
@@ -18,6 +25,11 @@ endfunction()
 # Set per target, never through CMAKE_C_FLAGS, so an uninstrumented twin of the
 # core can be built later for symbol checks.
 function(lynx_sanitize target)
+  # MSVC has no UBSan, and the project's ASan gate is GCC/Clang only. The
+  # Windows job builds the same sources without instrumentation.
+  if(MSVC)
+    return()
+  endif()
   target_compile_options(${target} PRIVATE
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
   target_link_options(${target} PRIVATE -fsanitize=address,undefined)
@@ -36,13 +48,17 @@ set(LYNX_CORE_SOURCES core/audio.c core/bus.c core/cpu.c core/cpu_profile.c core
 add_library(lynx_core STATIC ${LYNX_CORE_SOURCES})
 target_include_directories(lynx_core PUBLIC include PRIVATE core)
 # No absolute host path reaches an object file.
-target_compile_options(lynx_core PRIVATE
-  -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
-  -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+if(NOT MSVC)
+  target_compile_options(lynx_core PRIVATE
+    -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
+    -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+endif()
 lynx_warnings(lynx_core)
 lynx_sanitize(lynx_core)
 # The sanitizer runtime must be linked by whatever links the core.
-target_link_options(lynx_core PUBLIC -fsanitize=address,undefined)
+if(NOT MSVC)
+  target_link_options(lynx_core PUBLIC -fsanitize=address,undefined)
+endif()
 
 # Uninstrumented twin of the core, for the link-surface checks. Sanitized
 # objects carry writable data and runtime symbols, so every nm check reads this
@@ -50,10 +66,14 @@ target_link_options(lynx_core PUBLIC -fsanitize=address,undefined)
 # flags a release build would use, and never with a sanitizer.
 add_library(lynx_core_plain STATIC ${LYNX_CORE_SOURCES})
 target_include_directories(lynx_core_plain PUBLIC include PRIVATE core)
-target_compile_options(lynx_core_plain PRIVATE
-  -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector
-  -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
-  -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+if(MSVC)
+  target_compile_options(lynx_core_plain PRIVATE /O2)
+else()
+  target_compile_options(lynx_core_plain PRIVATE
+    -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-stack-protector
+    -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
+    -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+endif()
 lynx_warnings(lynx_core_plain)
 set_target_properties(lynx_core_plain PROPERTIES
   C_VISIBILITY_PRESET hidden
@@ -69,6 +89,8 @@ set_target_properties(lynx-test-header PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PRO
 # The runner is host side: it may use stdio, stdlib and POSIX mkdir, so it is
 # defined here and never inside core/. _POSIX_C_SOURCE is set on the runner
 # targets only, because CMAKE_C_EXTENSIONS is OFF and hides POSIX declarations.
+# These host targets are POSIX-only; Windows builds the core and the header test.
+if(NOT WIN32)
 add_library(lynx_bundle STATIC runner/bundle.c)
 # core/ is private: the bundle writer needs sha256.h and nothing else from it.
 target_include_directories(lynx_bundle PUBLIC runner PRIVATE core)
@@ -92,6 +114,7 @@ target_compile_definitions(lynx-consume PRIVATE _POSIX_C_SOURCE=200809L)
 lynx_warnings(lynx-consume)
 lynx_sanitize(lynx-consume)
 set_target_properties(lynx-consume PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/consumer)
+endif()
 
 if(LYNX_TESTS)
   enable_testing()

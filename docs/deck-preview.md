@@ -53,3 +53,12 @@ The package contains the library, core info, original homebrew, licence
 notices, checksums and the source commit. The Linux CI run on main produces
 the same bundle after the full gate. Use the artifact from the exact checked
 commit when cutting a GitHub prerelease.
+
+## Before publishing
+
+Run `sh scripts/check-platform-gate.sh [COMMIT]` for the exact commit being
+published. It refuses unless that commit has a successful `Platform gate` run
+on main in which both the macOS and Windows jobs succeeded. Dispatch
+`.github/workflows/platforms.yml` by hand if the nightly run has not reached
+the commit yet. A Linux pull-request pass is not platform proof. See
+[CI lanes](ci.md).

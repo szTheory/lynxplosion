@@ -1,0 +1,54 @@
+# CI lanes
+
+Owner decision (2026-12-16): pull-request CI is Linux only. macOS and Windows
+must pass before a release, and publishing depends on them.
+
+| Lane | Trigger | Runs | Proves |
+|---|---|---|---|
+| `ci.yml` / `check` | pull request, push to `main` | `scripts/check.sh` on `ubuntu-24.04`; Deck preview package on push | The full local gate: pins, cc65, fixtures, shellcheck, build, tests, inventory, artifacts, history |
+| `platforms.yml` / `plan` | nightly, manual dispatch | unchanged-main test | Whether the platform jobs are needed at all |
+| `platforms.yml` / `macos` | nightly or dispatch, only when `main` moved | `scripts/check.sh` on `macos-14` | The same full gate under Apple clang |
+| `platforms.yml` / `windows` | nightly or dispatch, only when `main` moved | MSVC configure + build of `lynx_core_plain` and `lynx-test-header`, then the header check | The core compiles under MSVC and the public API surface links |
+| `platforms.yml` / `platform-gate` | same run | aggregate | One result naming the whole platform set |
+| release preflight | before publishing | `sh scripts/check-platform-gate.sh [COMMIT]` | That commit has a green `platforms.yml` run with both platform jobs |
+
+## Windows scope
+
+The core and the public header are portable C17. The runner, the independent
+consumer and the test harness are POSIX (`fork`, `unistd`, POSIX `mkdir`), and
+the pinned cc65 build is a POSIX `make` recipe, so `scripts/check.sh` does not
+run on Windows. The Windows job therefore proves compilation and link only. It
+is a real gate for the core's portability, not a replacement for the Linux or
+macOS evidence chain.
+
+MSVC uses `/W4` without `/WX` until a green Windows run records which warnings
+are real; tighten to `/WX` with named suppressions after that.
+
+## Why the nightly run is change-gated
+
+macOS runners are shared across the account and queue under load. The `plan`
+job compares `main` with the last successful `platforms.yml` run and skips the
+platform jobs when nothing moved. Reuse is allowed only from this workflow: a
+Linux pull-request pass never counts as macOS or Windows proof.
+
+## Branch protection
+
+The repository ruleset `main CI - owner checked-main workflow` requires one
+status check on `main`: the `check` context from GitHub Actions, with strict
+up-to-date enforcement. Keep it that way.
+
+- Do **not** require `macos`, `windows` or `platform-gate`. They do not run on
+  pull requests, so a required context naming them would block every PR.
+- Keep the Linux job's name `check`. If it is ever renamed or split, change the
+  required context in the same commit.
+- If pull-request jobs are split into more than one job, add a single aggregator
+  job and require that one context, never the individual jobs.
+- The release gate is enforced by `scripts/check-platform-gate.sh`, not by
+  branch protection, because publishing is a manual step.
+
+## Efficiency
+
+Inspect the slowest steps after each run before changing caches or concurrency.
+The gate prints a wall time per step; the longest are usually build and the
+evidence controls, not emulation itself. Do not add a CI check that does not
+catch a distinct recurring failure.
