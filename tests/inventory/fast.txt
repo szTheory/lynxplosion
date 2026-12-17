@@ -241,6 +241,12 @@ suite.sdoneack.strict.lynx1	suite
 suite.sdoneack.strict.lynx2	suite
 suite.selection_controls	suite
 suite.serial.source_controls	suite
+suite.sprite.controls	suite
+suite.sprite.pair.sprites1	suite
+suite.sprite.pair.sprites2	suite
+suite.sprite.pair.sprites3	suite
+suite.sprite.pair.sprites4	suite
+suite.sprite.pair.sprites5	suite
 suite.symbol_controls	suite
 suite.timers.cascade_model	suite
 suite.timers.model_controls	suite

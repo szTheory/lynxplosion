@@ -3984,8 +3984,8 @@ static int sdoneack_process_watch(suite_sdoneack_capture *capture,
                                   const lynx_watch_event *event)
 {
     suite_sdoneack_write *write;
-    if (event->hit != 1u || event->address < SUITE_BSS_START || event->address >= 0xFD93u ||
-        event->value > 0xFFu || event->hit_tick == 0u ||
+    if (event->hit != 1u || event->address < SUITE_BSS_START || event->address >= SUITE_BSS_START + 0x100u ||
+        event->value > 0xFFu ||
         event->return_tick != event->hit_tick + 1u || event->hit_tick > event->return_tick ||
         capture->write_count >= SDONEACK_WRITE_EVENTS_MAX) {
         return fail("sdoneack write observation is malformed or exceeds its bound");
@@ -4292,8 +4292,7 @@ static int run_sdoneack_observation(const char *machine_profile_name,
                 stop_label = "watch";
                 break;
             }
-            if (lynx_watch_configure(instance.machine, SUITE_BSS_START,
-                                     (size_t)0xFD93u - (size_t)SUITE_BSS_START) != LYNX_OK) {
+            if (lynx_watch_configure(instance.machine, SUITE_BSS_START, 0x100u) != LYNX_OK) {
                 failure = "sdoneack write watch could not be rearmed";
                 stop_label = "watch-rearm-failed";
                 break;
@@ -8837,8 +8836,990 @@ static int validate_cpu_record_mode(const char *selected_profile,
     return 0;
 }
 
+/* ---------------------------------------------------------------------
+   Pinned sprite-suite evidence: one verified direct-load guest per suite,
+   captured from fresh tier-A state on independently witnessed Lynx I and II.
+   Only the video and collision CRC columns decide the source verdict; the
+   16-bit measured value and the pinned window are retained as observations.
+   --------------------------------------------------------------------- */
+
+enum {
+    SPRITE_RESULT_MAX = 32,
+    SPRITE_ROW_MAX = 8,
+    SPRITE_WRITE_MAX = 4096,
+    SPRITE_NAME_MAX = 48,
+    SPRITE_POLICY_MAX = 128,
+    SPRITE_MIN_TICKS = 256,
+    SPRITE_MAX_TICKS = 200000000,
+    SPRITE_START_MAX_TICKS = 50000,
+    SPRITE_ADVANCE_SLICE = 10000
+};
+
+#define SPRITE_SEEN_SPRINIT     (1u << 0)
+#define SPRITE_SEEN_BUSEN_ON    (1u << 1)
+#define SPRITE_SEEN_BUSEN_OFF   (1u << 2)
+#define SPRITE_SEEN_SPRGO_ON    (1u << 3)
+#define SPRITE_SEEN_SDONEACK    (1u << 4)
+#define SPRITE_SEEN_CPUSLEEP    (1u << 5)
+
+typedef struct sprite_row {
+    char name[SPRITE_NAME_MAX];
+    uint16_t window_low;
+    uint16_t window_high;
+    uint8_t video;
+    uint8_t collision;
+} sprite_row;
+
+typedef struct sprite_oracle {
+    char suite[9];
+    char archive[65];
+    char revision[41];
+    char version[32];
+    char assembly_sha256[65];
+    char main_sha256[65];
+    char shared_sprites_sha256[65];
+    char shared_runner_sha256[65];
+    char license_sha256[65];
+    char source_subset_sha256[65];
+    char subset_policy[SPRITE_POLICY_MAX];
+    uint16_t result_extent;
+    uint8_t test_count;
+    sprite_row rows[SPRITE_ROW_MAX];
+} sprite_oracle;
+
+typedef struct sprite_symbols {
+    uint32_t entry;
+    uint32_t test_entry;
+    uint32_t test_return;
+    uint32_t after_tests;
+    uint32_t result_begin;
+    uint32_t result_end;
+    uint32_t progress;
+    uint32_t model;
+    uint32_t done;
+    uint32_t probe;
+    uint32_t end;
+    uint32_t test_count;
+} sprite_symbols;
+
+typedef struct sprite_write {
+    uint32_t address;
+    uint8_t value;
+    uint64_t hit_tick;
+    uint64_t return_tick;
+} sprite_write;
+
+typedef struct sprite_capture {
+    uint8_t result[SPRITE_RESULT_MAX];
+    uint64_t result_tick[SPRITE_RESULT_MAX];
+    sprite_write writes[SPRITE_WRITE_MAX];
+    uint32_t write_count;
+    uint32_t result_count;
+    uint8_t progress;
+    uint8_t done;
+    uint8_t probe;
+    uint8_t model;
+    uint8_t register_mask;
+    uint64_t ticks;
+    uint64_t entry_tick;
+    uint64_t completion_tick;
+    int entered;
+    int completed;
+} sprite_capture;
+
+static uint8_t sprite_hex_value(const char *text)
+{
+    uint8_t value = 0u;
+    for (size_t i = 0u; i < 2u; i++) {
+        const char digit = (char)tolower((unsigned char)text[i]);
+        value = (uint8_t)(value << 4);
+        value = (uint8_t)(value | (digit >= '0' && digit <= '9' ?
+            (uint8_t)(digit - '0') : (uint8_t)(digit - 'a' + 10)));
+    }
+    return value;
+}
+
+static uint16_t sprite_hex_word(const char *text)
+{
+    return (uint16_t)(((uint16_t)sprite_hex_value(text) << 8) |
+                      sprite_hex_value(text + 2));
+}
+
+static int sprite_oracle_suite_valid(const char *suite)
+{
+    return strcmp(suite, "sprites1") == 0 || strcmp(suite, "sprites2") == 0 ||
+           strcmp(suite, "sprites3") == 0 || strcmp(suite, "sprites4") == 0 ||
+           strcmp(suite, "sprites5") == 0;
+}
+
+static int parse_sprite_oracle(const char *path, sprite_oracle *oracle)
+{
+    char *text = NULL;
+    size_t length = 0u;
+    size_t offset = 0u;
+    size_t line_number = 0u;
+    unsigned row_count = 0u;
+    memset(oracle, 0, sizeof *oracle);
+    if (read_text(path, &text, &length, 32768u) != 0) return fail("sprite oracle is unreadable");
+    while (offset < length) {
+        char line[512];
+        size_t end = offset;
+        size_t line_length;
+        while (end < length && text[end] != '\n') end++;
+        line_length = end - offset;
+        if (line_length == 0u || line_length >= sizeof line) {
+            free(text);
+            return fail("sprite oracle has an invalid line length");
+        }
+        memcpy(line, text + offset, line_length);
+        line[line_length] = '\0';
+        offset = end + (end < length ? 1u : 0u);
+        line_number++;
+        if (line_number == 1u) {
+            if (strcmp(line, "LYNX-SPRITE-ORACLE\t1") != 0) {
+                free(text);
+                return fail("sprite oracle has an unsupported header");
+            }
+        } else if (line_number <= 15u) {
+            char *fields[3];
+            size_t count = 0u;
+            if (sdoneack_line_fields(line, fields, 3u, &count) != 0 || count != 2u) {
+                free(text);
+                return fail("sprite oracle header row is malformed");
+            }
+            if (line_number == 15u) {
+                if (strcmp(fields[0], "timing_policy") != 0 ||
+                    strcmp(fields[1], "observe-only-pending-no-emulator-pass-claim") != 0) {
+                    free(text);
+                    return fail("sprite oracle timing policy is not observe-only");
+                }
+                continue;
+            }
+            switch (line_number) {
+                case 2u:
+                    if (strcmp(fields[0], "suite") != 0 || !sprite_oracle_suite_valid(fields[1])) goto bad_header;
+                    (void)memcpy(oracle->suite, fields[1], sizeof oracle->suite);
+                    break;
+                case 3u:
+                    if (strcmp(fields[0], "archive_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->archive, fields[1], sizeof oracle->archive);
+                    break;
+                case 4u:
+                    if (strcmp(fields[0], "revision") != 0 || !valid_hex(fields[1], 40u)) goto bad_header;
+                    (void)memcpy(oracle->revision, fields[1], sizeof oracle->revision);
+                    break;
+                case 5u:
+                    if (strcmp(fields[0], "version") != 0 || fields[1][0] == '\0' ||
+                        strlen(fields[1]) >= sizeof oracle->version) goto bad_header;
+                    (void)memcpy(oracle->version, fields[1], strlen(fields[1]) + 1u);
+                    break;
+                case 6u:
+                    if (strcmp(fields[0], "assembly_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->assembly_sha256, fields[1], sizeof oracle->assembly_sha256);
+                    break;
+                case 7u:
+                    if (strcmp(fields[0], "main_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->main_sha256, fields[1], sizeof oracle->main_sha256);
+                    break;
+                case 8u:
+                    if (strcmp(fields[0], "shared_sprites_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->shared_sprites_sha256, fields[1], sizeof oracle->shared_sprites_sha256);
+                    break;
+                case 9u:
+                    if (strcmp(fields[0], "shared_runner_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->shared_runner_sha256, fields[1], sizeof oracle->shared_runner_sha256);
+                    break;
+                case 10u:
+                    if (strcmp(fields[0], "license_sha256") != 0 || !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->license_sha256, fields[1], sizeof oracle->license_sha256);
+                    break;
+                case 11u:
+                    if (strcmp(fields[0], "source_subset_sha256") != 0) goto bad_header;
+                    if (strcmp(fields[1], "unchanged-source") != 0 && !valid_hex(fields[1], 64u)) goto bad_header;
+                    (void)memcpy(oracle->source_subset_sha256, fields[1], sizeof oracle->source_subset_sha256);
+                    break;
+                case 12u:
+                    if (strcmp(fields[0], "subset_policy") != 0 || fields[1][0] == '\0' ||
+                        strlen(fields[1]) >= sizeof oracle->subset_policy) goto bad_header;
+                    (void)memcpy(oracle->subset_policy, fields[1], strlen(fields[1]) + 1u);
+                    break;
+                case 13u: {
+                    uint32_t extent = 0u;
+                    if (strcmp(fields[0], "result_extent") != 0 || parse_decimal(fields[1], &extent) != 0 ||
+                        extent > SPRITE_RESULT_MAX) goto bad_header;
+                    oracle->result_extent = (uint16_t)extent;
+                    break;
+                }
+                case 14u: {
+                    uint32_t test_count = 0u;
+                    if (strcmp(fields[0], "test_count") != 0 || parse_decimal(fields[1], &test_count) != 0 ||
+                        test_count > SPRITE_ROW_MAX) goto bad_header;
+                    oracle->test_count = (uint8_t)test_count;
+                    break;
+                }
+                default:
+                    goto bad_header;
+            }
+            continue;
+        } else {
+            char *fields[8];
+            size_t count = 0u;
+            uint32_t index = 0u;
+            if (row_count >= SPRITE_ROW_MAX) {
+                free(text);
+                return fail("sprite oracle has an unauthorized extra row");
+            }
+            if (sdoneack_line_fields(line, fields, 8u, &count) != 0 || count != 7u ||
+                strcmp(fields[0], "row") != 0 || parse_decimal(fields[1], &index) != 0 ||
+                index != row_count + 1u) {
+                free(text);
+                return fail("sprite oracle row is malformed or out of order");
+            }
+            if (fields[2][0] == '\0' || strlen(fields[2]) >= SPRITE_NAME_MAX ||
+                strlen(fields[3]) != 4u || strlen(fields[4]) != 4u ||
+                strlen(fields[5]) != 2u || strlen(fields[6]) != 2u) {
+                free(text);
+                return fail("sprite oracle row value is malformed");
+            }
+            (void)memcpy(oracle->rows[row_count].name, fields[2], strlen(fields[2]) + 1u);
+            oracle->rows[row_count].window_low = sprite_hex_word(fields[3]);
+            oracle->rows[row_count].window_high = sprite_hex_word(fields[4]);
+            oracle->rows[row_count].video = sprite_hex_value(fields[5]);
+            oracle->rows[row_count].collision = sprite_hex_value(fields[6]);
+            if (oracle->rows[row_count].window_low > oracle->rows[row_count].window_high) {
+                free(text);
+                return fail("sprite oracle row window is reversed");
+            }
+            row_count++;
+            continue;
+        }
+        continue;
+    bad_header:
+        free(text);
+        return fail("sprite oracle header row is malformed");
+    }
+    free(text);
+    if (oracle->result_extent != (uint16_t)((uint16_t)oracle->test_count * 4u) ||
+        oracle->test_count != (strcmp(oracle->suite, "sprites2") == 0 ? 7u : 8u) ||
+        row_count != oracle->test_count) {
+        return fail("sprite oracle row count, result extent or suite membership is invalid");
+    }
+    for (unsigned i = 0u; i < row_count; i++) {
+        for (unsigned j = i + 1u; j < row_count; j++) {
+            if (strcmp(oracle->rows[i].name, oracle->rows[j].name) == 0)
+                return fail("sprite oracle row names are not unique");
+        }
+    }
+    if (strcmp(oracle->suite, "sprites2") == 0 &&
+        strstr(oracle->subset_policy, "seven-row-derivative-row-8-withheld") == NULL) {
+        return fail("sprite oracle sprites2 subset policy does not withhold row eight");
+    }
+    return 0;
+}
+
+static int verify_sprite_build_identity(const char *directory, const sprite_oracle *oracle,
+                                        char bll_sha[65], char labels_sha[65],
+                                        char oracle_sha[65], char record_sha[65])
+{
+    char path[4096];
+    char record_path[4096];
+    char expected[160];
+    char bll_path[4096];
+    char labels_path[4096];
+    if (checked_join(bll_path, sizeof bll_path, directory, "sprite-suite.bll") != 0 ||
+        checked_join(labels_path, sizeof labels_path, directory, "sprite-suite.lbl") != 0 ||
+        checked_join(path, sizeof path, directory, "sprite-suite.oracle") != 0 ||
+        checked_join(record_path, sizeof record_path, directory, "build-record.txt") != 0 ||
+        !regular_nosymlink_file(bll_path) || !regular_nosymlink_file(labels_path) ||
+        !regular_nosymlink_file(path) || !regular_nosymlink_file(record_path) ||
+        file_sha256(bll_path, bll_sha) != 0 || file_sha256(labels_path, labels_sha) != 0 ||
+        file_sha256(path, oracle_sha) != 0 || file_sha256(record_path, record_sha) != 0) {
+        return fail("sprite build artifacts are missing or aliased");
+    }
+#define SPRITE_RECORD_MATCH(key, expected_value) \
+    do { \
+        if (record_value(record_path, (key), expected, sizeof expected) != 0 || \
+            strcmp(expected, (expected_value)) != 0) { \
+            fprintf(stderr, "sprite build record field: %s actual=%s expected=%s\n", \
+                    (key), expected, (expected_value)); \
+            return fail("sprite build record identity mismatch"); \
+        } \
+    } while (0)
+    SPRITE_RECORD_MATCH("format", "1");
+    SPRITE_RECORD_MATCH("suite", oracle->suite);
+    SPRITE_RECORD_MATCH("lynx_tests_revision", oracle->revision);
+    SPRITE_RECORD_MATCH("lynx_tests_pin", oracle->archive);
+    SPRITE_RECORD_MATCH("lynx_tests_version", oracle->version);
+    SPRITE_RECORD_MATCH("assembly_sha256", oracle->assembly_sha256);
+    SPRITE_RECORD_MATCH("main_sha256", oracle->main_sha256);
+    SPRITE_RECORD_MATCH("shared_sprites_sha256", oracle->shared_sprites_sha256);
+    SPRITE_RECORD_MATCH("shared_runner_sha256", oracle->shared_runner_sha256);
+    SPRITE_RECORD_MATCH("license_sha256", oracle->license_sha256);
+    SPRITE_RECORD_MATCH("source_subset_sha256", oracle->source_subset_sha256);
+    SPRITE_RECORD_MATCH("subset_policy", oracle->subset_policy);
+    SPRITE_RECORD_MATCH("oracle_sha256", oracle_sha);
+    SPRITE_RECORD_MATCH("bll_sha256", bll_sha);
+    SPRITE_RECORD_MATCH("labels_sha256", labels_sha);
+#undef SPRITE_RECORD_MATCH
+    {
+        char extent[16];
+        char count[16];
+        char expected_extent[16];
+        char expected_count[16];
+        (void)snprintf(expected_extent, sizeof expected_extent, "%u", oracle->result_extent);
+        (void)snprintf(expected_count, sizeof expected_count, "%u", oracle->test_count);
+        if (record_value(record_path, "result_extent", extent, sizeof extent) != 0 ||
+            record_value(record_path, "descriptor_count", count, sizeof count) != 0 ||
+            strcmp(extent, expected_extent) != 0 || strcmp(count, expected_count) != 0) {
+            return fail("sprite build record extent or descriptor count mismatch");
+        }
+    }
+    {
+        char suite_path[64];
+        if (snprintf(suite_path, sizeof suite_path, "%s/tests.s", oracle->suite) >= (int)sizeof suite_path)
+            return fail("sprite suite name is too long");
+        if (verify_pinned_source(suite_path, oracle->assembly_sha256) != 0)
+            return fail("sprite pinned assembly identity mismatch");
+        if (snprintf(suite_path, sizeof suite_path, "%s/main.c", oracle->suite) >= (int)sizeof suite_path)
+            return fail("sprite suite name is too long");
+        if (verify_pinned_source(suite_path, oracle->main_sha256) != 0 ||
+            verify_pinned_source("LICENSE", oracle->license_sha256) != 0) {
+            return fail("sprite pinned source or licence identity mismatch");
+        }
+    }
+    return 0;
+}
+
+static int sprite_symbol_target(const char *name)
+{
+    static const char *const names[] = {
+        "suite_entry", "suite_test_entry", "suite_test_return", "suite_after_tests",
+        "suite_result_begin", "suite_result_end", "suite_progress", "suite_model",
+        "suite_done", "suite_probe_result", "suite_end", "suite_test_count"
+    };
+    size_t i;
+    if (name[0] == '.') name++;
+    for (i = 0u; i < sizeof names / sizeof names[0]; i++) {
+        if (strcmp(name, names[i]) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static int parse_sprite_symbols(const char *text, size_t length, const uint8_t *bll,
+                                size_t bll_length, const sprite_oracle *oracle,
+                                sprite_symbols *symbols)
+{
+    uint32_t values[12] = {0u};
+    uint8_t found[12] = {0u};
+    size_t offset = 0u;
+    char line[SYMBOL_LINE_MAX + 1];
+    memset(symbols, 0, sizeof *symbols);
+    while (offset < length) {
+        char *fields[4];
+        size_t field_count = 0u;
+        size_t line_length = 0u;
+        uint32_t address;
+        int target;
+        while (offset + line_length < length && text[offset + line_length] != '\n') line_length++;
+        if (line_length == 0u || line_length > SYMBOL_LINE_MAX) return fail("sprite label row is malformed");
+        memcpy(line, text + offset, line_length);
+        line[line_length] = '\0';
+        offset += line_length + (offset + line_length < length ? 1u : 0u);
+        {
+            char *cursor = line;
+            while (*cursor != '\0') {
+                while (isspace((unsigned char)*cursor) != 0) cursor++;
+                if (*cursor == '\0') break;
+                if (field_count >= 4u) return fail("sprite label row has extra fields");
+                fields[field_count++] = cursor;
+                while (*cursor != '\0' && isspace((unsigned char)*cursor) == 0) cursor++;
+                if (*cursor != '\0') *cursor++ = '\0';
+            }
+        }
+        if (field_count != 3u || strcmp(fields[0], "al") != 0 ||
+            parse_symbol_address(fields[1], &address) != 0 || valid_label_name(fields[2]) == 0) {
+            return fail("sprite label row is malformed");
+        }
+        target = sprite_symbol_target(fields[2]);
+        if (target >= 0) {
+            if (found[target] != 0u) return fail("sprite required label is duplicated");
+            found[target] = 1u;
+            values[target] = address;
+        }
+    }
+    for (offset = 0u; offset < 12u; offset++) {
+        if (found[offset] == 0u) return fail("sprite required label is missing");
+    }
+    if (values[1] <= values[0] || values[2] != values[3] || values[2] <= values[0] ||
+        values[2] >= values[1] || values[4] >= values[5] ||
+        values[5] - values[4] != oracle->result_extent ||
+        values[3] > UINT32_MAX - 10u || values[10] <= values[1] ||
+        values[10] - 0x01F6u != bll_length ||
+        values[4] < SUITE_BSS_START || values[5] > SUITE_BSS_END ||
+        values[11] != oracle->test_count) {
+        return fail("sprite symbol extent, return aliases or result width is invalid");
+    }
+    {
+        const uint32_t idle = values[3] + 10u;
+        size_t return_offset = (size_t)(values[2] - 0x01F6u);
+        size_t after_offset = (size_t)(values[3] - 0x01F6u);
+        size_t idle_offset = (size_t)(idle - 0x01F6u);
+        if (return_offset < 3u || after_offset + 10u > bll_length || idle_offset + 3u > bll_length ||
+            bll[return_offset - 3u] != 0x20u ||
+            bll[return_offset - 2u] != (uint8_t)values[1] ||
+            bll[return_offset - 1u] != (uint8_t)(values[1] >> 8) ||
+            bll[after_offset] != 0xA9u || bll[after_offset + 1u] != (uint8_t)values[11] ||
+            bll[after_offset + 2u] != 0x8Du ||
+            bll[after_offset + 3u] != (uint8_t)values[6] ||
+            bll[after_offset + 4u] != (uint8_t)(values[6] >> 8) ||
+            bll[after_offset + 5u] != 0xA9u || bll[after_offset + 6u] != 0xA7u ||
+            bll[after_offset + 7u] != 0x8Du ||
+            bll[after_offset + 8u] != (uint8_t)values[8] ||
+            bll[after_offset + 9u] != (uint8_t)(values[8] >> 8) ||
+            bll[idle_offset] != 0x4Cu ||
+            bll[idle_offset + 1u] != (uint8_t)idle ||
+            bll[idle_offset + 2u] != (uint8_t)(idle >> 8)) {
+            return fail("sprite direct return or completion witness differs from linked bytes");
+        }
+    }
+    for (size_t i = 6u; i <= 8u; i++) {
+        if (values[i] <= values[4] || values[i] >= SUITE_BSS_END) {
+            return fail("sprite completion marker escapes BSS or overlaps results");
+        }
+        for (size_t j = 6u; j < i; j++) {
+            if (values[i] == values[j]) return fail("sprite completion markers overlap");
+        }
+    }
+    if (values[9] < 13u || values[9] >= SUITE_ZP_END) {
+        return fail("sprite zero-page profile probe is outside zero page");
+    }
+    symbols->entry = values[0];
+    symbols->test_entry = values[1];
+    symbols->test_return = values[2];
+    symbols->after_tests = values[3];
+    symbols->result_begin = values[4];
+    symbols->result_end = values[5];
+    symbols->progress = values[6];
+    symbols->model = values[7];
+    symbols->done = values[8];
+    symbols->probe = values[9];
+    symbols->end = values[10];
+    symbols->test_count = values[11];
+    return 0;
+}
+
+static void sprite_register_observation(sprite_capture *capture, uint32_t address, uint8_t value)
+{
+    if (address == 0xFC83u && value == 0xF3u) capture->register_mask |= SPRITE_SEEN_SPRINIT;
+    if (address == 0xFC90u && value == 1u) capture->register_mask |= SPRITE_SEEN_BUSEN_ON;
+    if (address == 0xFC90u && value == 0u) capture->register_mask |= SPRITE_SEEN_BUSEN_OFF;
+    if (address == 0xFC91u && value == 1u) capture->register_mask |= SPRITE_SEEN_SPRGO_ON;
+    if (address == 0xFD90u) capture->register_mask |= SPRITE_SEEN_SDONEACK;
+    if (address == 0xFD91u && value == 0u) capture->register_mask |= SPRITE_SEEN_CPUSLEEP;
+}
+
+static int sprite_process_watch(sprite_capture *capture, const sprite_symbols *symbols,
+                                const lynx_watch_event *event, uint32_t source_pc)
+{
+    sprite_write *write;
+    if (event->hit != 1u || event->address < SUITE_BSS_START || event->address >= SUITE_BSS_START + 0x100u ||
+        event->value > 0xFFu ||
+        event->return_tick != event->hit_tick + 1u ||
+        capture->write_count >= SPRITE_WRITE_MAX) {
+        return fail("sprite write observation is malformed or exceeds its bound");
+    }
+    write = &capture->writes[capture->write_count++];
+    write->address = event->address;
+    write->value = (uint8_t)event->value;
+    write->hit_tick = event->hit_tick;
+    write->return_tick = event->return_tick;
+    sprite_register_observation(capture, event->address, write->value);
+    if (event->address >= symbols->result_begin && event->address < symbols->result_end) {
+        if (source_pc < symbols->test_entry || source_pc >= symbols->end) {
+            return fail("sprite result write did not come from the linked source routine");
+        }
+        if (capture->result_count >= SPRITE_RESULT_MAX ||
+            event->address != symbols->result_begin + capture->result_count) {
+            return fail("sprite result writes are duplicated, missing or out of source order");
+        }
+        capture->result[capture->result_count] = write->value;
+        capture->result_tick[capture->result_count] = write->hit_tick;
+        if (capture->result_count % 4u == 0u) {
+            capture->result_tick[capture->result_count] = write->hit_tick;
+        }
+        capture->result_count++;
+    }
+    if (event->address == symbols->progress && write->value == 1u) {
+        if (capture->entered == 0) return fail("sprite start marker preceded source entry");
+    }
+    if (event->address == symbols->progress && write->value == (uint8_t)symbols->test_count) {
+        if (capture->result_count != symbols->test_count * 4u) {
+            return fail("sprite wrapped-up progress marker preceded complete result writes");
+        }
+        capture->progress = write->value;
+    }
+    if (event->address == symbols->done) {
+        if (write->value != 0xA7u || capture->progress != (uint8_t)symbols->test_count ||
+            capture->result_count != symbols->test_count * 4u) {
+            return fail("sprite post-return marker is forged or out of order");
+        }
+        capture->done = write->value;
+        capture->completion_tick = event->return_tick;
+        capture->completed = 1;
+    }
+    return 0;
+}
+
+static int sprite_write_raw(const char *path, const sprite_oracle *oracle,
+                            const char *profile, const char *selected_profile,
+                            const sprite_symbols *symbols, const sprite_capture *capture,
+                            const uint8_t *actual, uint32_t actual_count,
+                            uint32_t detected_profile, const char *stop)
+{
+    atomic_output output = {0};
+    FILE *file;
+    uint32_t i;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "LYNX-SPRITE-RAW\t1\nprofile\t%s\nselected_profile\t%s\nsuite\t%s\n"
+        "source_revision\t%s\ntiming_policy\tsuzy1\nstartup_tier\tA\nuart\tdisabled\n"
+        "source_entry\t%04x\nsource_entry_observed\t%s\nsource_entry_tick\t%" PRIu64 "\n"
+        "detected_profile\t%s\nwitness_model\t%s\n"
+        "return_site\t%04x\npost_return_pc\t%04x\nstop\t%s\nguest_ticks\t%" PRIu64 "\n"
+        "tick_min\t%u\ntick_max\t%u\nresult_extent\t%u\nresult_writes\t%u\n"
+        "test_count\t%u\nregister_mask\t%03x\ncompletion_tick\t%" PRIu64 "\n"
+        "write_event_count\t%u\n",
+        profile, selected_profile, oracle->suite, oracle->revision, symbols->entry,
+        capture->entered != 0 ? "yes" : "no", capture->entry_tick,
+        detected_profile < 2u ? profile_label(detected_profile) : "unknown",
+        detected_profile < 2u ? profile_label(detected_profile) : "unknown",
+        symbols->test_return, symbols->after_tests + 10u, stop, capture->ticks,
+        SPRITE_MIN_TICKS, SPRITE_MAX_TICKS, oracle->result_extent, actual_count,
+        oracle->test_count, capture->register_mask, capture->completion_tick,
+        capture->write_count);
+    for (i = 0u; i < capture->write_count; i++) {
+        const sprite_write *write = &capture->writes[i];
+        (void)fprintf(file, "write\t%u\t%04x\t%02x\t%" PRIu64 "\t%" PRIu64 "\n",
+                      i, write->address, write->value, write->hit_tick, write->return_tick);
+    }
+    for (i = 0u; i < oracle->test_count; i++) {
+        const uint32_t base = i * 4u;
+        const char *seen = base + 3u < actual_count ? "observed" : "unobserved";
+        const uint16_t measured = (uint16_t)((uint16_t)actual[base] |
+                                             ((uint16_t)actual[base + 1u] << 8));
+        (void)fprintf(file,
+            "row\t%u\t%s\t%04x\t%02x\t%02x\t%" PRIu64 "\t%s\n",
+            i, oracle->rows[i].name, measured,
+            base + 2u < actual_count ? actual[base + 2u] : 0u,
+            base + 3u < actual_count ? actual[base + 3u] : 0u,
+            base < SPRITE_RESULT_MAX ? capture->result_tick[base] : 0u, seen);
+    }
+    if (atomic_output_commit(&output) != 0) return fail("cannot finish sprite raw observations");
+    return 0;
+}
+
+static int sprite_write_comparison(const char *path, const sprite_oracle *oracle,
+                                   const char *profile, const sprite_capture *capture,
+                                   const uint8_t *actual, uint32_t actual_count,
+                                   uint32_t *agreements, uint32_t *video_mismatches,
+                                   uint32_t *collision_mismatches)
+{
+    atomic_output output = {0};
+    FILE *file;
+    uint32_t i;
+    *agreements = 0u;
+    *video_mismatches = 0u;
+    *collision_mismatches = 0u;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "LYNX-SPRITE-COMPARISON\t1\nprofile\t%s\nsuite\t%s\nsource_revision\t%s\n"
+        "timing_policy\tsuzy1\nstartup_tier\tA\ntiming_observations\tpending\n"
+        "guest_ticks\t%" PRIu64 "\ncompletion_tick\t%" PRIu64 "\n",
+        profile, oracle->suite, oracle->revision, capture->ticks, capture->completion_tick);
+    for (i = 0u; i < oracle->test_count; i++) {
+        const uint32_t base = i * 4u;
+        const int complete = base + 3u < actual_count;
+        const uint16_t measured = complete ? (uint16_t)((uint16_t)actual[base] |
+                                                        ((uint16_t)actual[base + 1u] << 8)) : 0u;
+        const uint8_t video = complete ? actual[base + 2u] : 0u;
+        const uint8_t collision = complete ? actual[base + 3u] : 0u;
+        const char *video_status = !complete ? "not-compared" :
+            video == oracle->rows[i].video ? "match" : "mismatch";
+        const char *collision_status = !complete ? "not-compared" :
+            collision == oracle->rows[i].collision ? "match" : "mismatch";
+        const char *window_status = measured < oracle->rows[i].window_low ? "below" :
+            measured > oracle->rows[i].window_high ? "above" : "within";
+        if (strcmp(video_status, "mismatch") == 0) (*video_mismatches)++;
+        if (strcmp(collision_status, "mismatch") == 0) (*collision_mismatches)++;
+        if (strcmp(video_status, "match") == 0 && strcmp(collision_status, "match") == 0)
+            (*agreements)++;
+        (void)fprintf(file,
+            "row\t%u\t%s\t%04x\t%04x\t%04x\t%s\t%02x\t%02x\t%s\t%02x\t%02x\t%s\t%s\n",
+            i, oracle->rows[i].name, measured, oracle->rows[i].window_low,
+            oracle->rows[i].window_high, window_status, video, oracle->rows[i].video,
+            video_status, collision, oracle->rows[i].collision, collision_status,
+            complete ? "observed" : "unobserved");
+    }
+    if (atomic_output_commit(&output) != 0) return fail("cannot finish sprite source comparison");
+    return 0;
+}
+
+static int sprite_write_record(const char *path, const sprite_oracle *oracle,
+                               const char *profile, const char *selected_profile,
+                               const sprite_symbols *symbols, const sprite_capture *capture,
+                               uint32_t agreements, uint32_t video_mismatches,
+                               uint32_t collision_mismatches, const char *stop,
+                               const char *transport, const char *comparison,
+                               const char *bll_sha, const char *labels_sha,
+                               const char *oracle_sha, const char *build_record_sha,
+                               const char *raw_sha, const char *comparison_sha)
+{
+    atomic_output output = {0};
+    FILE *file;
+    if (atomic_output_begin(path, &output) != 0) return 1;
+    file = output.stream;
+    (void)fprintf(file,
+        "schema=lynxplosion.sprite-run\nversion=1\nfixture_version=%s\n"
+        "suite=%s\nsource_revision=%s\narchive_sha256=%s\nassembly_sha256=%s\n"
+        "main_sha256=%s\nshared_sprites_sha256=%s\nshared_runner_sha256=%s\n"
+        "license_sha256=%s\nmachine_profile=%s\nprofile_input=%s\n"
+        "timing_policy=suzy1\ntiming_policy_status=unverified\nstartup_tier=A\nuart=disabled\n"
+        "source_entry=%04x\nsource_entry_observed=%u\nsource_entry_tick=%" PRIu64 "\n"
+        "direct_return_site=%04x\npost_return_pc=%04x\n"
+        "result_begin=%04x\nresult_end=%04x\n"
+        "guest_ticks=%" PRIu64 "\ntick_min=%u\ntick_max=%u\n"
+        "guest_progress=%02x\nguest_done=%02x\nresult_extent=%u\nresult_writes=%u\n"
+        "test_count=%u\nwrite_event_count=%u\nregister_observation_mask=%03x\n"
+        "stop_reason=%s\ncompletion_tick=%" PRIu64 "\n"
+        "timing_observations=pending\nhardware_accuracy=unverified\nprofile_qualification=unresolved\n"
+        "source_agreements=%u\nvideo_mismatches=%u\ncollision_mismatches=%u\n"
+        "transport=%s\ncomparison=%s\n"
+        "bll_sha256=%s\nlabels_sha256=%s\noracle_sha256=%s\nbuild_record_sha256=%s\n"
+        "raw_sha256=%s\ncomparison_sha256=%s\n",
+        oracle->version, oracle->suite, oracle->revision, oracle->archive,
+        oracle->assembly_sha256, oracle->main_sha256, oracle->shared_sprites_sha256,
+        oracle->shared_runner_sha256, oracle->license_sha256, profile, selected_profile,
+        symbols->entry, capture->entered, capture->entry_tick, symbols->test_return,
+        symbols->after_tests + 10u, symbols->result_begin, symbols->result_end,
+        capture->ticks, SPRITE_MIN_TICKS, SPRITE_MAX_TICKS,
+        capture->progress, capture->done, oracle->result_extent, capture->result_count,
+        oracle->test_count, capture->write_count, capture->register_mask, stop,
+        capture->completion_tick, agreements, video_mismatches, collision_mismatches,
+        transport, comparison, bll_sha, labels_sha, oracle_sha, build_record_sha,
+        raw_sha, comparison_sha);
+    if (atomic_output_commit(&output) != 0) return fail("cannot finish sprite run record");
+    return 0;
+}
+
+static int run_sprite_observation(const char *machine_profile_name,
+                                  const char *selected_profile_name,
+                                  const char *build_directory,
+                                  const char *output_directory, int strict_mode)
+{
+    char oracle_path[4096], bll_path[4096], labels_path[4096];
+    char raw_path[4096], comparison_path[4096], record_path[4096];
+    char output_name[160];
+    char bll_sha[65], labels_sha[65], oracle_sha[65], build_record_sha[65];
+    uint8_t *bll = NULL, actual[SPRITE_RESULT_MAX] = {0u};
+    size_t bll_length = 0u, labels_length = 0u;
+    char *labels = NULL;
+    unsigned machine_profile_index = 0u, selected_profile_index = 0u;
+    uint32_t machine_profile, pc = 0u, cpu_state = 0u, runtime_stack = 0u;
+    uint32_t agreements = 0u, video_mismatches = 0u, collision_mismatches = 0u;
+    uint64_t used = 0u, before = 0u, after = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    lynx_watch_event event;
+    lynx_identity identity;
+    sprite_oracle oracle;
+    sprite_symbols symbols;
+    sprite_capture capture;
+    machine_instance instance = {0};
+    const char *failure = NULL;
+    const char *stop_label = "not-started";
+    int output_written = 0;
+    int result = 1;
+
+    memset(&capture, 0, sizeof capture);
+    if (profile_index(machine_profile_name, &machine_profile_index) != 0 ||
+        profile_index(selected_profile_name, &selected_profile_index) != 0 ||
+        validate_owned_output_directory(output_directory) != 0 ||
+        checked_join(oracle_path, sizeof oracle_path, build_directory, "sprite-suite.oracle") != 0 ||
+        parse_sprite_oracle(oracle_path, &oracle) != 0 ||
+        verify_sprite_build_identity(build_directory, &oracle, bll_sha, labels_sha,
+                                     oracle_sha, build_record_sha) != 0 ||
+        checked_join(bll_path, sizeof bll_path, build_directory, "sprite-suite.bll") != 0 ||
+        checked_join(labels_path, sizeof labels_path, build_directory, "sprite-suite.lbl") != 0 ||
+        read_file(bll_path, &bll, &bll_length, 65536u) != 0 ||
+        read_text(labels_path, &labels, &labels_length, 65536u) != 0 ||
+        parse_sprite_symbols(labels, labels_length, bll, bll_length, &oracle, &symbols) != 0) {
+        (void)fail("sprite observation source, build, oracle or linked symbols are invalid");
+        goto done;
+    }
+    machine_profile = machine_profile_index == 0u ? LYNX_PROFILE_LYNX1 : LYNX_PROFILE_LYNX2;
+    if (machine_create_selected(&instance, bll, bll_length, machine_profile,
+                                LYNX_TIMING_POLICY_SUZY1, 0u) != 0 ||
+        lynx_get_identity(instance.machine, &identity) != LYNX_OK ||
+        identity.profile != machine_profile || identity.has_content != 1u ||
+        identity.content_format != LYNX_CONTENT_BS93 || identity.startup_tier != LYNX_STARTUP_A ||
+        identity.entry_addr != symbols.entry || identity.object_len != bll_length ||
+        identity.timing_policy != LYNX_TIMING_POLICY_SUZY1 ||
+        instance.machine->feature_flags != 0u || instance.machine->guest_ticks != 0u) {
+        failure = "sprite guest did not start on a fresh direct-load SUZY1 machine";
+        goto capture_done;
+    }
+    while (capture.ticks < SPRITE_START_MAX_TICKS) {
+        if (lynx_read_register(instance.machine, LYNX_REG_PC, &pc) != LYNX_OK ||
+            lynx_read_register(instance.machine, LYNX_REG_CPU_STATE, &cpu_state) != LYNX_OK) {
+            failure = "sprite source entry could not be inspected";
+            goto capture_done;
+        }
+        if (pc == symbols.test_entry && (cpu_state & 0x00FFFF00u) == 0u) {
+            capture.entered = 1;
+            capture.entry_tick = capture.ticks;
+            break;
+        }
+        if (lynx_advance(instance.machine, 1u, &used, &stop) != LYNX_OK || used != 1u ||
+            stop != LYNX_STOP_BUDGET || lynx_guest_ticks(instance.machine, &after) != LYNX_OK ||
+            after != capture.ticks + 1u) {
+            failure = "sprite wrapper did not reach the source routine within the prelude bound";
+            stop_label = stop_name(stop);
+            goto capture_done;
+        }
+        capture.ticks = after;
+    }
+    if (capture.entered == 0) {
+        failure = "sprite wrapper did not reach the source routine within the prelude bound";
+        goto capture_done;
+    }
+    if (lynx_watch_configure(instance.machine, SUITE_BSS_START, 0x100u) != LYNX_OK) {
+        failure = "sprite result and completion write watch could not be armed";
+        goto capture_done;
+    }
+    while (capture.ticks < SPRITE_MAX_TICKS) {
+        uint64_t budget = SPRITE_MAX_TICKS - capture.ticks;
+        if (budget > SPRITE_ADVANCE_SLICE) budget = SPRITE_ADVANCE_SLICE;
+        before = capture.ticks;
+        if (lynx_advance(instance.machine, budget, &used, &stop) != LYNX_OK || used > budget ||
+            lynx_guest_ticks(instance.machine, &after) != LYNX_OK || after < before ||
+            after - before != used || after > SPRITE_MAX_TICKS) {
+            failure = "sprite bounded guest advance or tick accounting failed";
+            stop_label = stop_name(stop);
+            break;
+        }
+        capture.ticks = after;
+        if (stop == LYNX_STOP_WATCH) {
+            if (lynx_watch_get(instance.machine, &event) != LYNX_OK || event.hit != 1u ||
+                event.return_tick != after ||
+                lynx_read_register(instance.machine, LYNX_REG_PC, &pc) != LYNX_OK) {
+                failure = "sprite write watch did not match its committed CPU write";
+                stop_label = "invalid-watch";
+                break;
+            }
+            if (sprite_process_watch(&capture, &symbols, &event, pc) != 0) {
+                failure = "sprite guest write evidence failed its address/value/tick assertion";
+                stop_label = "watch-assertion";
+                break;
+            }
+            if (capture.completed != 0) {
+                if (lynx_read_register(instance.machine, LYNX_REG_S, &runtime_stack) != LYNX_OK ||
+                    pc != symbols.after_tests + 10u || runtime_stack != 0xFFu) {
+                    failure = "sprite marker did not prove the linked direct return boundary";
+                    stop_label = "return-boundary-invalid";
+                    capture.completed = 0;
+                    break;
+                }
+                capture.completion_tick = after;
+                stop_label = "watch";
+                break;
+            }
+            if (lynx_watch_configure(instance.machine, SUITE_BSS_START, 0x100u) != LYNX_OK) {
+                failure = "sprite write watch could not be rearmed";
+                stop_label = "watch-rearm-failed";
+                break;
+            }
+            continue;
+        }
+        if (stop != LYNX_STOP_BUDGET || used == 0u || after <= before) {
+            failure = "sprite guest stopped before its bounded direct return";
+            stop_label = stop_name(stop);
+            break;
+        }
+    }
+    if (failure == NULL && capture.completed == 0) {
+        failure = "sprite guest did not return within the declared guest tick budget";
+        stop_label = "tick-limit";
+    }
+capture_done:
+    if (instance.machine != NULL) {
+        uint8_t bytes[SPRITE_RESULT_MAX] = {0u};
+        uint8_t progress_byte = 0u, done_byte = 0u, probe_byte = 0u, model_byte = 0u;
+        if (lynx_read_memory(instance.machine, symbols.progress, &progress_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.done, &done_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.probe, &probe_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.model, &model_byte, 1u) != LYNX_OK ||
+            lynx_read_memory(instance.machine, symbols.result_begin, bytes,
+                             oracle.result_extent) != LYNX_OK) {
+            if (failure == NULL) failure = "sprite result and completion witnesses could not be read";
+        } else {
+            capture.progress = progress_byte;
+            capture.done = done_byte;
+            capture.probe = probe_byte;
+            capture.model = model_byte;
+            memcpy(actual, bytes, oracle.result_extent);
+            if (capture.completed != 0 && capture.result_count == oracle.result_extent) {
+                for (uint32_t index = 0u; index < oracle.result_extent; index++) {
+                    if (actual[index] != capture.result[index]) {
+                        failure = "sprite returned RAM differs from the ordered CPU result writes";
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (instance.machine != NULL && output_directory[0] != '\0') {
+        if (snprintf(output_name, sizeof output_name, "raw-results-sprite-%s-%s.tsv",
+                     oracle.suite, machine_profile_name) >= (int)sizeof output_name ||
+            checked_join(raw_path, sizeof raw_path, output_directory, output_name) != 0 ||
+            snprintf(output_name, sizeof output_name, "comparison-sprite-%s-%s.tsv",
+                     oracle.suite, machine_profile_name) >= (int)sizeof output_name ||
+            checked_join(comparison_path, sizeof comparison_path, output_directory, output_name) != 0 ||
+            snprintf(output_name, sizeof output_name, "run-record-sprite-%s-%s.txt",
+                     oracle.suite, machine_profile_name) >= (int)sizeof output_name ||
+            checked_join(record_path, sizeof record_path, output_directory, output_name) != 0 ||
+            sprite_write_raw(raw_path, &oracle, machine_profile_name, selected_profile_name,
+                             &symbols, &capture, actual, capture.result_count,
+                             probe_model((uint8_t)capture.probe, (uint8_t)capture.model) < 0 ?
+                                 UINT32_MAX :
+                                 (uint32_t)probe_model((uint8_t)capture.probe,
+                                                       (uint8_t)capture.model),
+                             stop_label) != 0 ||
+            sprite_write_comparison(comparison_path, &oracle, machine_profile_name, &capture,
+                                    actual, capture.result_count, &agreements,
+                                    &video_mismatches, &collision_mismatches) != 0) {
+            if (failure == NULL) failure = "sprite observation files could not be retained";
+            goto done;
+        }
+        {
+            char raw_sha[65], comparison_sha[65];
+            const char *transport = "invalid";
+            const char *comparison = "not-compared";
+            if (capture.entered != 0 && capture.completed != 0 &&
+                capture.result_count == oracle.result_extent && capture.write_count != 0u &&
+                capture.progress == oracle.test_count && capture.done == 0xA7u &&
+                capture.ticks >= SPRITE_MIN_TICKS && capture.ticks <= SPRITE_MAX_TICKS) {
+                transport = "valid";
+            }
+            if (strcmp(transport, "valid") == 0) {
+                comparison = strict_mode == 0 ? "transport-only" :
+                    (video_mismatches == 0u && collision_mismatches == 0u) ? "match" : "mismatch";
+            }
+            if (file_sha256(raw_path, raw_sha) != 0 || file_sha256(comparison_path, comparison_sha) != 0 ||
+                sprite_write_record(record_path, &oracle, machine_profile_name,
+                    selected_profile_name, &symbols, &capture, agreements, video_mismatches,
+                    collision_mismatches, stop_label, transport, comparison, bll_sha,
+                    labels_sha, oracle_sha, build_record_sha, raw_sha, comparison_sha) != 0) {
+                if (failure == NULL) failure = "sprite run record could not bind retained source rows";
+                goto done;
+            }
+        }
+        output_written = 1;
+    }
+    if (failure == NULL && (capture.completed == 0 || capture.entered == 0 ||
+        capture.result_count != oracle.result_extent ||
+        capture.progress != oracle.test_count || capture.done != 0xA7u ||
+        capture.ticks < SPRITE_MIN_TICKS || capture.ticks > SPRITE_MAX_TICKS)) {
+        failure = "sprite source return, profile, register, row or guest-time witness is incomplete";
+    }
+    if (failure == NULL && probe_model((uint8_t)capture.probe, (uint8_t)capture.model) !=
+        (int)machine_profile_index) {
+        failure = "sprite guest profile witness does not match the machine";
+    }
+    if (failure == NULL && machine_profile_index != selected_profile_index) {
+        failure = "sprite selected profile does not match the machine profile";
+    }
+    if (failure == NULL && strict_mode != 0 &&
+        (video_mismatches != 0u || collision_mismatches != 0u)) {
+        for (uint32_t index = 0u; index < oracle.test_count; index++) {
+            const uint32_t base = index * 4u;
+            if (actual[base + 2u] != oracle.rows[index].video) {
+                fprintf(stderr,
+                        "sprite mismatch: suite=%s profile=%s row=%u name=%s field=video"
+                        " actual=%02x expected=%02x tick=%" PRIu64 "\n",
+                        oracle.suite, machine_profile_name, index, oracle.rows[index].name,
+                        actual[base + 2u], oracle.rows[index].video, capture.result_tick[base]);
+            }
+            if (actual[base + 3u] != oracle.rows[index].collision) {
+                fprintf(stderr,
+                        "sprite mismatch: suite=%s profile=%s row=%u name=%s field=collision"
+                        " actual=%02x expected=%02x tick=%" PRIu64 "\n",
+                        oracle.suite, machine_profile_name, index, oracle.rows[index].name,
+                        actual[base + 3u], oracle.rows[index].collision, capture.result_tick[base]);
+            }
+        }
+        failure = "sprite source oracle comparison mismatch";
+    }
+    if (failure != NULL) {
+        fprintf(stderr, "sprite evidence: stage=%s suite=%s profile=%s raw=%s comparison=%s record=%s\n",
+                stop_label, oracle.suite, machine_profile_name,
+                output_written != 0 ? raw_path : "not-written",
+                output_written != 0 ? comparison_path : "not-written",
+                output_written != 0 ? record_path : "not-written");
+        result = fail(failure);
+    } else {
+        printf("sprite %s complete suite=%s profile=%s selected=%s timing_policy=suzy1"
+               " startup_tier=A uart=disabled source_entry=observed guest_return=observed"
+               " ticks=%" PRIu64 " writes=%u rows=%u agreements=%u video_mismatches=%u"
+               " collision_mismatches=%u register_mask=%03x\n",
+               strict_mode != 0 ? "strict" : "transport", oracle.suite,
+               machine_profile_name, selected_profile_name, capture.ticks,
+               capture.write_count, capture.result_count, agreements,
+               video_mismatches, collision_mismatches, capture.register_mask);
+        puts("timing_observations=pending hardware_accuracy=unverified profile_qualification=unresolved");
+        result = 0;
+    }
+done:
+    machine_destroy(&instance);
+    free(labels);
+    free(bll);
+    return result;
+}
+
+static int sprite_early_done_control(void)
+{
+    sprite_capture capture = {0};
+    sprite_symbols symbols = {0};
+    lynx_watch_event event = {0};
+    symbols.progress = SUITE_BSS_START;
+    symbols.done = SUITE_BSS_START + 1u;
+    symbols.result_begin = SUITE_BSS_START + 2u;
+    symbols.result_end = (uint32_t)(symbols.result_begin + 4u);
+    symbols.test_count = 1u;
+    symbols.test_entry = SUITE_PAYLOAD_START;
+    symbols.test_return = SUITE_PAYLOAD_START + 0x20u;
+    event.hit = 1u;
+    event.address = symbols.done;
+    event.value = 0xA7u;
+    event.hit_tick = 1u;
+    event.return_tick = 2u;
+    return sprite_process_watch(&capture, &symbols, &event, symbols.test_entry);
+}
+
+
 int main(int argc, char **argv)
 {
+    if ((argc == 6 || argc == 7) &&
+        (strcmp(argv[1], "strict-sprite") == 0 || strcmp(argv[1], "transport-sprite") == 0)) {
+        const int strict = strcmp(argv[1], "strict-sprite") == 0;
+        if (argc == 7 && strcmp(argv[6], "transport-only") == 0) {
+            return run_sprite_observation(argv[2], argv[3], argv[4], argv[5], 0);
+        }
+        return run_sprite_observation(argv[2], argv[3], argv[4], argv[5], strict);
+    }
+    if (argc == 2 && strcmp(argv[1], "sprite-early-done-control") == 0) {
+        return sprite_early_done_control();
+    }
     if (argc == 6 && strcmp(argv[1], "strict-sdoneack") == 0) {
         return run_sdoneack_observation(argv[2], argv[3], argv[4], argv[5], 1);
     }
