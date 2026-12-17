@@ -72,6 +72,13 @@ lynx_suite_test(suite.page_mode.observation.lynx1 page_mode_observation 300 lynx
 lynx_suite_test(suite.page_mode.observation.lynx2 page_mode_observation 300 lynx2)
 lynx_suite_test(suite.page_mode.controls page_mode_controls 300)
 lynx_suite_test(suite.serial.source_controls serial_source_controls 120)
+# Measured placement (plan 10-06): each paired suite costs about 84 s of label
+# time under jobs=4 but the five pairs overlap to 138 s of critical path on a
+# ~178 s gate, so they stay in the fast inventory as the only per-PR source-CRC
+# verdict. The five-pair, controls, mutation and seeded union lives in
+# `sh scripts/check-sprite-evidence.sh --qualification` (measured 291 s) for
+# handoff and release runs; moving the pairs out of the gate would drop an
+# existing test obligation and leave that evidence unrun in CI.
 foreach(sprite_suite sprites1 sprites2 sprites3 sprites4 sprites5)
   lynx_suite_test(suite.sprite.pair.${sprite_suite} sprite_pair 180 "" ${sprite_suite})
 endforeach()
