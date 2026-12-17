@@ -463,7 +463,7 @@ static inline bool lynx__sprite_pixel_operation(
             (type == 2u || type == 6u || type == 7u || type == 0u);
         if (opaque) {
             const uint8_t nibble_mask = pixel_x == 0u ? 0xF0u : 0x0Fu;
-            const uint8_t nibble = pixel_x == 0u ? (uint8_t)(pen << 4) : pen;
+            const uint8_t nibble = (uint8_t)(pixel_x == 0u ? (pen << 4) : pen);
             video_mask |= nibble_mask;
             video_data = (uint8_t)((video_data & (uint8_t)~nibble_mask) | nibble);
         }
