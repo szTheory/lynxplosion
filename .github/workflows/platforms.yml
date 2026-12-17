@@ -83,7 +83,9 @@ jobs:
   macos:
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: macos-14
+    # macos-latest, not a pinned version: a retired image label leaves the job
+    # cancelled with no runner assigned, which is not a red lane anyone can fix.
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,9 +117,12 @@ jobs:
       # The core and the public header are portable C17; the runner, consumer
       # and test harness are POSIX-only (fork, unistd) and stay on Linux/macOS.
       # This job proves the core compiles under MSVC and the public API links.
+      # No generator is named: the runner's installed Visual Studio version
+      # moves (the 2022 generator was gone from windows-latest), and CMake
+      # picks the newest installed one. It defaults to the host architecture.
       - name: Configure the core with MSVC
         shell: bash
-        run: cmake -S . -B build/win -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build/win
       - name: Build the core and the public header check
         shell: bash
         run: cmake --build build/win --config Release --target lynx-test-header

@@ -7,7 +7,7 @@ must pass before a release, and publishing depends on them.
 |---|---|---|---|
 | `ci.yml` / `check` | pull request, push to `main` | `scripts/check.sh` on `ubuntu-24.04`; Deck preview package on push | The full local gate: pins, cc65, fixtures, shellcheck, build, tests, inventory, artifacts, history |
 | `platforms.yml` / `plan` | nightly, manual dispatch | unchanged-main test | Whether the platform jobs are needed at all |
-| `platforms.yml` / `macos` | nightly or dispatch, only when `main` moved | `scripts/check.sh` on `macos-14` | The same full gate under Apple clang |
+| `platforms.yml` / `macos` | nightly or dispatch, only when `main` moved | `scripts/check.sh` on `macos-latest` | The same full gate under Apple clang |
 | `platforms.yml` / `windows` | nightly or dispatch, only when `main` moved | MSVC configure + build of `lynx_core_plain` and `lynx-test-header`, then the header check | The core compiles under MSVC and the public API surface links |
 | `platforms.yml` / `platform-gate` | same run | aggregate | One result naming the whole platform set |
 | release preflight | before publishing | `sh scripts/check-platform-gate.sh [COMMIT]` | That commit has a green `platforms.yml` run with both platform jobs |
