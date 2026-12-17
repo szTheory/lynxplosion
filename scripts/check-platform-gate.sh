@@ -42,8 +42,12 @@ if ! git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
   die "$sha is not on origin/main (a shallow clone cannot verify ancestry; fetch full history)"
 fi
 
+# No branch filter: a run at this exact commit proves this exact tree, whether
+# it came from the nightly on main or a dispatch for the commit. Filtering on
+# branch main would miss a dispatched release commit and any intermediate
+# commit the nightly skipped. Ancestry above still bounds it to main's history.
 run_ids=$(gh api --hostname github.com --paginate \
-  "repos/$repo/actions/workflows/$workflow/runs?head_sha=$sha&branch=main&status=success&per_page=100" \
+  "repos/$repo/actions/workflows/$workflow/runs?head_sha=$sha&status=success&per_page=100" \
   --jq '.workflow_runs[].id' 2>/dev/null) ||
   die 'the Platform gate runs could not be read (is gh authenticated?)'
 if [ -z "$run_ids" ]; then
