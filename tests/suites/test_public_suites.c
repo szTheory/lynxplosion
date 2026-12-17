@@ -3984,7 +3984,7 @@ static int sdoneack_process_watch(suite_sdoneack_capture *capture,
                                   const lynx_watch_event *event)
 {
     suite_sdoneack_write *write;
-    if (event->hit != 1u || event->address < SUITE_BSS_START || event->address >= SUITE_BSS_START + 0x100u ||
+    if (event->hit != 1u || event->address < SUITE_BSS_START || event->address >= 0xFD93u ||
         event->value > 0xFFu ||
         event->return_tick != event->hit_tick + 1u || event->hit_tick > event->return_tick ||
         capture->write_count >= SDONEACK_WRITE_EVENTS_MAX) {
@@ -4292,7 +4292,8 @@ static int run_sdoneack_observation(const char *machine_profile_name,
                 stop_label = "watch";
                 break;
             }
-            if (lynx_watch_configure(instance.machine, SUITE_BSS_START, 0x100u) != LYNX_OK) {
+            if (lynx_watch_configure(instance.machine, SUITE_BSS_START,
+                                     (size_t)0xFD93u - (size_t)SUITE_BSS_START) != LYNX_OK) {
                 failure = "sdoneack write watch could not be rearmed";
                 stop_label = "watch-rearm-failed";
                 break;

@@ -10,8 +10,8 @@ completion before comparing the result bytes with the oracle.
 
 | Profile | Probe / marker | Guest ticks | Source bytes matched |
 | --- | --- | ---: | ---: |
-| Lynx I | `01 / a1` | 85,688 | 20 / 20 |
-| Lynx II | `00 / a2` | 85,660 | 20 / 20 |
+| Lynx I | `01 / a1` | 162,832 | 20 / 20 |
+| Lynx II | `00 / a2` | 162,852 | 20 / 20 |
 
 Both profiles returned the following flags and IRQ counts.
 
@@ -29,13 +29,17 @@ Both profiles returned the following flags and IRQ counts.
 | BUS OFF SLEEP | `01` | `00` |
 
 Before background video writes were implemented, the sprite finished
-before Timer 6 could wake the CPU. Both IRQ RESLEEP bytes read `00`.
-The forward literal sprite now occupies the RAM bus for its real video
-writes under the existing software RAM-cycle price. The fixture's timer,
-guest logic and expected bytes are unchanged. The narrow painter's buffer
-contents, nibble preservation, clipping and in-flight grants are tested
-with an independent guest. The ten handshake mutations also cover forced
-`SPRGO=0` cancellation, which the pinned guest uses during error recovery.
+before Timer 6 could wake the CPU, so both IRQ RESLEEP bytes read `00`. The
+forward literal sprite now occupies the RAM bus for its real video writes
+under the existing software RAM-cycle price. The corrected one-pen decode
+paints eight columns per row rather than sixteen, which halved that probe's
+video-byte work. Each emitted row now pays a measured 72-tick row-start price
+as well, so the probe stays busy past the early Timer 6 wake instead of
+finishing first. The fixture's timer, guest logic and expected bytes are
+unchanged. The narrow painter's buffer contents, nibble preservation,
+clipping and in-flight grants are tested with an independent guest. The ten
+handshake mutations also cover forced `SPRGO=0` cancellation, which the
+pinned guest uses during error recovery.
 
 Reproduce the comparison and controls after the usual pinned toolchain
 setup and check build.

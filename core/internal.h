@@ -277,6 +277,13 @@ typedef struct lynx__sprite_state {
 
 enum {
     LYNX__SPRITE_RAM_TICKS = 5u,
+    /* Measured exposed row-start frontier for a warm destination row. The
+       pinned MIT sprite-performance guide gives a one-pen expansion row as
+       close to 72 + 2 * outputs ticks, with a measured W8 (8-output) warm
+       row of about 89 ticks. The grant model already prices this probe's
+       source fetch and four full video bytes, so the row-start grant adds
+       the published 72-tick base. */
+    LYNX__SPRITE_ROW_TICKS = 72u,
     LYNX__SPRITE_GRANT_READ = 1u,
     LYNX__SPRITE_GRANT_COLUMN = 2u,
     LYNX__SPRITE_GRANT_WRITE = 3u,

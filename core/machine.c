@@ -1183,9 +1183,17 @@ static void sprite_begin_grant(struct lynx_machine *m, uint64_t tick)
         return;
     }
     const uint16_t address = sprite_next_address(sprite);
+    uint64_t duration = LYNX__SPRITE_RAM_TICKS;
+    if (sprite->phase == SUZY_SPRITE_PHASE_ROW_DATA &&
+        sprite->input_cursor == 0u && sprite->row_repeat_count != 0u) {
+        /* The first fetch of each emitted destination row also carries the
+           measured exposed row-start frontier. Vertical repeats re-process
+           the same source record, so each generated line pays it again. */
+        duration += LYNX__SPRITE_ROW_TICKS;
+    }
     /* Reserve the full positive RAM-cycle interval before committing a read
        into the continuation. The data latch makes the operation resumable. */
-    if (tick > UINT64_MAX - LYNX__SPRITE_RAM_TICKS) {
+    if (tick > UINT64_MAX - duration) {
         sprite_finish(m, false);
         return;
     }
@@ -1193,7 +1201,7 @@ static void sprite_begin_grant(struct lynx_machine *m, uint64_t tick)
     sprite->grant_kind = SUZY_SPRITE_GRANT_READ;
     sprite->grant_addr = address;
     sprite->grant_start_tick = tick;
-    sprite->grant_release_tick = tick + LYNX__SPRITE_RAM_TICKS;
+    sprite->grant_release_tick = tick + duration;
     sprite->pending_operation = SUZY_SPRITE_GRANT_READ;
     sprite->grant_data = m->ram[address];
     sprite->read_latch = sprite->grant_data;

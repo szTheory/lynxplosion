@@ -674,6 +674,11 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
     const uint64_t grant_ticks = column_grant ? 1u :
         (rmw_grant || collision_rmw_grant ?
              2u * LYNX__SPRITE_RAM_TICKS : LYNX__SPRITE_RAM_TICKS);
+    /* A read grant fetches one raw byte. The first fetch of an emitted
+       destination row also carries the measured row-start frontier, so a
+       legitimate read continuation has one of two positive durations. */
+    const uint64_t max_grant_ticks = read_grant ?
+        LYNX__SPRITE_RAM_TICKS + LYNX__SPRITE_ROW_TICKS : grant_ticks;
     if (s->busy > 1u || s->bus_enabled > 1u || s->stop_requested > 1u ||
         s->done_pending > 1u || s->cpu_sleeping > 1u || s->collision_inhibit > 1u ||
         s->grant_kind > LYNX__SPRITE_GRANT_DEPOSITORY || s->phase > 5u || s->scb_length > 32u ||
@@ -790,8 +795,12 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
     if (grant_active) {
         if (s->pending_operation != s->grant_kind ||
             s->grant_release_tick < ticks || s->grant_start_tick > ticks ||
-            s->grant_start_tick > UINT64_MAX - grant_ticks ||
-            s->grant_release_tick != s->grant_start_tick + grant_ticks) return 0;
+            s->grant_start_tick > UINT64_MAX - max_grant_ticks ||
+            (read_grant ?
+                (s->grant_release_tick != s->grant_start_tick + LYNX__SPRITE_RAM_TICKS &&
+                 s->grant_release_tick !=
+                     s->grant_start_tick + LYNX__SPRITE_RAM_TICKS + LYNX__SPRITE_ROW_TICKS) :
+                s->grant_release_tick != s->grant_start_tick + grant_ticks)) return 0;
         if (!paint_grant && (s->destination != 0u ||
                              s->pending_pixel_value != 0u ||
                              s->pending_pixel_address != 0u)) return 0;
