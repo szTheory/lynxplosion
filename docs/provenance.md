@@ -118,3 +118,24 @@ labels or raw source outputs are committed.
 
 No emulator source (Gearlynx, MAME, Holani, Beetle) is copied, linked or vendored;
 see `docs/policy/clean-room.md` and `docs/policy/exposure-record.md`.
+
+## Phase 10 sprite-suite fixtures
+
+The five sprite suites use the pinned MIT `lynx-tests` assembly, shared sprite
+runner and copyright notice. `fixtures/suites/sprite-wrapper.s` is
+project-authored Apache-2.0 code. `scripts/build-sprite-suite.sh` builds these
+as local direct-load diagnostics, while `scripts/generate-sprite-oracle.sh`
+parses the pinned C sources for ordered labels, video/collision CRCs and
+observe-only timing windows. `fixtures/manifests/sprite-tests.manifest`
+binds the source set, notice, wrapper and build recipe.
+
+For `sprites2`, `scripts/derive-sprites2.sh` first verifies the original
+`tests.s` hash, then applies the exact seven-row transform recorded in the
+manifest and checks the fixed derivative hash. The linked guest must contain
+seven four-byte descriptors and reserve exactly 28 result bytes before it is
+eligible for execution. The eighth row remains withheld and unexecuted under
+O7; neither its game-derived assembly bytes nor its C oracle values are copied
+into generated evidence. All BLLs, linker labels, assembly listings and source
+oracles remain in invocation-owned scratch beside a verified copy of the MIT
+notice. The fixtures provide software-model observations only and carry no
+hardware-accuracy, qualification or distribution claim.
