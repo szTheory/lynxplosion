@@ -9442,8 +9442,8 @@ static int sprite_write_comparison(const char *path, const sprite_oracle *oracle
     for (i = 0u; i < oracle->test_count; i++) {
         const uint32_t base = i * 4u;
         const int complete = base + 3u < actual_count;
-        const uint16_t measured = complete ? (uint16_t)((uint16_t)actual[base] |
-                                                        ((uint16_t)actual[base + 1u] << 8)) : 0u;
+        const uint16_t measured = (uint16_t)(complete ? ((uint16_t)actual[base] |
+                                                         ((uint16_t)actual[base + 1u] << 8)) : 0);
         const uint8_t video = complete ? actual[base + 2u] : 0u;
         const uint8_t collision = complete ? actual[base + 3u] : 0u;
         const char *video_status = !complete ? "not-compared" :
