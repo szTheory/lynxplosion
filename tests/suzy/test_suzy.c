@@ -935,7 +935,7 @@ static bool override_guest_write(lynx_machine *machine, uint16_t address,
     return false;
 }
 
-static void run_painter_literal_scale_step(uint32_t profile)
+static void run_painter_literal_scale_positive(uint32_t profile)
 {
     static const uint8_t rows[] = {3u, 0x12u, 0x34u, 0u};
     const uint32_t previous_policy = test_timing_policy;
@@ -968,8 +968,15 @@ static void run_painter_literal_scale_step(uint32_t profile)
     CHECK_NAMED(witness == 0xA5u && live.machine->sprite.done_pending != 0u,
                 "sprite.literal.scale-step-cpu-resumes-after-completion");
     destroy_live_machine(&live);
+    test_timing_policy = previous_policy;
+}
 
-    live = load_painter_literal_guest(
+static void run_painter_literal_negative_clip(uint32_t profile)
+{
+    static const uint8_t rows[] = {3u, 0x12u, 0x34u, 0u};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    suzy_live_machine live = load_painter_literal_guest(
         profile, 0xC0u, -1, 2, 0x0180u, 0x0100u, rows, sizeof rows);
     if (live.machine == NULL) {
         destroy_live_machine(&live);
@@ -978,6 +985,8 @@ static void run_painter_literal_scale_step(uint32_t profile)
     }
     static const uint8_t negative_before[] = {0xC7u, 0xC7u, 0xC7u};
     static const uint8_t negative_after[] = {0x55u, 0x67u, 0xC7u};
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
     assert_video_span(live.machine, 0x40A0u, negative_before,
                       sizeof negative_before, "sprite.literal.clip-edge-negative-x-before");
     CHECK_EQ_U64(lynx_advance(live.machine, 5000u, &consumed, &stop), LYNX_OK);
@@ -989,6 +998,12 @@ static void run_painter_literal_scale_step(uint32_t profile)
                 "sprite.literal.clip-edge-negative-x-completes");
     destroy_live_machine(&live);
     test_timing_policy = previous_policy;
+}
+
+static void run_painter_literal_scale_step(uint32_t profile)
+{
+    run_painter_literal_scale_positive(profile);
+    run_painter_literal_negative_clip(profile);
 }
 
 static void assert_video_span(const lynx_machine *machine, uint16_t address,
@@ -2103,6 +2118,100 @@ static void run_painter_collision_mode_cases(uint32_t profile)
     destroy_live_machine(&everon);
 }
 
+static void run_painter_collision_write(uint32_t profile)
+{
+    suzy_live_machine live = load_painter_collision_guest(
+        profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
+    suzy_live_machine restored = load_painter_collision_guest(
+        profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
+    if (live.machine == NULL || restored.machine == NULL) {
+        destroy_live_machine(&live);
+        destroy_live_machine(&restored);
+        return;
+    }
+    bool restored_video_grant = false;
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    for (uint32_t tick = 0u; tick < 3000u && !restored_video_grant; tick++) {
+        CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
+        const uint8_t kind = live.machine->sprite.grant_kind;
+        if ((kind == LYNX__SPRITE_GRANT_WRITE || kind == LYNX__SPRITE_GRANT_RMW) &&
+            live.machine->sprite.collision_mask != 0u) {
+            size_t size = 0u;
+            uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
+            CHECK(snapshot != NULL);
+            if (snapshot != NULL) {
+                CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                             LYNX_OK);
+                compare_public_snapshot_observations(
+                    live.machine, restored.machine,
+                    "sprite.collision.video-grant-with-collision-stage-restores");
+                free(snapshot);
+                restored_video_grant = true;
+            }
+        }
+    }
+    CHECK_NAMED(restored_video_grant,
+                "sprite.collision.video-grant-with-collision-stage-reached");
+    bool restored_collision_grant = false;
+    for (uint32_t tick = 0u; tick < 100u && !restored_collision_grant; tick++) {
+        CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(lynx_advance(restored.machine, 1u, &consumed, &stop), LYNX_OK);
+        if (live.machine->sprite.grant_kind ==
+            LYNX__SPRITE_GRANT_COLLISION_RMW) {
+            size_t size = 0u;
+            uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
+            CHECK(snapshot != NULL);
+            if (snapshot != NULL) {
+                CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                             LYNX_OK);
+                compare_public_snapshot_observations(
+                    live.machine, restored.machine,
+                    "sprite.collision.committed-buffer-grant-restores-once");
+                uint8_t *target_before = save_snapshot_blob(restored.machine, &size);
+                const size_t mask_offset = LYNX__SNAPSHOT_HEADER_LEN +
+                    LYNX__SNAPSHOT_SUZY_OFFSET + 158u;
+                snapshot[mask_offset] |= 0x04u;
+                rehash_snapshot_payload(snapshot);
+                uint8_t *bad_before = malloc(size);
+                CHECK(bad_before != NULL);
+                if (bad_before != NULL) memcpy(bad_before, snapshot, size);
+                CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
+                             LYNX_ERR_SNAPSHOT_INVALID);
+                compare_public_snapshot_observations(
+                    live.machine, restored.machine,
+                    "sprite.collision.bad-mask-refusal-is-atomic");
+                uint8_t *target_after = save_snapshot_blob(restored.machine, &size);
+                CHECK(target_before != NULL && target_after != NULL);
+                if (target_before != NULL && target_after != NULL)
+                    CHECK(memcmp(target_before, target_after, size) == 0);
+                if (bad_before != NULL) CHECK(memcmp(bad_before, snapshot, size) == 0);
+                free(target_after);
+                free(target_before);
+                free(bad_before);
+            }
+            free(snapshot);
+            restored_collision_grant = true;
+        }
+    }
+    CHECK_NAMED(restored_collision_grant,
+                "sprite.collision.buffer-grant-restores-before-release");
+    CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(restored.machine, 10000u, &consumed, &stop), LYNX_OK);
+    uint8_t video = 0u, collision = 0u, depository = 0u;
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x4000u, &video, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x6000u, &collision, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_read_memory(live.machine, 0x0317u, &depository, 1u), LYNX_OK);
+    CHECK_NAMED(video == 0xA7u && collision == 0x32u && depository == 0x0Du,
+                "sprite.collision.write");
+    compare_public_snapshot_observations(live.machine, restored.machine,
+                                         "sprite.collision.restore-completes-once");
+    CHECK_NAMED(live.machine->sprite.done_pending != 0u,
+                "sprite.collision.guest-completes");
+    destroy_live_machine(&restored);
+    destroy_live_machine(&live);
+}
+
 static int case_painter_collision(void)
 {
     static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
@@ -2110,96 +2219,7 @@ static int case_painter_collision(void)
     test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
     for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
         run_painter_collision_mode_cases(profiles[i]);
-        suzy_live_machine live = load_painter_collision_guest(
-            profiles[i], 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
-        suzy_live_machine restored = load_painter_collision_guest(
-            profiles[i], 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0x0017u);
-        if (live.machine == NULL || restored.machine == NULL) {
-            destroy_live_machine(&live);
-            destroy_live_machine(&restored);
-            continue;
-        }
-        bool restored_video_grant = false;
-        uint64_t consumed = 0u;
-        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
-        for (uint32_t tick = 0u; tick < 3000u && !restored_video_grant; tick++) {
-            CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
-            const uint8_t kind = live.machine->sprite.grant_kind;
-            if ((kind == LYNX__SPRITE_GRANT_WRITE || kind == LYNX__SPRITE_GRANT_RMW) &&
-                live.machine->sprite.collision_mask != 0u) {
-                size_t size = 0u;
-                uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
-                CHECK(snapshot != NULL);
-                if (snapshot != NULL) {
-                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
-                                 LYNX_OK);
-                    compare_public_snapshot_observations(
-                        live.machine, restored.machine,
-                        "sprite.collision.video-grant-with-collision-stage-restores");
-                    free(snapshot);
-                    restored_video_grant = true;
-                }
-            }
-        }
-        CHECK_NAMED(restored_video_grant,
-                    "sprite.collision.video-grant-with-collision-stage-reached");
-        bool restored_collision_grant = false;
-        for (uint32_t tick = 0u; tick < 100u && !restored_collision_grant; tick++) {
-            CHECK_EQ_U64(lynx_advance(live.machine, 1u, &consumed, &stop), LYNX_OK);
-            CHECK_EQ_U64(lynx_advance(restored.machine, 1u, &consumed, &stop), LYNX_OK);
-            if (live.machine->sprite.grant_kind ==
-                LYNX__SPRITE_GRANT_COLLISION_RMW) {
-                size_t size = 0u;
-                uint8_t *snapshot = save_snapshot_blob(live.machine, &size);
-                CHECK(snapshot != NULL);
-                if (snapshot != NULL) {
-                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
-                                 LYNX_OK);
-                    compare_public_snapshot_observations(
-                        live.machine, restored.machine,
-                        "sprite.collision.committed-buffer-grant-restores-once");
-                    uint8_t *target_before = save_snapshot_blob(restored.machine, &size);
-                    const size_t mask_offset = LYNX__SNAPSHOT_HEADER_LEN +
-                        LYNX__SNAPSHOT_SUZY_OFFSET + 158u;
-                    snapshot[mask_offset] |= 0x04u;
-                    rehash_snapshot_payload(snapshot);
-                    uint8_t *bad_before = malloc(size);
-                    CHECK(bad_before != NULL);
-                    if (bad_before != NULL) memcpy(bad_before, snapshot, size);
-                    CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, size),
-                                 LYNX_ERR_SNAPSHOT_INVALID);
-                    compare_public_snapshot_observations(
-                        live.machine, restored.machine,
-                        "sprite.collision.bad-mask-refusal-is-atomic");
-                    uint8_t *target_after = save_snapshot_blob(restored.machine, &size);
-                    CHECK(target_before != NULL && target_after != NULL);
-                    if (target_before != NULL && target_after != NULL)
-                        CHECK(memcmp(target_before, target_after, size) == 0);
-                    if (bad_before != NULL) CHECK(memcmp(bad_before, snapshot, size) == 0);
-                    free(target_after);
-                    free(target_before);
-                    free(bad_before);
-                }
-                free(snapshot);
-                restored_collision_grant = true;
-            }
-        }
-        CHECK_NAMED(restored_collision_grant,
-                    "sprite.collision.buffer-grant-restores-before-release");
-        CHECK_EQ_U64(lynx_advance(live.machine, 10000u, &consumed, &stop), LYNX_OK);
-        CHECK_EQ_U64(lynx_advance(restored.machine, 10000u, &consumed, &stop), LYNX_OK);
-        uint8_t video = 0u, collision = 0u, depository = 0u;
-        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x4000u, &video, 1u), LYNX_OK);
-        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x6000u, &collision, 1u), LYNX_OK);
-        CHECK_EQ_U64(lynx_read_memory(live.machine, 0x0317u, &depository, 1u), LYNX_OK);
-        CHECK_NAMED(video == 0xA7u && collision == 0x32u && depository == 0x0Du,
-                    "sprite.collision.write");
-        compare_public_snapshot_observations(live.machine, restored.machine,
-                                             "sprite.collision.restore-completes-once");
-        CHECK_NAMED(live.machine->sprite.done_pending != 0u,
-                    "sprite.collision.guest-completes");
-        destroy_live_machine(&restored);
-        destroy_live_machine(&live);
+        run_painter_collision_write(profiles[i]);
     }
     test_timing_policy = previous_policy;
     return check_failures == 0 ? 0 : 1;
@@ -2225,7 +2245,11 @@ static void install_painter_alias_scb(lynx_machine *machine, uint16_t address,
 static void run_painter_source_alias(uint32_t profile)
 {
     static const uint8_t first_row[] = {2u, 0xA0u, 0u};
-    static const uint8_t second_row[] = {2u, 0x50u, 0u};
+    /* Two data bytes: the second is the depository byte, which the collision
+       deposit overwrites with $0D. The corrected stop-bit literal decode reads
+       pens 0, D, 0 from $0D,$00, so the high nibble at $4001 stays transparent
+       and the low nibble takes pen D while $50,$00 would give pen 5. */
+    static const uint8_t second_row[] = {3u, 0x50u, 0u};
     suzy_live_machine source = load_painter_collision_guest(
         profile, 4u, 0x0Au, 0u, 0x0300u, 3u, 0x01u, 0xD2u, 0xFFE1u);
     suzy_live_machine restored = load_painter_collision_guest(
@@ -2284,6 +2308,9 @@ static void run_painter_source_alias(uint32_t profile)
                            "sprite.alias.source-alias-sliced-completion");
     uint8_t aliased_video = 0u;
     CHECK_EQ_U64(lynx_read_memory(source.machine, 0x4001u, &aliased_video, 1u), LYNX_OK);
+    /* Pens 0, D, 0 from the deposited byte: pen 0 leaves x=2 transparent and
+       pen D paints x=3 with palette entry 2. The original $50 byte would have
+       produced pens 5, 0, 0 and low nibble 8 instead. */
     CHECK_NAMED(aliased_video == 0xC2u,
                 "sprite.alias.later-row-grant-consumes-depository-byte");
     compare_public_snapshot_observations(source.machine, restored.machine,
@@ -2434,18 +2461,28 @@ static void run_painter_address_wraps(uint32_t profile)
     }
 
     {
+        /* The row record starts at $FFFE: the two-byte literal payload lives at
+           $FFFF and $0000, so the fetch crosses the end of the address space.
+           The corrected stop-bit decode reads pens A, A, F from $AA,$F0; the
+           first two fill $4000 and the third sets the high nibble of $4001. */
         suzy_live_machine wrapped_row = load_painter_collision_guest(
             profile, 4u, 0x0Au, 0x20u, 0x0300u, 0u, 0x01u, 0xD2u, 0u);
         if (wrapped_row.machine != NULL) {
+            /* A zero collision offset made the fixture clear SCB byte 0 as its
+               collision-byte initialization, dropping the declared 4-bpp type
+               to the 1-bpp default. Restore the intended SCB header so the
+               wrap check reads the typed literal row, not the stomped one. */
+            wrapped_row.machine->ram[0x0300u] = 0xC4u;
             wrapped_row.machine->ram[0x0305u] = 0xFEu;
             wrapped_row.machine->ram[0x0306u] = 0xFFu;
-            wrapped_row.machine->ram[0xFFFEu] = 2u;
+            wrapped_row.machine->ram[0xFFFEu] = 3u;
             wrapped_row.machine->ram[0xFFFFu] = 0xAAu;
-            wrapped_row.machine->ram[0x0000u] = 0u;
+            wrapped_row.machine->ram[0x0000u] = 0xF0u;
             uint64_t consumed = 0u;
             lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
             CHECK_EQ_U64(lynx_advance(wrapped_row.machine, 10000u, &consumed, &stop), LYNX_OK);
-            CHECK_NAMED(wrapped_row.machine->ram[0x4000u] == 0xAAu,
+            CHECK_NAMED(wrapped_row.machine->ram[0x4000u] == 0xAAu &&
+                        wrapped_row.machine->ram[0x4001u] == 0x47u,
                         "sprite.alias.row-fetch-straddles-ffff");
         }
         destroy_live_machine(&wrapped_row);
@@ -2561,10 +2598,30 @@ static void advance_painter_mixed(lynx_machine *machine, uint64_t budget,
                 name);
 }
 
-static void run_painter_two_cycle_bounds(uint32_t profile)
+/* Steps the two-SCB cycle to its bounded horizon and asserts the software
+   stop. The focused painter control runs only this coarse path so a removed
+   cyclic stop fails the named assertion without reaching the sliced checks. */
+static suzy_live_machine painter_cycle_coarse(uint32_t profile)
 {
     const uint64_t horizon = 250000u;
     suzy_live_machine coarse = make_painter_two_cycle(profile);
+    if (coarse.machine == NULL) return coarse;
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(coarse.machine, horizon, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, horizon);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_NAMED(coarse.machine->sprite.busy == 0u &&
+                coarse.machine->sprite.done_pending == 1u &&
+                coarse.machine->sprite.chain_counter == LYNX__SUZY_SPRITE_STEP_LIMIT,
+                "sprite.bounds.chain-stops");
+    return coarse;
+}
+
+static void run_painter_two_cycle_bounds(uint32_t profile)
+{
+    const uint64_t horizon = 250000u;
+    suzy_live_machine coarse = painter_cycle_coarse(profile);
     suzy_live_machine sliced = make_painter_two_cycle(profile);
     suzy_live_machine near_cap = make_painter_two_cycle(profile);
     suzy_live_machine restored = make_painter_two_cycle(profile);
@@ -2578,15 +2635,8 @@ static void run_painter_two_cycle_bounds(uint32_t profile)
     }
     uint64_t consumed = 0u;
     lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
-    CHECK_EQ_U64(lynx_advance(coarse.machine, horizon, &consumed, &stop), LYNX_OK);
-    CHECK_EQ_U64(consumed, horizon);
-    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
     advance_painter_mixed(sliced.machine, horizon,
                           "sprite.bounds.two-scb-chain-stops");
-    CHECK_NAMED(coarse.machine->sprite.busy == 0u &&
-                coarse.machine->sprite.done_pending == 1u &&
-                coarse.machine->sprite.chain_counter == LYNX__SUZY_SPRITE_STEP_LIMIT,
-                "sprite.bounds.chain-stops");
     compare_public_snapshot_observations(coarse.machine, sliced.machine,
                                          "sprite.bounds.cycle-coarse-equals-sliced");
     uint8_t coarse_digest[32], sliced_digest[32];
@@ -2674,6 +2724,166 @@ static int case_painter_alias(void)
         run_painter_source_alias(profiles[i]);
         run_painter_scb_alias(profiles[i]);
         run_painter_address_wraps(profiles[i]);
+    }
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+/* Focused single-case selectors. The copied-source fault controls run these
+   so one mutation reaches exactly its paired semantic assertion. */
+static int case_painter_control_scale(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++)
+        run_painter_literal_scale_positive(profiles[i]);
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+static int case_painter_control_clip(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++)
+        run_painter_literal_clip_edges(profiles[i]);
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+static int case_painter_control_collision(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++)
+        run_painter_collision_write(profiles[i]);
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+static int case_painter_control_bounds(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
+        suzy_live_machine coarse = painter_cycle_coarse(profiles[i]);
+        destroy_live_machine(&coarse);
+    }
+    test_timing_policy = previous_policy;
+    return check_failures == 0 ? 0 : 1;
+}
+
+/* Seeded painter isolation. Two explicit stable nonzero seeds fill untouched
+   video bytes before the guest runs, so the preserved footprint varies with the
+   seed while a same-seed fresh machine reproduces its own observations. */
+static const uint32_t painter_seeds[] = {UINT32_C(0x5EED1234), UINT32_C(0xA5A5C3C3)};
+
+static uint8_t painter_seed_byte(uint32_t seed, uint16_t address)
+{
+    uint32_t value = seed ^ ((uint32_t)address * UINT32_C(0x9E3779B1));
+    value ^= value >> 13;
+    value *= UINT32_C(0x85EBCA6B);
+    value ^= value >> 16;
+    return (uint8_t)(value == 0u ? 0x5Au : value);
+}
+
+static suzy_live_machine load_painter_seeded_guest(uint32_t profile, uint32_t seed)
+{
+    static const uint8_t rows[] = {3u, 0x12u, 0x34u, 0u};
+    suzy_live_machine live = load_painter_literal_guest(
+        profile, 0xC0u, 1, 2, 0x0180u, 0x0100u, rows, sizeof rows);
+    if (live.machine != NULL) {
+        for (uint32_t offset = 0u; offset < 0x80u; offset++) {
+            const uint16_t address = (uint16_t)(0x4080u + offset);
+            live.machine->ram[address] = painter_seed_byte(seed, address);
+        }
+    }
+    return live;
+}
+
+/* The guest paints two pens into 0x40A0/0x40A1 and one into 0x40A2's high
+   nibble; every other seeded byte must survive untouched. */
+static void check_painter_seeded_footprint(const lynx_machine *machine, uint32_t seed,
+                                           const char *name)
+{
+    uint8_t actual[0x24] = {0u};
+    CHECK_EQ_U64(lynx_read_memory(machine, 0x4080u, actual, sizeof actual), LYNX_OK);
+    bool matches = true;
+    for (uint32_t i = 0u; i < sizeof actual; i++) {
+        const uint16_t address = (uint16_t)(0x4080u + i);
+        uint8_t expected = painter_seed_byte(seed, address);
+        if (address == 0x40A0u) expected = (uint8_t)((expected & 0xF0u) | 0x0Au);
+        else if (address == 0x40A1u) expected = 0x55u;
+        else if (address == 0x40A2u) expected = (uint8_t)((expected & 0x0Fu) | 0x60u);
+        if (actual[i] != expected) matches = false;
+    }
+    CHECK_NAMED(matches, name);
+}
+
+static void run_painter_seeded(uint32_t profile, uint32_t seed,
+                               uint8_t digest[32])
+{
+    const uint64_t budget = 5000u;
+    suzy_live_machine source = load_painter_seeded_guest(profile, seed);
+    suzy_live_machine repeat = load_painter_seeded_guest(profile, seed);
+    suzy_live_machine sliced = load_painter_seeded_guest(profile, seed);
+    suzy_live_machine restored = load_painter_seeded_guest(profile, seed);
+    if (source.machine == NULL || repeat.machine == NULL || sliced.machine == NULL ||
+        restored.machine == NULL) {
+        destroy_live_machine(&source);
+        destroy_live_machine(&repeat);
+        destroy_live_machine(&sliced);
+        destroy_live_machine(&restored);
+        return;
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(source.machine, 30u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, 30u);
+    size_t snapshot_size = 0u;
+    uint8_t *snapshot = save_snapshot_blob(source.machine, &snapshot_size);
+    CHECK(snapshot != NULL);
+    if (snapshot != NULL) {
+        CHECK_EQ_U64(lynx_snapshot_restore(restored.machine, snapshot, snapshot_size),
+                     LYNX_OK);
+        free(snapshot);
+    }
+    CHECK_EQ_U64(lynx_advance(source.machine, budget - 30u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, budget - 30u);
+    CHECK_EQ_U64(lynx_advance(restored.machine, budget - 30u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, budget - 30u);
+    run_to_budget(&repeat, budget);
+    advance_painter_sliced(sliced.machine, budget, "sprite.seeded.sliced-run");
+    check_painter_seeded_footprint(source.machine, seed, "sprite.seeded.footprint-written");
+    check_painter_seeded_footprint(repeat.machine, seed, "sprite.seeded.footprint-repeat");
+    compare_public_snapshot_observations(source.machine, repeat.machine,
+                                         "sprite.seeded.fresh-repeat-matches");
+    compare_public_snapshot_observations(source.machine, sliced.machine,
+                                         "sprite.seeded.sliced-matches");
+    compare_public_snapshot_observations(source.machine, restored.machine,
+                                         "sprite.seeded.restore-matches");
+    CHECK_EQ_U64(lynx_state_digest(source.machine, digest), LYNX_OK);
+    destroy_live_machine(&restored);
+    destroy_live_machine(&sliced);
+    destroy_live_machine(&repeat);
+    destroy_live_machine(&source);
+}
+
+static int case_painter_seeded(void)
+{
+    static const uint32_t profiles[] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const uint32_t previous_policy = test_timing_policy;
+    test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    for (size_t i = 0u; i < sizeof profiles / sizeof profiles[0]; i++) {
+        uint8_t digests[2][32] = {{0u}, {0u}};
+        for (size_t s = 0u; s < sizeof painter_seeds / sizeof painter_seeds[0]; s++)
+            run_painter_seeded(profiles[i], painter_seeds[s], digests[s]);
+        CHECK_NAMED(memcmp(digests[0], digests[1], sizeof digests[0]) != 0,
+                    "sprite.seeded.distinct-seeds-differ");
     }
     test_timing_policy = previous_policy;
     return check_failures == 0 ? 0 : 1;
@@ -6670,6 +6880,11 @@ int main(int argc, char **argv)
         strcmp(argv[1], "painter_collision") != 0 &&
         strcmp(argv[1], "painter_alias") != 0 &&
         strcmp(argv[1], "painter_bounds") != 0 &&
+        strcmp(argv[1], "painter_seeded") != 0 &&
+        strcmp(argv[1], "painter_control_scale") != 0 &&
+        strcmp(argv[1], "painter_control_clip") != 0 &&
+        strcmp(argv[1], "painter_control_collision") != 0 &&
+        strcmp(argv[1], "painter_control_bounds") != 0 &&
         strcmp(argv[1], "arithmetic") != 0 && strcmp(argv[1], "flags") != 0 &&
         strcmp(argv[1], "registers") != 0 && strcmp(argv[1], "lifecycle") != 0 &&
         strcmp(argv[1], "snapshot_refusal") != 0 && strcmp(argv[1], "fault_decoder") != 0 &&
@@ -6698,6 +6913,16 @@ int main(int argc, char **argv)
         result = case_painter_alias();
     else if (strcmp(argv[1], "painter_bounds") == 0)
         result = case_painter_bounds();
+    else if (strcmp(argv[1], "painter_seeded") == 0)
+        result = case_painter_seeded();
+    else if (strcmp(argv[1], "painter_control_scale") == 0)
+        result = case_painter_control_scale();
+    else if (strcmp(argv[1], "painter_control_clip") == 0)
+        result = case_painter_control_clip();
+    else if (strcmp(argv[1], "painter_control_collision") == 0)
+        result = case_painter_control_collision();
+    else if (strcmp(argv[1], "painter_control_bounds") == 0)
+        result = case_painter_control_bounds();
     else if (strcmp(argv[1], "arithmetic") == 0)
         result = case_arithmetic();
     else if (strcmp(argv[1], "flags") == 0) result = case_flags();
