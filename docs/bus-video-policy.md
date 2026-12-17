@@ -128,7 +128,12 @@ the sprite image, 1 advances the quadrant, and values 2–255 describe the next
 source-row address and its 1–254 bytes. Raw sprite reads and stores use indexed
 16-bit RAM directly, including addresses numerically in the CPU MMIO range,
 and wrap at `$FFFF`; these accesses do not invoke device registers or CPU write
-watches.
+watches. The first raw source fetch of each emitted destination row also
+carries a 72-tick row-start price, so that read holds 77 ticks; each vertical
+repeat re-processes the source record and pays it again. The price is the
+measured warm-row base from the pinned MIT sprite guide, which gives a
+one-pen expansion row as close to 72 plus twice its outputs. A measured W8
+eight-output warm row was about 89 ticks.
 
 The source describes horizontal and vertical size as 8.8 fixed point, with
 `$0100` representing one destination unit. Literal rows derive source pixels
@@ -161,10 +166,10 @@ software ceiling bounds cyclic chains and maximum-scale rows; the counter is
 checked before each new grant. A 160 by 102 background fill wrote all 8,160
 video bytes in 16,345 grants, leaving 16,423 grants of headroom. A two-SCB
 cyclic chain reached the ceiling at guest tick 167,645 on both profiles. Each
-grant has a positive price of one to ten ticks, and non-grant geometry work is
-bounded to a single step, so chains cannot spin without consuming the finite
-grant budget. The measured fill is a software workload bound, not a physical
-timing claim.
+grant has a positive bounded price, from one tick for column work through 77
+for a row-start source fetch, and non-grant geometry work is bounded to a
+single step, so chains cannot spin without consuming the finite grant budget.
+The measured fill is a software workload bound, not a physical timing claim.
 
 The RAM prices and step ceiling are unverified software policy. The hardware
 reference describes SCB fields, fixed-point scale, clipping, background video

@@ -58,7 +58,7 @@ of this 176-byte record.
 | 14 | 1 | `quadrant` | Quadrant progress, from 0 through 4. |
 | 15 | 1 | `bit_count` | Buffered source bits, most-significant valid bit first. Literal rows retain fewer than one pen index. Packed rows request a refill with fewer than five header bits and can retain up to seven trailing marker/padding bits while a decoded line is painted. |
 | 16 | 8 | `grant_start_tick` | Absolute guest master tick when the current grant started. |
-| 24 | 8 | `grant_release_tick` | Exclusive guest tick at which the grant releases the bus. A read or full write holds five ticks, a partial write holds ten, and column work holds one. At restore, start must not exceed guest time, release must not precede it, and the stored interval must match its tag. |
+| 24 | 8 | `grant_release_tick` | Exclusive guest tick at which the grant releases the bus. A raw read holds five ticks, except the first fetch of an emitted destination row, which also carries the 72-tick row-start price and holds 77; a full write holds five, a partial write holds ten, and column work holds one. At restore, start must not exceed guest time, release must not precede it, and the stored interval must match its tag. |
 | 32 | 2 | `scb` | Current SCB raw RAM address. |
 | 34 | 2 | `next_scb` | Chained SCB raw RAM address staged from the current SCB. |
 | 36 | 2 | `source` | Current raw RAM source position; incremented as row bytes are read. |
@@ -194,5 +194,6 @@ The video, collision and depository fields feed the existing v6 digest through
 the same fieldwise serializer. The 176-byte record, field order and digest
 domain remain fixed; do not add C-struct copies or a second serializer.
 
-The five-tick raw RAM price and one-tick column price are deterministic
+The five-tick raw RAM price, the 72-tick row-start price on the first fetch of
+each emitted destination row, and the one-tick column price are deterministic
 software prices. Physical Lynx/Suzy timing remains unverified.

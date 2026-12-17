@@ -712,7 +712,7 @@ static suzy_live_machine load_literal_background(uint32_t profile, uint8_t x, ui
             0u, 0x02u, 0u, 0x02u, /* 2x in both directions */
             0x31u, 0xE2u, 0x45u, 0x67u, 0x89u, 0xABu, 0xCDu, 0xEFu
         };
-        const uint8_t rows[] = {2u, 0x20u, 0u};
+        const uint8_t rows[] = {3u, 0x20u, 0x00u, 0u};
         memcpy(live.machine->ram + SCB, scb, sizeof scb);
         memcpy(live.machine->ram + ROWS, rows, sizeof rows);
         memset(live.machine->ram + 0x6000u, 0x5Bu, 8160u);
@@ -772,13 +772,13 @@ static void run_suzy_literal_background(uint32_t profile)
             }
         }
     }
-    CHECK_NAMED(full == 2u && partial == 4u && restored_grants != 0u &&
+    CHECK_NAMED(full == 2u && partial == 8u && restored_grants != 0u &&
                 live.machine->sprite.done_pending != 0u,
                 "suzy.tracer.literal-byte-paint-grants-complete");
     const uint8_t *ram = live.machine->ram;
-    CHECK_NAMED(ram[0xFFFFu] == 0xCEu && ram[0u] == 0xE3u && ram[1u] == 0x37u &&
-                ram[79u] == 0xCEu && ram[80u] == 0xE3u && ram[81u] == 0x37u &&
-                ram[2u] == 0xC7u && ram[78u] == 0xC7u && ram[82u] == 0xC7u &&
+    CHECK_NAMED(ram[0xFFFFu] == 0xCEu && ram[0u] == 0xE3u && ram[1u] == 0x33u &&
+                ram[79u] == 0xCEu && ram[80u] == 0xE3u && ram[81u] == 0x33u &&
+                ram[2u] == 0x37u && ram[78u] == 0xC7u && ram[82u] == 0x37u &&
                 ram[159u] == 0xC7u,
                 "suzy.tracer.literal-paint-pens-scale-wrap-and-preserve-nibbles");
     for (size_t address = 0x6000u; address < 0x6000u + 8160u; address++) {
@@ -937,7 +937,7 @@ static bool override_guest_write(lynx_machine *machine, uint16_t address,
 
 static void run_painter_literal_scale_step(uint32_t profile)
 {
-    static const uint8_t rows[] = {2u, 0x12u, 0u};
+    static const uint8_t rows[] = {3u, 0x12u, 0x34u, 0u};
     const uint32_t previous_policy = test_timing_policy;
     test_timing_policy = LYNX_TIMING_POLICY_SUZY1;
     suzy_live_machine live = load_painter_literal_guest(
@@ -959,9 +959,9 @@ static void run_painter_literal_scale_step(uint32_t profile)
     CHECK_EQ_U64(consumed, 5000u);
     uint8_t after[3] = {0u, 0u, 0u};
     CHECK_EQ_U64(lynx_read_memory(live.machine, 0x40A0u, after, sizeof after), LYNX_OK);
-    CHECK_NAMED(after[0] == 0xCAu && after[1] == 0x55u,
+    CHECK_NAMED(after[0] == 0xCAu && after[1] == 0x55u && after[2] == 0x67u,
                 "sprite.literal.scale-step");
-    CHECK_NAMED(after[2] == 0xC7u && after[0] == 0xCAu && after[1] == 0x55u,
+    CHECK_NAMED(after[0] == 0xCAu && after[1] == 0x55u && after[2] == 0x67u,
                 "sprite.literal.scale-step-neighbor-preservation");
     uint8_t witness = 0u;
     CHECK_EQ_U64(lynx_read_memory(live.machine, 0x03F0u, &witness, 1u), LYNX_OK);
@@ -977,7 +977,7 @@ static void run_painter_literal_scale_step(uint32_t profile)
         return;
     }
     static const uint8_t negative_before[] = {0xC7u, 0xC7u, 0xC7u};
-    static const uint8_t negative_after[] = {0x55u, 0xC7u, 0xC7u};
+    static const uint8_t negative_after[] = {0x55u, 0x67u, 0xC7u};
     assert_video_span(live.machine, 0x40A0u, negative_before,
                       sizeof negative_before, "sprite.literal.clip-edge-negative-x-before");
     CHECK_EQ_U64(lynx_advance(live.machine, 5000u, &consumed, &stop), LYNX_OK);
@@ -1010,15 +1010,15 @@ static void run_painter_literal_flip_controls(uint32_t profile)
     static const uint8_t noflip_y20[] =
         {0xC7u, 0xC7u, 0xA5u, 0x67u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t noflip_y21[] =
-        {0xC7u, 0xC7u, 0x76u, 0x5Au, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+        {0xC7u, 0xC7u, 0x76u, 0x57u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t hflip_y20[] =
         {0xC7u, 0x65u, 0xA7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t hflip_y21[] =
-        {0xCAu, 0x56u, 0x77u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+        {0xC7u, 0x56u, 0x77u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t vflip_y19[] =
-        {0xC7u, 0xC7u, 0x76u, 0x5Au, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+        {0xC7u, 0xC7u, 0x76u, 0x57u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t both_y19[] =
-        {0xCAu, 0x56u, 0x77u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
+        {0xC7u, 0x56u, 0x77u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t both_y20[] =
         {0xC7u, 0x65u, 0xA7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u, 0xC7u};
     static const uint8_t blank_y21[] =
@@ -1102,8 +1102,8 @@ static void run_painter_literal_quadrants(uint32_t profile)
     CHECK_EQ_U64(lynx_read_memory(live.machine, 0x4698u, corners + 1u, 1u), LYNX_OK);
     CHECK_EQ_U64(lynx_read_memory(live.machine, 0x45F8u, corners + 2u, 1u), LYNX_OK);
     CHECK_EQ_U64(lynx_read_memory(live.machine, 0x45FBu, corners + 3u, 1u), LYNX_OK);
-    CHECK_NAMED(corners[0] == 0x5Au && corners[1] == 0xC8u &&
-                corners[2] == 0xCDu && corners[3] == 0x32u,
+    CHECK_NAMED(corners[0] == 0x57u && corners[1] == 0xC7u &&
+                corners[2] == 0xC7u && corners[3] == 0x37u,
                 "sprite.literal.asymmetric-four-quadrant-pixels-and-neighbor-nibbles");
     destroy_live_machine(&live);
 }
@@ -1126,9 +1126,9 @@ static void run_painter_literal_clip_edges(uint32_t profile)
         {0xE0u, 0, 5, one_row, sizeof one_row, 0x4190u,
          {0xA7u, 0xC7u, 0xC7u, 0xC7u}, "left"},
         {0xC0u, 5, 101, two_rows, sizeof two_rows, 0x5F92u,
-         {0xCAu, 0x57u, 0xC7u, 0xC7u}, "bottom"},
+         {0xCAu, 0xC7u, 0xC7u, 0xC7u}, "bottom"},
         {0xD0u, 5, 0, two_rows, sizeof two_rows, 0x4002u,
-         {0xCAu, 0x57u, 0xC7u, 0xC7u}, "top"}
+         {0xCAu, 0xC7u, 0xC7u, 0xC7u}, "top"}
     };
 
     for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
@@ -1314,13 +1314,13 @@ static void run_painter_literal_restore(uint32_t profile, bool later_quadrant)
 
     uint64_t consumed = 0u;
     lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
-    CHECK_EQ_U64(lynx_advance(source.machine, 37u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(source.machine, 10u, &consumed, &stop), LYNX_OK);
     CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
-    CHECK_EQ_U64(consumed, 37u);
-    CHECK_EQ_U64(lynx_advance(restored.machine, 37u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(consumed, 10u);
+    CHECK_EQ_U64(lynx_advance(restored.machine, 10u, &consumed, &stop), LYNX_OK);
     CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
-    CHECK_EQ_U64(consumed, 37u);
-    advance_painter_sliced(watched.machine, 37u,
+    CHECK_EQ_U64(consumed, 10u);
+    advance_painter_sliced(watched.machine, 10u,
                            "sprite.literal.snapshot-sliced-common-tick");
     compare_public_snapshot_observations(source.machine, restored.machine,
                                          "sprite.literal.snapshot-common-tick-coarse");
@@ -1361,11 +1361,11 @@ static void run_painter_literal_restore(uint32_t profile, bool later_quadrant)
 
 static void run_painter_packed_equivalence(uint32_t profile)
 {
-    static const uint8_t literal_rows[] = {2u, 0x12u, 0u};
-    /* MSB-first: literal packet count=2, indices 1 and 2, zero row header,
-       then one declared padding byte that must not become another pen. */
-    static const uint8_t packed_rows[] = {5u, 0x88u, 0x90u, 0x00u, 0xFFu, 0u};
-    static const uint8_t expected[] = {0xC7u, 0xCAu, 0x57u, 0xC7u};
+    static const uint8_t literal_rows[] = {3u, 0x12u, 0x34u, 0u};
+    /* MSB-first: literal packet count=3, indices 1, 2 and 3, then a zero row
+       header. A literal row carries the same three pens before its stop bit. */
+    static const uint8_t packed_rows[] = {4u, 0x90u, 0x91u, 0x80u, 0u};
+    static const uint8_t expected[] = {0xC7u, 0xCAu, 0x56u, 0xC7u};
     suzy_live_machine literal = load_painter_literal_guest(
         profile, 0xC0u, 5, 5, 0x0100u, 0x0100u,
         literal_rows, sizeof literal_rows);
@@ -1404,11 +1404,11 @@ static void run_painter_packed_equivalence(uint32_t profile)
 
 static void run_painter_packed_repeat(uint32_t profile)
 {
-    static const uint8_t literal_rows[] = {2u, 0x11u, 0u};
-    /* MSB-first: repeat packet count=2, index 1, zero row header, and a
-       declared pad byte after the marker. */
-    static const uint8_t packed_rows[] = {4u, 0x08u, 0x80u, 0xFFu, 0u};
-    static const uint8_t expected[] = {0xC7u, 0xCAu, 0xA7u, 0xC7u};
+    static const uint8_t literal_rows[] = {3u, 0x11u, 0x11u, 0u};
+    /* MSB-first: repeat packet count=3, index 1, then a zero row header. A
+       repeat of one is not encodable: a zero header ends the row. */
+    static const uint8_t packed_rows[] = {3u, 0x10u, 0x80u, 0u};
+    static const uint8_t expected[] = {0xC7u, 0xCAu, 0xAAu, 0xC7u};
     suzy_live_machine literal = load_painter_literal_guest(
         profile, 0xC0u, 5, 5, 0x0100u, 0x0100u,
         literal_rows, sizeof literal_rows);
@@ -1658,11 +1658,11 @@ static void run_painter_packed_snapshot(uint32_t profile, bool repeated)
 
 static void run_painter_geometry_lines(uint32_t profile)
 {
-    static const uint8_t two_pens[] = {2u, 0x12u, 0u};
-    static const uint8_t one_pen[] = {2u, 0x11u, 0u};
-    static const uint8_t stretched_y10[] = {0xA5u, 0xC7u, 0xC7u};
-    static const uint8_t stretched_y11[] = {0xA5u, 0x57u, 0xC7u};
-    static const uint8_t stretched_y12[] = {0xAAu, 0x55u, 0xC7u};
+    static const uint8_t two_pens[] = {3u, 0x12u, 0x34u, 0u};
+    static const uint8_t one_pen[] = {3u, 0x11u, 0x11u, 0u};
+    static const uint8_t stretched_y10[] = {0xA5u, 0x67u, 0xC7u};
+    static const uint8_t stretched_y11[] = {0xA5u, 0x56u, 0xC7u};
+    static const uint8_t stretched_y12[] = {0xAAu, 0x55u, 0x66u};
     suzy_live_machine live = load_painter_geometry_guest(
         profile, 0x20u, 10, 10, 0x0100u, 0x0300u, 0x0080u, 0u,
         two_pens, sizeof two_pens);
@@ -1685,8 +1685,8 @@ static void run_painter_geometry_lines(uint32_t profile)
                 "sprite.geometry.line-steps-complete");
     destroy_live_machine(&live);
 
-    static const uint8_t tilt_y10[] = {0xA7u, 0xC7u, 0xC7u};
-    static const uint8_t tilt_y11[] = {0xAAu, 0xC7u, 0xC7u};
+    static const uint8_t tilt_y10[] = {0xAAu, 0xC7u, 0xC7u};
+    static const uint8_t tilt_y11[] = {0xAAu, 0xA7u, 0xC7u};
     live = load_painter_geometry_guest(
         profile, 0x20u, -1, 10, 0x0100u, 0x0200u, 0u, 0x0100u,
         one_pen, sizeof one_pen);
@@ -1705,9 +1705,9 @@ static void run_painter_geometry_lines(uint32_t profile)
                 "sprite.geometry.tilt-completes");
     destroy_live_machine(&live);
 
-    static const uint8_t negative_tilt_y10[] = {0xC7u, 0xCAu, 0xA7u};
-    static const uint8_t negative_tilt_y11[] = {0xC7u, 0xAAu, 0xC7u};
-    static const uint8_t negative_tilt_y12[] = {0xCAu, 0xA7u, 0xC7u};
+    static const uint8_t negative_tilt_y10[] = {0xC7u, 0xCAu, 0xAAu};
+    static const uint8_t negative_tilt_y11[] = {0xC7u, 0xAAu, 0xA7u};
+    static const uint8_t negative_tilt_y12[] = {0xCAu, 0xAAu, 0xC7u};
     live = load_painter_geometry_guest(
         profile, 0x20u, 3, 10, 0x0100u, 0x0300u, 0u, 0xFF00u,
         one_pen, sizeof one_pen);
@@ -1726,7 +1726,7 @@ static void run_painter_geometry_lines(uint32_t profile)
                       sizeof negative_tilt_y12, "sprite.geometry.negative-tilt-y12");
     destroy_live_machine(&live);
 
-    static const uint8_t shrinking_y15[] = {0xA5u, 0xC7u, 0xC7u};
+    static const uint8_t shrinking_y15[] = {0xA5u, 0x67u, 0xC7u};
     static const uint8_t shrinking_y16[] = {0x57u, 0xC7u, 0xC7u};
     static const uint8_t shrinking_y17[] = {0xC7u, 0xC7u, 0xC7u};
     live = load_painter_geometry_guest(
@@ -1747,11 +1747,13 @@ static void run_painter_geometry_lines(uint32_t profile)
                       sizeof shrinking_y17, "sprite.geometry.shrink-to-zero-y17");
     destroy_live_machine(&live);
 
-    static const uint8_t vertical_rows[] = {2u, 0x11u, 2u, 0x22u, 2u, 0x33u, 0u};
-    static const uint8_t vertical_y20[] = {0xAAu, 0xC7u, 0xC7u};
-    static const uint8_t vertical_y21[] = {0x55u, 0x57u, 0xC7u};
-    static const uint8_t vertical_y22[] = {0x66u, 0x66u, 0xC7u};
-    static const uint8_t vertical_y23[] = {0x66u, 0x66u, 0x67u};
+    static const uint8_t vertical_rows[] = {
+        3u, 0x11u, 0x11u, 3u, 0x22u, 0x22u, 3u, 0x33u, 0x33u, 0u
+    };
+    static const uint8_t vertical_y20[] = {0xAAu, 0xA7u, 0xC7u};
+    static const uint8_t vertical_y21[] = {0x55u, 0x55u, 0xC7u};
+    static const uint8_t vertical_y22[] = {0x66u, 0x66u, 0x66u};
+    static const uint8_t vertical_y23[] = {0x66u, 0x66u, 0x66u};
     live = load_painter_geometry_guest(
         profile, 0x30u, 10, 20, 0x0100u, 0x0100u, 0x0080u, 0u,
         vertical_rows, sizeof vertical_rows);
@@ -1772,7 +1774,7 @@ static void run_painter_geometry_lines(uint32_t profile)
                       sizeof vertical_y23, "sprite.geometry.vstretch-y23");
     destroy_live_machine(&live);
 
-    static const uint8_t viewport_expected[] = {0xA5u, 0xC7u};
+    static const uint8_t viewport_expected[] = {0xA5u, 0x67u};
     live = load_painter_geometry_guest(
         profile, 0x20u, 10, 10, 0x0100u, 0x0100u, 0u, 0u,
         two_pens, sizeof two_pens);
@@ -1793,7 +1795,7 @@ static void run_painter_geometry_lines(uint32_t profile)
     destroy_live_machine(&live);
 
     static const uint8_t flipped_y20[] = {0xC7u, 0x65u, 0xA7u};
-    static const uint8_t flipped_y19[] = {0xCAu, 0x56u, 0x77u};
+    static const uint8_t flipped_y19[] = {0xC7u, 0x56u, 0x77u};
     static const uint8_t flipped_rows[] = {
         3u, 0x12u, 0x34u, 3u, 0x43u, 0x21u, 0u
     };
@@ -1813,7 +1815,7 @@ static void run_painter_geometry_lines(uint32_t profile)
                       sizeof flipped_y19, "sprite.geometry.flipped-traversal-y19");
     destroy_live_machine(&live);
 
-    static const uint8_t clipped_visible[] = {0xAAu, 0xC7u};
+    static const uint8_t clipped_visible[] = {0xAAu, 0xA7u};
     static const uint8_t clipped_untouched[] = {0xC7u, 0xC7u};
     live = load_painter_geometry_guest(
         profile, 0x20u, -10, 10, 0x0100u, 0x0200u, 0u, 0x0A00u,
@@ -1834,8 +1836,8 @@ static void run_painter_geometry_lines(uint32_t profile)
 
 static suzy_live_machine load_painter_reuse_chain(uint32_t profile)
 {
-    static const uint8_t first_rows[] = {2u, 0x12u, 0u};
-    static const uint8_t second_rows[] = {2u, 0x21u, 0u};
+    static const uint8_t first_rows[] = {3u, 0x12u, 0x34u, 0u};
+    static const uint8_t second_rows[] = {3u, 0x21u, 0x43u, 0u};
     suzy_live_machine live = load_painter_geometry_guest(
         profile, 0x20u, 2, 2, 0x0100u, 0x0100u, 0x0080u, 0x0080u,
         first_rows, sizeof first_rows);
@@ -1855,8 +1857,8 @@ static suzy_live_machine load_painter_reuse_chain(uint32_t profile)
 
 static void run_painter_palette_geometry_reuse(uint32_t profile)
 {
-    static const uint8_t first_scb[] = {0xA5u, 0xC7u};
-    static const uint8_t second_line1[] = {0x5Au, 0xC7u};
+    static const uint8_t first_scb[] = {0xA5u, 0x67u};
+    static const uint8_t second_line1[] = {0x5Au, 0x77u};
     static const uint8_t second_line2[] = {0x5Au, 0xA7u, 0xC7u};
     suzy_live_machine source = load_painter_reuse_chain(profile);
     if (source.machine == NULL) {
@@ -1991,7 +1993,10 @@ static suzy_live_machine load_painter_collision_guest(
     uint8_t scb_collision, uint8_t sprgo, uint8_t prior_collision,
     uint16_t colloff)
 {
-    static const uint8_t row[] = {2u, 0xA0u, 0u};
+    /* Three literal pens: index A, index 0, index A. The first two pixels
+       keep the original pen/transparent pair and the third is clipped by the
+       asserted byte span. */
+    static const uint8_t row[] = {3u, 0xA0u, 0xA0u, 0u};
     suzy_live_machine live = load_painter_guest_config(
         profile, (uint8_t)(0xC0u | type), 0x90u, sprsys, sprgo, scb_address,
         scb_collision, 0x6000u, colloff, 0, 0, 0x0100u, 0x0100u,
@@ -2009,26 +2014,26 @@ static void run_painter_collision_mode_cases(uint32_t profile)
         uint8_t type, pen, video, collision, depository;
         const char *name;
     } cases[] = {
-        {0u, 0x0Au, 0xA0u, 0x00u, 0x00u, "background-ordinary"},
+        {0u, 0x0Au, 0xA0u, 0x33u, 0x00u, "background-ordinary"},
         {1u, 0x0Au, 0xA0u, 0xD2u, 0x00u, "background-no-collision"},
-        {2u, 0x0Au, 0xA0u, 0x33u, 0x0Du, "boundary-shadow-ordinary"},
-        {3u, 0x0Au, 0xA0u, 0x33u, 0x0Du, "boundary-ordinary"},
+        {2u, 0x0Au, 0xA7u, 0x32u, 0x0Du, "boundary-shadow-ordinary"},
+        {3u, 0x0Au, 0xA7u, 0x32u, 0x0Du, "boundary-ordinary"},
         {4u, 0x0Au, 0xA7u, 0x32u, 0x0Du, "normal-ordinary"},
         {5u, 0x0Au, 0xA7u, 0xD2u, 0x00u, "non-collidable-ordinary"},
         {6u, 0x0Au, 0x67u, 0x32u, 0x0Du, "xor-shadow-ordinary"},
         {7u, 0x0Au, 0xA7u, 0x32u, 0x0Du, "shadow-ordinary"},
-        {0u, 0x0Eu, 0xE0u, 0xD0u, 0x00u, "background-shadow-E"},
+        {0u, 0x0Eu, 0xE0u, 0xD3u, 0x00u, "background-shadow-E"},
         {1u, 0x0Eu, 0xE0u, 0xD2u, 0x00u, "background-no-collision-E"},
-        {2u, 0x0Eu, 0xE0u, 0xD3u, 0x02u, "boundary-shadow-E"},
-        {3u, 0x0Eu, 0xE0u, 0x33u, 0x0Du, "boundary-E"},
+        {2u, 0x0Eu, 0xE7u, 0xD2u, 0x00u, "boundary-shadow-E"},
+        {3u, 0x0Eu, 0xE7u, 0x32u, 0x0Du, "boundary-E"},
         {4u, 0x0Eu, 0xE7u, 0x32u, 0x0Du, "normal-E"},
         {5u, 0x0Eu, 0xE7u, 0xD2u, 0x00u, "non-collidable-E"},
         {6u, 0x0Eu, 0x27u, 0xD2u, 0x00u, "xor-shadow-E"},
         {7u, 0x0Eu, 0xE7u, 0xD2u, 0x00u, "shadow-E"},
-        {0u, 0x0Fu, 0xF0u, 0x00u, 0x00u, "background-F"},
+        {0u, 0x0Fu, 0xF0u, 0x33u, 0x00u, "background-F"},
         {1u, 0x0Fu, 0xF0u, 0xD2u, 0x00u, "background-no-collision-F"},
-        {2u, 0x0Fu, 0xC0u, 0x33u, 0x0Du, "boundary-shadow-F"},
-        {3u, 0x0Fu, 0xC0u, 0x33u, 0x0Du, "boundary-F"},
+        {2u, 0x0Fu, 0xC7u, 0x32u, 0x0Du, "boundary-shadow-F"},
+        {3u, 0x0Fu, 0xC7u, 0x32u, 0x0Du, "boundary-F"},
         {4u, 0x0Fu, 0xF7u, 0x32u, 0x0Du, "normal-F"},
         {5u, 0x0Fu, 0xF7u, 0xD2u, 0x00u, "non-collidable-F"},
         {6u, 0x0Fu, 0x37u, 0x32u, 0x0Du, "xor-shadow-F"},
@@ -2479,9 +2484,10 @@ static void run_painter_address_wraps(uint32_t profile)
 
 static void run_painter_full_screen(uint32_t profile)
 {
-    uint8_t row[82] = {0u};
-    row[0] = 81u;
+    uint8_t row[83] = {0u};
+    row[0] = 82u;
     row[81] = 0u;
+    row[82] = 0u;
     suzy_live_machine live = load_painter_guest_config(
         profile, 0xC0u, 0x90u, 0x20u, 0x01u, 0x0300u,
         0u, 0u, 0u, 0, 0, 0x0100u, 0x6600u, row, sizeof row);
@@ -2512,7 +2518,7 @@ static void run_painter_full_screen(uint32_t profile)
                 live.machine->sprite.done_pending == 1u &&
                 live.machine->sprite.chain_counter < LYNX__SUZY_SPRITE_STEP_LIMIT,
                 "sprite.bounds.valid-fill-completes-before-work-cap");
-    CHECK_NAMED(live.machine->sprite.chain_counter == 16345u,
+    CHECK_NAMED(live.machine->sprite.chain_counter == 16549u,
                 "sprite.bounds.full-screen-grant-inventory");
     CHECK_NAMED(live.machine->video.refresh_busy_until != 0u,
                 "sprite.bounds.refresh-competes-with-full-screen-fill");
@@ -3118,7 +3124,7 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
                 CHECK_EQ_U64(source.machine->sprite.busy, 0u);
                 CHECK_NAMED(source.machine->sprite.busy == 0u &&
                             source.machine->sprite.done_pending == 1u &&
-                            source.machine->sprite.chain_counter == 78u,
+                            source.machine->sprite.chain_counter == 66u,
                             "suzy.tracer.two-scaled-rows-complete-with-priced-work");
                 uint8_t source_digest[32], restored_digest[32];
                 CHECK_EQ_U64(lynx_state_digest(source.machine, source_digest), LYNX_OK);
@@ -3192,8 +3198,8 @@ static void run_suzy_scaled_sprite_work(uint32_t profile)
         CHECK_EQ_U64(consumed, 1000u);
         CHECK_NAMED(partial.machine->sprite.busy == 0u &&
                     partial.machine->sprite.done_pending == 1u &&
-                    partial.machine->sprite.chain_counter == 21u,
-                    "suzy.tracer.literal-partial-bpp-pixel-counts-for-scaled-work");
+                    partial.machine->sprite.chain_counter == 20u,
+                    "suzy.tracer.literal-stop-bit-pens-count-for-scaled-work");
     }
     destroy_live_machine(&partial);
 

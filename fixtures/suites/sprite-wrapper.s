@@ -71,6 +71,26 @@ suite_entry:
         lda #>suite_default_irq
         sta INTVECTH
 
+        ; A tier-A direct load skips the boot ROM, which normally leaves the
+        ; documented display line and frame timers running. The shared runner
+        ; synchronizes on TIM2CNT, so reproduce that documented boot state:
+        ; Timer 0 at a 1 us source with backup 158 (159 us lines) clocks the
+        ; linked Timer 2 with backup 104 (105 lines per frame).
+        stz TIM0CTLA
+        stz TIM2CTLA
+        stz TIM0CTLB
+        stz TIM2CTLB
+        lda #158
+        sta TIM0BKUP
+        sta TIM0CNT
+        lda #104
+        sta TIM2BKUP
+        sta TIM2CNT
+        lda #$18
+        sta TIM0CTLA
+        lda #$1F
+        sta TIM2CTLA
+
         lda #$01
         sta suite_progress
         jsr _run_tests
