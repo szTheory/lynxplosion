@@ -26,6 +26,9 @@ mkdir "$payload"
 config=fixtures/diagnostic/av_probe.cfg
 source=fixtures/diagnostic/av_probe.s
 manifest=fixtures/manifests/av-probe.manifest
+audio_config=fixtures/diagnostic/audio_probe.cfg
+audio_source=fixtures/diagnostic/audio_probe.s
+audio_manifest=fixtures/manifests/audio-probe.manifest
 for tool in ca65 ld65; do
   awk -v path="bin/$tool" '$2 == path {print}' build/pins/cc65/.lynx-build-files >"$work/$tool.sha256"
   (cd build/pins/cc65 && sha256sum -c "$work/$tool.sha256")
@@ -34,16 +37,21 @@ build/pins/cc65/bin/ca65 --cpu 65SC02 -o "$work/av_probe.o" "$source"
 build/pins/cc65/bin/ld65 -C "$config" -o "$payload/av_probe.bll" "$work/av_probe.o"
 guest_sha=$(sed -n 's/^av_guest_sha256 = //p' "$manifest")
 printf '%s  %s\n' "$guest_sha" "$payload/av_probe.bll" | sha256sum -c -
+build/pins/cc65/bin/ca65 --cpu 65SC02 -o "$work/audio_probe.o" "$audio_source"
+build/pins/cc65/bin/ld65 -C "$audio_config" -o "$payload/audio_probe.bll" "$work/audio_probe.o"
+audio_guest_sha=$(sed -n 's/^av_guest_sha256 = //p' "$audio_manifest")
+printf '%s  %s\n' "$audio_guest_sha" "$payload/audio_probe.bll" | sha256sum -c -
 
 cmake -S . -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLYNX_LIBRETRO=ON
 cmake --build "$work/build" --target lynx-libretro-smoke
 "$work/build/lynx-libretro-smoke" "$payload/av_probe.bll"
+"$work/build/lynx-libretro-smoke" "$payload/audio_probe.bll"
 cp "$work/build/lynxplosion_libretro.so" "$payload/"
 cp frontend/libretro/lynxplosion_libretro.info LICENSE docs/deck-preview.md "$payload/"
 cp docs/licenses/muhtari-MIT.txt "$payload/"
 sed -n '12,27s/^ \* \{0,1\}//p' third_party/libretro/libretro.h > "$payload/libretro-MIT.txt"
 git rev-parse HEAD > "$payload/SOURCE-COMMIT"
-(cd "$payload" && sha256sum lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll > SHA256SUMS)
+(cd "$payload" && sha256sum lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll audio_probe.bll > SHA256SUMS)
 archive=lynxplosion-linux-x86_64.tar.gz
 tar -C "$work" -czf "$out/$archive" lynxplosion
 (cd "$out" && sha256sum "$archive" > "$archive.sha256")

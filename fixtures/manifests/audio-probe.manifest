@@ -1,0 +1,14 @@
+source = fixtures/diagnostic/audio_probe.s (project-authored)
+revision = in-repo
+recipe = pinned ca65 --cpu 65SC02 and ld65 -C fixtures/diagnostic/audio_probe.cfg -Ln; local tool byte identities verified against .lynx-build-files; consumer av-replay PCM capture
+sha256 = b5dc5ca5ffebd3059a575e2aa8d597edc9110f000047d1f3ada1002863dc67b2
+av_config_sha256 = 8b256409813b8cb56669c82f2ed40163e8de57f1613db56ac13b9696fddbef22
+av_guest_sha256 = aed5952d34a50bacea6e986e98f0852b16e5b5583e44e4bb048379b15dfd9acf
+av_guest_bytes = 225
+licence = Apache-2.0 project source
+notices = none
+allowed_use = original midrange audio listening diagnostic and distributable preview demo
+startup_tier = A
+profile = none
+evidence_tier = R
+files = fixtures/diagnostic/audio_probe.s fixtures/diagnostic/audio_probe.cfg

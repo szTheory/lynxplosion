@@ -1,27 +1,64 @@
 # Lynxplosion Steam Deck preview
 
-This Linux x86-64 build runs the included project homebrew `av_probe.bll`
-through RetroArch. The demo uses direct RAM load and requires no BIOS.
-Cartridge formats such as `.lnx`, saves and cheats are outside this preview.
+This Linux x86-64 build runs two project homebrew demos through RetroArch:
+`av_probe.bll` (input and video marker) and `audio_probe.bll` (audible
+midrange tone). Both use direct RAM load and require no BIOS. Cartridge
+formats such as `.lnx`, saves and cheats are outside this preview.
 
-1. Extract the archive in Desktop Mode. Check its download with
+## Already verified — no action needed
+
+ES-DE launch, core loading, and the visible input marker (`av_probe.bll`
+turns red while RetroPad A is held and green on release) passed on the Deck
+on 2026-12-14 and are unchanged. Do not re-check launch or core loading.
+
+## Audio check — the only manual step
+
+Use the preview archive built from the same checked commit:
+
+- Archive: `lynxplosion-linux-x86_64.tar.gz`
+- Checksum: `lynxplosion-linux-x86_64.tar.gz.sha256` (in the same download)
+- Inside: `lynxplosion/audio_probe.bll`, SHA-256
+  `aed5952d34a50bacea6e986e98f0852b16e5b5583e44e4bb048379b15dfd9acf`,
+  also listed in the archive's `SHA256SUMS`.
+
+1. Extract the archive in Desktop Mode and run
    `sha256sum -c lynxplosion-linux-x86_64.tar.gz.sha256`.
-2. In RetroArch, check **Settings → Directory** for the **Cores** and **Core
-   Info** folders. Copy `lynxplosion_libretro.so` and
-   `lynxplosion_libretro.info` to those folders. Use a location your
-   RetroArch installation can read and, when copying, that you can write.
-3. Select **Load Core** and choose **Atari - Lynx (Lynxplosion Preview)**.
-   Use **Load Content** to open `av_probe.bll`. Hold RetroPad **A**.
-   The small display marker changes color and a tone plays while held.
-   Check both the release and the next press. RetroArch's input mapping
-   controls which physical button acts as RetroPad A.
+2. In RetroArch, load the already-installed **Atari - Lynx (Lynxplosion
+   Preview)** core, then **Load Content** and open `audio_probe.bll`. Load it
+   the same way the passed ES-DE run loaded `av_probe.bll`; no launch result
+   needs re-confirming.
+3. Set **Settings → Audio → Audio Enabled** to ON, **Volume Level** to
+   `0 dB`, and the output device to the Deck speakers. Raise the Deck's own
+   volume to at least half.
+4. Press and hold the face button at the **bottom** face position — the
+   button printed **B** on the Deck, which is where an Xbox pad's **A**
+   sits. This is RetroPad A under positional bindings. Steam Input,
+   RetroArch controller profiles and remaps can move it.
+5. Hold for about two seconds. The marker should turn **red**, and a steady
+   **440 Hz** tone should be **plainly audible** through the speakers.
+   Release: the marker returns to green and the tone stops completely.
+
+A tone at this level is clearly audible if the speaker path works; it is not
+a subtle high-frequency buzz.
+
+## How to report the result
+
+Reply with one of:
+
+- **Tone heard** — the marker turned red and the tone was audible.
+- **Red marker, no tone** — this is a real finding in the speaker or audio
+  path, not a setup error. Say so exactly; do not retry indefinitely.
+- **Marker did not turn red** — the press did not reach RetroPad A. Try the
+  other face buttons or check RetroArch **Settings → Input → Port 1
+  Binds**; do not report this as an audio failure.
 
 ## Launching from ES-DE
 
-First verify the core and demo in RetroArch. For ES-DE, use a separate custom
-system for `.bll` demos so the existing Atari Lynx library keeps its current
-emulator. Put `av_probe.bll` in a `lynxplosion-preview` folder under your
-ES-DE ROM directory. In the ES-DE application data directory, create
+This route already passed; keep it for convenience. First verify the core
+and demo in RetroArch. For ES-DE, use a separate custom system for `.bll`
+demos so the existing Atari Lynx library keeps its current emulator. Put
+`av_probe.bll` and `audio_probe.bll` in a `lynxplosion-preview` folder under
+your ES-DE ROM directory. In the ES-DE application data directory, create
 `custom_systems/es_systems.xml` with this system or add the `<system>` entry
 to your existing file:
 
@@ -42,17 +79,17 @@ to your existing file:
 If ES-DE cannot find the installed core through `%CORE_RETROARCH%`, use its
 quoted absolute path as seen by RetroArch. ES-DE documents the
 [custom system fields and emulator placeholders](https://gitlab.com/es-de/emulationstation-de/-/blob/master/INSTALL.md#es_systemsxml).
-The packaged smoke test exercises the libretro callbacks against the bundled
-demo. The Deck and ES-DE launch are separate physical checks.
+The packaged smoke test exercises the libretro callbacks against both
+bundled demos. The Deck and ES-DE launch are separate physical checks.
 
 ## Building another preview
 
 On x86-64 Linux, run `sh scripts/check.sh` from a clean checkout, then run
 `sh scripts/package-deck-preview.sh PATH_TO_EXISTING_OUTPUT_DIRECTORY`.
-The package contains the library, core info, original homebrew, licence
-notices, checksums and the source commit. The Linux CI run on main produces
-the same bundle after the full gate. Use the artifact from the exact checked
-commit when cutting a GitHub prerelease.
+The package contains the library, core info, both original homebrew demos,
+licence notices, checksums and the source commit. The Linux CI run on main
+produces the same bundle after the full gate. Use the artifact from the exact
+checked commit when cutting a GitHub prerelease.
 
 ## Before publishing
 
