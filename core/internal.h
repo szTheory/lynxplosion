@@ -326,15 +326,61 @@ static inline uint16_t lynx__sprite_suzy_word(const lynx__suzy_state *suzy,
                       ((uint16_t)suzy->registers[(uint8_t)(index + 1u)] << 8));
 }
 
+static inline uint8_t lynx__sprite_bits_per_pixel(const lynx__sprite_state *sprite)
+{
+    return (uint8_t)(((sprite->scb_staging[0] >> 6) & 0x03u) + 1u);
+}
+
+/* Literal rows carry bpp-bit pens, most significant bit first, followed by a
+   single stop bit at the end of the declared row bytes. The pinned source
+   comments call that stop bit the line end bit and do not count it as a pen,
+   so the row holds (8 * input_length - 1) / bpp pens. */
+static inline uint32_t lynx__sprite_literal_pen_count(uint8_t input_length,
+                                                      uint8_t bpp)
+{
+    const uint32_t bits = (uint32_t)input_length * 8u;
+    return bits == 0u ? 0u : (bits - 1u) / bpp;
+}
+
+/* Pen index of literal column `column` within the source byte group that has
+   just been fetched. Group bounds come from complete pens only, so a pen that
+   straddles into an unfetched byte is not selected yet. */
+static inline uint8_t lynx__sprite_literal_pen(const lynx__sprite_state *sprite,
+                                               uint8_t bpp, uint32_t scale,
+                                               uint32_t column)
+{
+    if (sprite->input_cursor == 0u) return 0u;
+    const uint32_t group_start =
+        (8u * (uint32_t)(sprite->input_cursor - 1u)) / bpp;
+    const uint32_t total =
+        lynx__sprite_literal_pen_count(sprite->input_length, bpp);
+    uint32_t group_end = (8u * (uint32_t)sprite->input_cursor) / bpp;
+    if (group_end > total) group_end = total;
+    if (group_start >= group_end) return 0u;
+    uint32_t pen = group_start;
+    for (uint32_t candidate = group_start; candidate < group_end; candidate++) {
+        if (((candidate * scale) >> 8) <= column) pen = candidate;
+        else break;
+    }
+    const uint32_t bit = pen * bpp;
+    const uint32_t byte = bit / 8u;
+    const uint32_t bit_in_byte = bit % 8u;
+    const uint32_t raw = ((uint32_t)sprite->packed_source_latch[byte & 7u] << 8) |
+                         sprite->packed_source_latch[(byte + 1u) & 7u];
+    const uint32_t shift = 16u - bit_in_byte - bpp;
+    const uint32_t mask = (UINT32_C(1) << bpp) - 1u;
+    return (uint8_t)((raw >> shift) & mask);
+}
+
 static inline uint8_t lynx__sprite_pen_index_for_column(
     const lynx__sprite_state *sprite, bool packed, uint32_t scale,
     uint32_t first, uint32_t middle, uint32_t column)
 {
     if (!packed) {
-        const uint8_t source =
-            sprite->packed_source_latch[(sprite->input_cursor - 1u) & 7u];
-        return column >= middle ? (uint8_t)(source & 0x0Fu) :
-                                  (uint8_t)(source >> 4);
+        (void)first;
+        (void)middle;
+        return lynx__sprite_literal_pen(sprite, lynx__sprite_bits_per_pixel(sprite),
+                                        scale, column);
     }
     const uint32_t packed_first_index = (uint32_t)sprite->column -
                                         sprite->output_cursor;
@@ -348,7 +394,6 @@ static inline uint8_t lynx__sprite_pen_index_for_column(
                                            (uint8_t)(packed_pens >> 4);
         }
     }
-    (void)first;
     return 0u;
 }
 
@@ -404,10 +449,17 @@ static inline bool lynx__sprite_pixel_operation(
         end = ((packed_first_index + sprite->output_cursor) * scale) >> 8;
     } else {
         if (sprite->input_cursor == 0u) return false;
-        const uint32_t pen = ((uint32_t)sprite->input_cursor - 1u) * 2u;
-        first = (pen * scale) >> 8;
-        middle = ((pen + 1u) * scale) >> 8;
-        end = ((pen + 2u) * scale) >> 8;
+        const uint8_t bpp = lynx__sprite_bits_per_pixel(sprite);
+        const uint32_t group_start =
+            (8u * (uint32_t)(sprite->input_cursor - 1u)) / bpp;
+        const uint32_t total =
+            lynx__sprite_literal_pen_count(sprite->input_length, bpp);
+        uint32_t group_end = (8u * (uint32_t)sprite->input_cursor) / bpp;
+        if (group_end > total) group_end = total;
+        if (group_start >= group_end) return false;
+        first = (group_start * scale) >> 8;
+        middle = first;
+        end = (group_end * scale) >> 8;
     }
     const uint32_t width = end - first;
     if (width == 0u || remaining > width) return false;
@@ -457,8 +509,10 @@ static inline bool lynx__sprite_pixel_operation(
     for (uint8_t pixel = 0u; pixel < count; pixel++) {
         const uint8_t pixel_x = pixel == 0u ? (uint8_t)(x & 1) : second_x;
         const uint8_t pen = pixel == 0u ? color : type_second;
-        const bool opaque = background ||
-            (type == 3u || type == 2u ? pen != 0x0Fu : pen != 0u);
+        const bool opaque = background || ((type == 2u || type == 3u) ?
+            (pen != 0u && pen != 0x0Fu) : pen != 0u);
+        /* Pen E preserves existing collision data for the types that expose a
+           shadow pen; the first/second collidable pen decides the write. */
         const bool shadow_e = pen == 0x0Eu &&
             (type == 2u || type == 6u || type == 7u || type == 0u);
         if (opaque) {
@@ -468,16 +522,20 @@ static inline bool lynx__sprite_pixel_operation(
             video_data = (uint8_t)((video_data & (uint8_t)~nibble_mask) | nibble);
         }
         if (!lynx__sprite_collision_disabled(sprite) && !shadow_e) {
+            /* Background pens replace the collision nibble with this sprite's
+               collision ID without detecting. Boundary-shadow and boundary
+               treat pen 0 as fully transparent; boundary-shadow also keeps
+               pen F collision-active while it stays video-transparent. */
             const bool collision_background = type == 0u;
             const bool detect = lynx__sprite_collision_type(type);
             const bool collidable = collision_background ||
-                (detect && (type == 3u ? true :
-                  type == 2u ? pen != 0x0Eu :
+                (detect && (type == 3u ? pen != 0u :
+                  type == 2u ? (pen != 0u && pen != 0x0Eu) :
                   type == 4u ? pen != 0u :
                   pen != 0u && pen != 0x0Eu));
             if (collidable) {
                 collision_mask |= pixel_x == 0u ? 1u : 2u;
-                const uint8_t collision_nibble = collision_background ? 0u :
+                const uint8_t collision_nibble =
                     (uint8_t)(sprite->scb_staging[2] & 0x0Fu);
                 if (pixel_x == 0u)
                     collision_data = (uint8_t)((collision_data & 0x0Fu) |

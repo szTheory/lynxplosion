@@ -496,11 +496,6 @@ static uint8_t sprite_scb_length(uint8_t control1)
     return length;
 }
 
-static uint8_t sprite_bits_per_pixel(const lynx__sprite_state *sprite)
-{
-    return (uint8_t)(((sprite->scb_staging[0] >> 6) & 0x03u) + 1u);
-}
-
 static void sprite_add_source_pixels(lynx__sprite_state *sprite, uint8_t count)
 {
     for (uint8_t i = 0u; i < count; i++) {
@@ -573,7 +568,7 @@ static void sprite_decode_packed_buffer(lynx__sprite_state *sprite)
             }
         }
 
-        const uint8_t bpp = sprite_bits_per_pixel(sprite);
+        const uint8_t bpp = lynx__sprite_bits_per_pixel(sprite);
         if ((sprite->row_end_seen & LYNX__SPRITE_DECODER_REPEAT_PACKET) != 0u) {
             if (sprite->bit_count < bpp) return;
             const uint8_t mask = (uint8_t)((1u << bpp) - 1u);
@@ -953,22 +948,24 @@ static void sprite_consume_read(struct lynx_machine *m, uint8_t value)
         sprite->input_cursor++;
         if ((sprite->scb_staging[1] & 0x80u) != 0u) {
             if (sprite->row_end_seen == 0u) {
-                const uint8_t bits = (uint8_t)(sprite->bit_count + 8u);
-                const uint8_t bpp = sprite_bits_per_pixel(sprite);
-                sprite_add_source_pixels(sprite, (uint8_t)(bits / bpp));
-                sprite->bit_count = (uint8_t)(bits % bpp);
+                /* Literal pens are packed MSB-first at the source depth and a
+                   single stop bit closes the declared row, so only complete
+                   pens before that bit are painted. */
+                const uint8_t bpp = lynx__sprite_bits_per_pixel(sprite);
+                const uint32_t total = lynx__sprite_literal_pen_count(
+                    sprite->input_length, bpp);
+                uint32_t target = (8u * (uint32_t)sprite->input_cursor) / bpp;
+                if (target > total) target = total;
+                if (target > sprite->column) {
+                    sprite_add_source_pixels(
+                        sprite, (uint8_t)(target - sprite->column));
+                }
+                sprite->bit_count = (uint8_t)((8u * (uint32_t)sprite->input_cursor) % bpp);
             }
         } else if ((sprite->row_end_seen & LYNX__SPRITE_DECODER_ROW_END) == 0u) {
             sprite->decoder_shift = (sprite->decoder_shift << 8) | value;
             sprite->bit_count = (uint8_t)(sprite->bit_count + 8u);
             sprite_decode_packed_buffer(sprite);
-        }
-        if (sprite->input_cursor >= sprite->input_length &&
-            (sprite->scb_staging[1] & 0x80u) != 0u &&
-            sprite->row_end_seen == 0u && sprite->bit_count != 0u) {
-            /* The literal stream paints the final partial pen index too. */
-            sprite_add_source_pixels(sprite, 1u);
-            sprite->bit_count = 0u;
         }
         if (sprite->stretch_accumulator != 0) {
             sprite->phase = SUZY_SPRITE_PHASE_ROW_WORK;
