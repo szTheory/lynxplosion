@@ -282,3 +282,21 @@ with `SUZY1` on fresh Lynx I and Lynx II profiles. They compare every result
 byte after the linked return. `suite.sdoneack.controls` verifies the source
 capture and exercises ten independent handshake mutations.
 [SDONEACK observations](sdoneack-observations.md)
+
+## Sprite suites and paired source evidence
+
+The five pinned `lynx-tests` sprite suites (`sprites1` through `sprites5`) run
+through the same public harness: each suite is built and verified once from the
+pinned sources, then captured on fresh tier-A direct-load Lynx I and Lynx II
+machines under `SUZY1`. `suite.sprite.pair.spritesN` records the ordered guest
+writes, raw per-row video/collision CRCs and observe-only 16-bit timing words;
+`suite.sprite.controls` exercises transport, comparator, identity, profile,
+suite and withheld-row refusals. All 39 eligible rows agree with the pinned
+source on both CRCs and both profiles; `sprites2` runs its O7 seven-row subset
+with row 8 withheld and unexecuted.
+
+The per-row values, timing windows, run ticks, O7 transformation and
+reproduction commands are in [Sprite observations](sprite-observations.md).
+Timing policy, palette page-cross and end-of-row pad-byte behavior remain
+unverified, and no hardware accuracy or profile qualification follows from
+this software evidence.
