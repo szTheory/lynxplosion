@@ -197,6 +197,8 @@ hygiene.large_text.self_test	hygiene
 hygiene.manifests	hygiene
 hygiene.manifests.self_test	hygiene
 hygiene.pii.self_test	hygiene
+hygiene.public_tree	hygiene
+hygiene.public_tree.self_test	hygiene
 hygiene.tree	hygiene
 input.fault.a_b_swapped	api
 input.fault.edge_late	api
