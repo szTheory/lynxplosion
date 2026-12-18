@@ -219,6 +219,8 @@ policy.pins	policy
 policy.pins.self_test	policy
 policy.vectors_pin	policy
 policy.vectors_pin.self_test	policy
+release.dry_run_controls	release
+release.notices	release
 release.output_parity	release
 release.output_parity.self_test	release
 runner.cli	runner
