@@ -1415,6 +1415,85 @@ static void case_stereo_right_fault(void)
     ASSERT_EQ("audio.stereo.right-route", sample.right, 0);
 }
 
+static int16_t sweep_signed_volume(uint8_t raw)
+{
+    return raw <= 127u ? (int16_t)raw : (int16_t)((int)raw - 256);
+}
+
+static int32_t sample_magnitude(int16_t value)
+{
+    return value < 0 ? -(int32_t)value : (int32_t)value;
+}
+
+/* Drive one raw volume value through the volume register and a real clock so
+   channel_volume (not the OUT register) is the decoded path. */
+static int volume_sweep_sample(uint8_t raw, lynx_pcm_frame *out)
+{
+    lynx__audio_state audio;
+    lynx__audio_init(&audio);
+    (void)write_register(&audio, 0u, 0u, raw);   /* FD20 volume */
+    (void)write_register(&audio, 0u, 3u, 1u);    /* FD23 shift bit 0 = 1 */
+    (void)write_register(&audio, 0u, 5u, 0x08u); /* FD25 count, divider 0 */
+    (void)write_register(&audio, 0u, 6u, 0u);    /* FD26 count 0: first clock borrows */
+    (void)lynx__audio_apply(&audio, 16u, NULL);
+    return lynx__audio_sample(&audio, 400u, out) ? 1 : 0;
+}
+
+static void case_volume_sweep(void)
+{
+    int32_t previous_magnitude = 0;
+    for (uint32_t raw = 0u; raw <= 255u; raw++) {
+        lynx_pcm_frame frame = {INT16_MIN, INT16_MIN};
+        ASSERT_NAMED("audio.volume.sample-ready",
+                     volume_sweep_sample((uint8_t)raw, &frame));
+        const int32_t left = frame.left;
+        const int32_t right = frame.right;
+        const int32_t magnitude = sample_magnitude(frame.left);
+        ASSERT_EQ("audio.volume.single-channel", left, right);
+        ASSERT_NAMED("audio.volume.bounded",
+                     left >= -32768 && left <= 32512 &&
+                     right >= -32768 && right <= 32512);
+        if (raw == 0u) {
+            ASSERT_EQ("audio.volume.zero-at-zero", left, 0);
+            ASSERT_EQ("audio.volume.zero-at-zero", right, 0);
+        }
+        /* Raw 100 is the volume_table mutant target; asserting exact magnitude
+           there would make the planted fault fail two assertions. */
+        if (raw != 100u) {
+            ASSERT_EQ("audio.volume.magnitude", magnitude,
+                      (int64_t)sample_magnitude(sweep_signed_volume((uint8_t)raw)) * 64);
+        }
+        if (raw >= 1u && raw <= 128u) {
+            ASSERT_NAMED("audio.volume.monotonic", magnitude >= previous_magnitude);
+        } else if (raw >= 129u) {
+            ASSERT_NAMED("audio.volume.monotonic", magnitude <= previous_magnitude);
+        }
+        previous_magnitude = magnitude;
+    }
+
+    /* DAC off: stereo_disable 0xFF mutes channels 0..3 on both routes, so a
+       non-zero channel output still samples exactly zero. */
+    lynx__audio_state muted;
+    lynx__audio_init(&muted);
+    (void)write_register(&muted, 0u, 0u, 0x7Fu);
+    (void)write_register(&muted, 0u, 3u, 1u);
+    (void)write_register(&muted, 0u, 5u, 0x08u);
+    (void)write_register(&muted, 0u, 6u, 0u);
+    (void)lynx__audio_apply(&muted, 16u, NULL);
+    ASSERT_NAMED("audio.volume.dac-off-write",
+                 lynx__audio_write(&muted, 0xFD50u, 0xFFu, 0u, NULL));
+    lynx_pcm_frame muted_frame = {INT16_MIN, INT16_MIN};
+    ASSERT_NAMED("audio.volume.dac-off-sample-ready",
+                 lynx__audio_sample(&muted, 400u, &muted_frame));
+    ASSERT_EQ("audio.volume.dac-off-left", muted_frame.left, 0);
+    ASSERT_EQ("audio.volume.dac-off-right", muted_frame.right, 0);
+}
+
+static void case_volume_sweep_fault(void)
+{
+    case_volume_sweep();
+}
+
 static void case_cadence_399_fault(void)
 {
     lynx__audio_state audio;
@@ -3301,6 +3380,8 @@ static const test_case cases[] = {
     {"stereo", case_stereo},
     {"stereo_left_fault", case_stereo_left_fault},
     {"stereo_right_fault", case_stereo_right_fault},
+    {"volume_sweep", case_volume_sweep},
+    {"volume_sweep_fault", case_volume_sweep_fault},
     {"cadence_399_fault", case_cadence_399_fault},
     {"mix", case_mix},
     {"order", case_order},
@@ -3322,7 +3403,7 @@ static const test_case cases[] = {
 int main(int argc, char **argv)
 {
     if (argc != 2) {
-        (void)fprintf(stderr, "usage: lynx-test-audio <cadence|cadence_399_fault|registers|lfsr|lfsr_tap_fault|counter|integrator|integrator_clip_fault|stereo|stereo_left_fault|stereo_right_fault|mix|order|links|link_a1_fault|link_a2_fault|link_a3_fault|link_a3_t1_fault|ring_zero|span_refusal|span_alias|capacity|stops|snapshot|snapshot_phase_fault|snapshot_refusal>\n");
+        (void)fprintf(stderr, "usage: lynx-test-audio <cadence|cadence_399_fault|registers|lfsr|lfsr_tap_fault|counter|integrator|integrator_clip_fault|stereo|stereo_left_fault|stereo_right_fault|volume_sweep|volume_sweep_fault|mix|order|links|link_a1_fault|link_a2_fault|link_a3_fault|link_a3_t1_fault|ring_zero|span_refusal|span_alias|capacity|stops|snapshot|snapshot_phase_fault|snapshot_refusal>\n");
         return 2;
     }
     for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
