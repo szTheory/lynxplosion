@@ -66,6 +66,14 @@ lynx_commit=$(printf '%s\n' "$lynx_url" |
 lynx_archive=$(awk '$1 == "lynx-tests" { print $4 }' pins.txt)
 sst_commit=$(grep -A2 'SingleStepTests/65x02' docs/provenance.md |
   grep -oE '[0-9a-f]{40}' | head -n 1)
+# Derive the two identities the notice used to hardcode from the same declared
+# source docs/provenance.md, so a provenance bump cannot leave the tracked
+# notices silently stale. muhtari records a short commit id; libretro.h a full
+# 40-hex commit. Both extractions fail closed on a missing or ambiguous match.
+muhtari_commit=$(grep -oE 'adapted from it at commit `[0-9a-f]+`' docs/provenance.md |
+  sed -n 's/.*`\([0-9a-f]*\)`.*/\1/p')
+libretro_commit=$(grep -oE 'libretro-common` at commit `[0-9a-f]+`' docs/provenance.md |
+  sed -n 's/.*`\([0-9a-f]*\)`.*/\1/p')
 
 [ "${#cc65_commit}" -eq 40 ] || die 'pins.txt has no cc65 commit'
 [ "${#cc65_archive}" -eq 64 ] || die 'pins.txt has no cc65 archive SHA-256'
@@ -73,6 +81,13 @@ sst_commit=$(grep -A2 'SingleStepTests/65x02' docs/provenance.md |
 [ "${#lynx_commit}" -eq 40 ] || die 'pins.txt has no lynx-tests commit'
 [ "${#lynx_archive}" -eq 64 ] || die 'pins.txt has no lynx-tests archive SHA-256'
 [ "${#sst_commit}" -eq 40 ] || die 'docs/provenance.md has no SingleStepTests commit'
+case $muhtari_commit in
+  '' | *[!0-9a-f]*) die 'docs/provenance.md has no single muhtari commit' ;;
+esac
+[ "${#muhtari_commit}" -ge 7 ] ||
+  die 'docs/provenance.md has no muhtari commit'
+[ "${#libretro_commit}" -eq 40 ] ||
+  die 'docs/provenance.md has no libretro commit'
 
 libretro_text=$(libretro_notice)
 printf '%s\n' "$libretro_text" | grep -q 'RetroArch team' ||
@@ -110,7 +125,7 @@ generate() {
 
   printf '## muhtari - MIT\n\n'
   printf -- '- Component: muhtari (owner-authored source adapted into this project)\n'
-  printf -- '- Version: commit `7fd0386`\n'
+  printf -- '- Version: commit `%s`\n' "$muhtari_commit"
   printf -- '- Source: `docs/provenance.md`, `docs/licenses/muhtari-MIT.txt`\n'
   printf -- '- Licence: MIT\n\n'
   printf 'Complete notice text:\n\n'
@@ -118,7 +133,7 @@ generate() {
 
   printf '## libretro.h - MIT\n\n'
   printf -- '- Component: libretro API header (`libretro.h`)\n'
-  printf -- '- Version: commit `ae22debd425c33fe355ac2e51d9a140d7e8b3fa6`\n'
+  printf -- '- Version: commit `%s`\n' "$libretro_commit"
   printf -- '- Source: `third_party/libretro/libretro.h`\n'
   printf -- '- Licence: MIT\n\n'
   printf 'Complete notice text:\n\n'
