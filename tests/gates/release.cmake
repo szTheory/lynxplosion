@@ -16,6 +16,16 @@ lynx_add_test(NAME release.output_parity.self_test
     ${PROJECT_SOURCE_DIR} ${LYNX_SCRATCH_DIR}/gates/release-controls controls
   LABELS release TIMEOUT 30)
 
+# The platform gate refuses a skipped or failed Windows job, a commit with no
+# successful run, an unreadable gh and a commit off origin/main, and accepts an
+# older complete run behind a newer skipped one. The control is fully offline:
+# a local bare origin plus a fake gh prepended on PATH, with no production
+# bypass in the release gate.
+lynx_add_test(NAME release.platform_gate.self_test
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/platform_gate_control.sh
+    ${PROJECT_SOURCE_DIR} ${LYNX_SCRATCH_DIR}/gates/platform_gate
+  LABELS release TIMEOUT 60)
+
 # The tracked notices file is generated deterministically; the fast gate fails
 # when it is stale, partial or missing a component. No network is used.
 lynx_add_test(NAME release.notices

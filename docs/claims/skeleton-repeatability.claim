@@ -3,5 +3,5 @@ profile = none
 content_sha256 = dcee7216a88ff2ffaf3e4a2794c3369676fc47493d710f26cd8bbadd19745b77
 startup_tier = A
 evidence_tier = R
-inventory_sha256 = 3eedbca36b97bdfb4ed25b3715c0d990234f7b79a3b86cb5483050072f327719
+inventory_sha256 = 15327500b41bcff82ec83275219688c2ec225501028b1b1a054c5e91bffb1a56
 evidence = det.two_runs det.two_instances det.golden det.suzy_sensitivity tests/golden/skeleton.digest
