@@ -73,19 +73,29 @@ if ! merge=$(git merge-base "$base" "$head" 2>/dev/null); then
 fi
 
 # rows_at REV: the first tab-separated field of every non-comment, non-empty
-# tests/inventory/fast.txt row at REV; nothing when the path is absent.
+# tests/inventory/fast.txt row at REV; nothing when the path is absent. A git
+# read failure returns 2: an unreadable base must never look like an empty set
+# (which would report no removals and pass).
 rows_at() {
   if git cat-file -e "$1:tests/inventory/fast.txt" 2>/dev/null; then
-    git show "$1:tests/inventory/fast.txt" |
+    rows_out=$(git show "$1:tests/inventory/fast.txt") || {
+      printf 'ratchet: could not read %s:tests/inventory/fast.txt\n' "$1" >&2
+      return 2
+    }
+    printf '%s\n' "$rows_out" |
       awk -F '\t' '!/^#/ && NF > 0 { print $1 }'
   fi
 }
 
 # steps_at REV: the NAME of every `step NAME` line of scripts/check.sh at REV;
-# nothing when the path is absent.
+# nothing when the path is absent. A git read failure returns 2 (fail closed).
 steps_at() {
   if git cat-file -e "$1:scripts/check.sh" 2>/dev/null; then
-    git show "$1:scripts/check.sh" |
+    steps_out=$(git show "$1:scripts/check.sh") || {
+      printf 'ratchet: could not read %s:scripts/check.sh\n' "$1" >&2
+      return 2
+    }
+    printf '%s\n' "$steps_out" |
       awk '$1 == "step" { print $2 }'
   fi
 }
@@ -94,10 +104,14 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/lynx-ratchet.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
 
-rows_at "$merge" | LC_ALL=C sort -u >"$work/base-rows"
-rows_at "$head" | LC_ALL=C sort -u >"$work/head-rows"
-steps_at "$merge" | LC_ALL=C sort -u >"$work/base-steps"
-steps_at "$head" | LC_ALL=C sort -u >"$work/head-steps"
+rows_at "$merge" >"$work/base-rows" || exit 2
+rows_at "$head" >"$work/head-rows" || exit 2
+steps_at "$merge" >"$work/base-steps" || exit 2
+steps_at "$head" >"$work/head-steps" || exit 2
+LC_ALL=C sort -u "$work/base-rows" -o "$work/base-rows"
+LC_ALL=C sort -u "$work/head-rows" -o "$work/head-rows"
+LC_ALL=C sort -u "$work/base-steps" -o "$work/base-steps"
+LC_ALL=C sort -u "$work/head-steps" -o "$work/head-steps"
 
 LC_ALL=C comm -23 "$work/base-rows" "$work/head-rows" >"$work/missing-rows"
 LC_ALL=C comm -23 "$work/base-steps" "$work/head-steps" >"$work/missing-steps"
