@@ -47,4 +47,7 @@ execute_process(
 if(NOT run_rc EQUAL 0)
   message(FATAL_ERROR "fuzz_smoke: the ${MODE} driver failed (${run_rc}):\n${run_out}\n${run_err}")
 endif()
+# A passing case removes its scratch so no toolchain-output binary is left in
+# the rights scan's "other" zone; a failing case keeps it for diagnosis.
+file(REMOVE_RECURSE "${WORK}")
 message(STATUS "fuzz_smoke: ${MODE} driver passed: ${run_out}${run_err}")
