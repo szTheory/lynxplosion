@@ -101,7 +101,13 @@ if [ -n "$VERIFY_ARG" ] && [ ! -f "$OUT" ]; then
   exit 1
 fi
 
-sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
 pin_value() {
   awk -v name="$1" '$1 == name { print $4; found++ } END { if (found != 1) exit 1 }' "$ROOT/pins.txt"
 }
