@@ -156,6 +156,8 @@ cpu.vectors.wrong_profile	cpu
 cpu.vectors.wrong_profile_reverse	cpu
 det.audio_paths	det
 det.audio_sensitivity	det
+det.capture_assertions	det
+det.capture_assertions.self_test	det
 det.diagnostic_restore	det
 det.diagnostic_restore.self_test	det
 det.golden	det

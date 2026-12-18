@@ -145,6 +145,18 @@ lynx_add_test(NAME det.audio_sensitivity
     -P "${LYNX_DET_AV_DRIVER}"
   LABELS det TIMEOUT 120)
 
+# The reference-capture predicates: a synthetic positive case over the pens
+# and PCM bounds plus both recorders, and a planted-fault control requiring
+# each fault to fail only its named assertion.
+lynx_add_test(NAME det.capture_assertions
+  COMMAND lynx-test-det capture_assertions
+  LABELS det TIMEOUT 60)
+
+lynx_add_test(NAME det.capture_assertions.self_test
+  COMMAND ${CMAKE_COMMAND} "-DDET=$<TARGET_FILE:lynx-test-det>"
+    -P ${CMAKE_CURRENT_LIST_DIR}/capture_assertions_control.cmake
+  LABELS det TIMEOUT 60)
+
 # The strict key = value validator, over real runner manifests and over built
 # faulty ones. Both tests run under /bin/sh through the CMake-found shell.
 find_program(LYNX_SH sh REQUIRED)

@@ -3409,6 +3409,45 @@ static void case_capture_assertions(char **args)
     printf("capture_assertions: uniform frame refused; two pens and empty frames allowed; 1-in-1000 and 2-in-2000 allowed; limit batch refused\n");
 }
 
+static void case_capture_frame_fault(char **args)
+{
+    static av_trace trace;
+    static av_trace_scratch scratch;
+    lynx_av_result result;
+    (void)args;
+    memset(&trace, 0, sizeof trace);
+    memset(&scratch, 0, sizeof scratch);
+    memset(&result, 0, sizeof result);
+    memset(scratch.frame.pens, 0x11, sizeof scratch.frame.pens);
+    result.row_count = LYNX_FRAME_MAX_ROWS;
+    av_trace_record_frame("capture_frame_fault", &trace, &scratch, &result);
+    if (trace.frame_count != 0u) {
+        fprintf(stderr, "ASSERT capture.frame.recorded-after-refusal failed\n");
+        check_failures++;
+    }
+}
+
+static void case_capture_pcm_fault(char **args)
+{
+    static av_trace trace;
+    static av_trace_scratch scratch;
+    lynx_av_result result;
+    (void)args;
+    memset(&trace, 0, sizeof trace);
+    memset(&scratch, 0, sizeof scratch);
+    memset(&result, 0, sizeof result);
+    scratch.pcm[0].left = (int16_t)CAPTURE_MIXER_MAX;
+    scratch.pcm[0].right = (int16_t)CAPTURE_MIXER_MAX;
+    result.pcm_count = 1u;
+    result.first_sample_ordinal = 0u;
+    result.next_sample_ordinal = 1u;
+    (void)av_trace_record_pcm(&trace, &scratch, 1u, &result);
+    if (trace.pcm_count != 0u) {
+        fprintf(stderr, "ASSERT capture.pcm.recorded-after-refusal failed\n");
+        check_failures++;
+    }
+}
+
 static const struct {
     const char *name;
     int args; /* arguments after the case name */
@@ -3424,6 +3463,8 @@ static const struct {
     {"audio_paths", 3, case_audio_paths},
     {"audio_sensitivity", 3, case_audio_sensitivity},
     {"capture_assertions", 0, case_capture_assertions},
+    {"capture_frame_fault", 0, case_capture_frame_fault},
+    {"capture_pcm_fault", 0, case_capture_pcm_fault},
     {"two_instances", 3, case_two_instances},
 };
 
