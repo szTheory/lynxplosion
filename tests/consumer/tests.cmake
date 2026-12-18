@@ -48,9 +48,11 @@ function(lynx_av_test name timeout)
       -DWORK=${LYNX_SCRATCH_DIR}/consumer/${name}
       -DSCRATCH_ROOT=${LYNX_SCRATCH_DIR}/consumer
       -DCONSUMER=$<TARGET_FILE:lynx-consume>
+      -DPLAIN_CONSUMER=$<TARGET_FILE:lynx-consume-plain>
       -DTEST_CONSUMER=$<TARGET_FILE:lynx-consume-test>
       -DARTIFACT_CHECKER=$<TARGET_FILE:lynx-check-artifacts>
       -DENV_EXECUTABLE=${LYNX_ENV_EXECUTABLE}
+      -DBUILD_DIR=${PROJECT_BINARY_DIR}
       -DHOST_OS=${CMAKE_HOST_SYSTEM_NAME}
       -DHOST_ARCH=${CMAKE_HOST_SYSTEM_PROCESSOR}
       -DC_COMPILER_ID=${CMAKE_C_COMPILER_ID}
@@ -65,6 +67,7 @@ lynx_av_test(consumer.av_edges 180)
 lynx_av_test(consumer.av_publication_controls 240)
 lynx_av_test(consumer.av_replay 240)
 lynx_av_test(consumer.av_benchmark 720)
+lynx_av_test(consumer.av_benchmark_plain 720)
 lynx_av_test(consumer.av_benchmark_controls 720)
 lynx_av_test(consumer.av_response_controls 240)
 lynx_av_test(consumer.av_restore 180)
