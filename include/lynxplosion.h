@@ -605,8 +605,9 @@ lynx_status lynx_trace_drain(lynx_machine *m, lynx_trace_record *out,
                              size_t capacity, size_t *count);
 
 /* Copy the current ring status. out must not overlap the machine instance.
-   Before configure (and while trace is off) this reports armed = 0 and zeroed
-   capacity/counters; it is always a valid query on a live instance. */
+   Before the first configure every field is zero. After a disarm it reports
+   armed = 0 while capacity, queued and the counters remain, so already-queued
+   records stay drainable. It is always a valid query on a live instance. */
 lynx_status lynx_trace_status(const lynx_machine *m, lynx_trace_state *out);
 
 /* Inspect functions never change machine state or guest time. Output ranges
