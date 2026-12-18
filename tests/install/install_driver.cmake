@@ -29,6 +29,33 @@ function(install_fail stage output)
     "${output}")
 endfunction()
 
+# WORK is caller-supplied and recursively deleted below. Refuse a path that
+# could destroy the source tree, the build tree, the filesystem root or the
+# home directory before any delete runs, and refuse a symlinked WORK so the
+# delete cannot follow a link outside the intended scratch.
+if(EXISTS "${WORK}")
+  file(REAL_PATH "${WORK}" work_abs)
+else()
+  cmake_path(ABSOLUTE_PATH WORK NORMALIZE OUTPUT_VARIABLE work_abs)
+endif()
+file(REAL_PATH "${SOURCE_DIR}" source_abs)
+file(REAL_PATH "${BUILD_DIR}" build_abs)
+if(IS_SYMLINK "${WORK}")
+  message(FATAL_ERROR "install driver: refusing to delete a symlinked WORK: ${WORK}")
+endif()
+foreach(dangerous IN ITEMS "/" "${source_abs}" "${build_abs}" "$ENV{HOME}")
+  if("${work_abs}" STREQUAL "${dangerous}")
+    message(FATAL_ERROR "install driver: refusing to delete ${WORK}")
+  endif()
+endforeach()
+foreach(protected IN ITEMS "${source_abs}" "${build_abs}")
+  string(FIND "${protected}/" "${work_abs}/" protected_under_work)
+  if(protected_under_work EQUAL 0)
+    message(FATAL_ERROR
+      "install driver: ${WORK} is an ancestor of ${protected}; refusing to delete it")
+  endif()
+endforeach()
+
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 

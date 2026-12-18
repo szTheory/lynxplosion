@@ -18,16 +18,50 @@ fi
 
 project=$(cd "$1" && pwd -P)
 work=$2
-if [ -z "$work" ] || [ "$work" = "/" ]; then
-  printf 'release_dry_run_controls: WORK must be a directory path\n' >&2
+
+refuse_work() {
+  printf 'release_dry_run_controls: refusing unsafe WORK %s: %s\n' "$work" "$1" >&2
   exit 2
-fi
+}
+
+# Validate WORK before any recursive delete. The caller-supplied path must
+# resolve to a scratch directory that is not the project root, a checked
+# directory, the home directory or the filesystem root, and must not be an
+# ancestor of the project. The parent must exist so aliases and symlinks cannot
+# hide the real target.
 case $work in
-  "$project"/docs/* | "$project"/scripts/* | "$project"/tests/inventory/*)
-    printf 'release_dry_run_controls: WORK %s is inside a checked directory\n' "$work" >&2
-    exit 1
+  '' | / | . | .. | */ | *//* | ./* | ../* | */./* | */../* | */. | */..)
+    refuse_work "path is empty, aliased, or contains traversal"
     ;;
 esac
+case $work in
+  /*) work_abs=$work ;;
+  *) work_abs=$(pwd -P)/$work ;;
+esac
+work_parent=${work_abs%/*}
+work_leaf=${work_abs##*/}
+[ -n "$work_parent" ] && [ -n "$work_leaf" ] ||
+  refuse_work "path has no final directory name"
+[ -d "$work_parent" ] || refuse_work "parent directory does not exist"
+canonical_parent=$(CDPATH='' cd -P "$work_parent" 2>/dev/null && pwd -P) ||
+  refuse_work "parent cannot be resolved"
+work=$canonical_parent/$work_leaf
+case $work/ in
+  "$project"/) refuse_work "the project root is not scratch" ;;
+  "$project"/docs/* | "$project"/scripts/* | "$project"/tests/inventory/*)
+    refuse_work "path is inside a checked directory"
+    ;;
+esac
+if [ -n "${HOME:-}" ] && [ "$work" = "$HOME" ]; then
+  refuse_work "the home directory is not scratch"
+fi
+case $project/ in
+  "$work"/*) refuse_work "path is an ancestor of the project" ;;
+esac
+
+rm -rf "$work"
+mkdir -p "$work"
+work=$(cd "$work" && pwd -P)
 
 real=$project/scripts/release-dry-run.sh
 if [ ! -f "$real" ]; then
@@ -35,9 +69,6 @@ if [ ! -f "$real" ]; then
   exit 1
 fi
 
-rm -rf "$work"
-mkdir -p "$work"
-work=$(cd "$work" && pwd -P)
 trap 'exit 1' INT TERM
 
 fail() {
