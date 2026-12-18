@@ -1,0 +1,73 @@
+# Install-package driver. Installs the completed check build into a private
+# temporary prefix, then configures, builds and runs an independent project
+# outside the source tree against that prefix only.
+#
+# Required: SOURCE_DIR, BUILD_DIR, WORK.
+# The scratch directory under WORK is owned by this script: it is recreated on
+# entry, removed on success and preserved on failure for inspection.
+cmake_minimum_required(VERSION 3.25)
+cmake_policy(VERSION 3.25)
+
+foreach(required IN ITEMS SOURCE_DIR BUILD_DIR WORK)
+  if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
+    message(FATAL_ERROR "install driver: -D${required} is required")
+  endif()
+endforeach()
+
+set(prefix "${WORK}/prefix")
+
+function(install_fail stage output)
+  message(FATAL_ERROR
+    "install driver: stage '${stage}' failed\n"
+    "  prefix: ${prefix}\n"
+    "  scratch (preserved): ${WORK}\n"
+    "${output}")
+endfunction()
+
+file(REMOVE_RECURSE "${WORK}")
+file(MAKE_DIRECTORY "${WORK}")
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --prefix "${prefix}"
+  RESULT_VARIABLE install_rc
+  OUTPUT_VARIABLE install_out
+  ERROR_VARIABLE install_err)
+if(NOT install_rc EQUAL 0)
+  install_fail("install" "${install_out}${install_err}")
+endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}"
+    -G Ninja
+    -S "${SOURCE_DIR}/tests/install/project"
+    -B "${WORK}/build"
+    "-DCMAKE_PREFIX_PATH=${prefix}"
+    "-DEXPECTED_PREFIX=${prefix}"
+    -DCMAKE_BUILD_TYPE=Debug
+  RESULT_VARIABLE configure_rc
+  OUTPUT_VARIABLE configure_out
+  ERROR_VARIABLE configure_err)
+if(NOT configure_rc EQUAL 0)
+  install_fail("configure" "${configure_out}${configure_err}")
+endif()
+
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" --build "${WORK}/build"
+  RESULT_VARIABLE build_rc
+  OUTPUT_VARIABLE build_out
+  ERROR_VARIABLE build_err)
+if(NOT build_rc EQUAL 0)
+  install_fail("build" "${build_out}${build_err}")
+endif()
+
+execute_process(
+  COMMAND /usr/bin/env -i "PATH=/usr/bin:/bin" "${WORK}/build/consumer"
+  RESULT_VARIABLE run_rc
+  OUTPUT_VARIABLE run_out
+  ERROR_VARIABLE run_err)
+if(NOT run_rc EQUAL 0)
+  install_fail("run" "${run_out}${run_err}")
+endif()
+
+# The prefix and the out-of-tree build are both owned here.
+file(REMOVE_RECURSE "${WORK}")

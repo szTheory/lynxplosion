@@ -193,6 +193,7 @@ input.fault.edge_late	api
 input.fault.option1_option2_swapped	api
 input.fault.orientation	api
 input.fault.pause_register	api
+install.consumer	install
 inventory.junit.self_test	inventory
 inventory.registered.self_test	inventory
 memory.map_matrix	memory
