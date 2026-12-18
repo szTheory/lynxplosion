@@ -357,6 +357,115 @@ lynx_status lynx_watch_get(const lynx_machine *m, lynx_watch_event *out)
     return LYNX_OK;
 }
 
+/* The trace ring is caller-owned host observation. Every refusal validates the
+   whole request before it touches the instance or any output byte. */
+lynx_status lynx_trace_configure(lynx_machine *m, lynx_trace_record *buffer,
+                                 size_t capacity)
+{
+    if (m == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    if (buffer == NULL || capacity == 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (capacity > (size_t)UINT32_MAX ||
+        capacity > SIZE_MAX / sizeof(lynx_trace_record)) {
+        return LYNX_ERR_RANGE;
+    }
+    const size_t span = capacity * sizeof(lynx_trace_record);
+    if ((uintptr_t)buffer > UINTPTR_MAX - span) {
+        return LYNX_ERR_RANGE;
+    }
+    if (ranges_overlap(buffer, span, m, sizeof *m)) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    lynx__host_observation *ho = &m->host_observation;
+    ho->trace_buffer = buffer;
+    ho->trace_capacity = (uint32_t)capacity;
+    ho->trace_head = 0u;
+    ho->trace_queued = 0u;
+    ho->trace_armed = 1u;
+    ho->trace_total_written = 0u;
+    ho->trace_total_drained = 0u;
+    ho->trace_overwritten = 0u;
+    return LYNX_OK;
+}
+
+lynx_status lynx_trace_disarm(lynx_machine *m)
+{
+    if (m == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    m->host_observation.trace_armed = 0u;
+    return LYNX_OK;
+}
+
+lynx_status lynx_trace_drain(lynx_machine *m, lynx_trace_record *out,
+                             size_t capacity, size_t *count)
+{
+    if (m == NULL || count == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    lynx__host_observation *ho = &m->host_observation;
+    if (ho->trace_capacity == 0u) {
+        return LYNX_ERR_STATE; /* nothing is configured, so nothing can drain */
+    }
+    if (out == NULL && capacity != 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    const size_t copy = capacity < (size_t)ho->trace_queued ? capacity :
+                        (size_t)ho->trace_queued;
+    if (copy > 0u) {
+        if (copy > SIZE_MAX / sizeof(lynx_trace_record)) return LYNX_ERR_RANGE;
+        const size_t span = copy * sizeof(lynx_trace_record);
+        if ((uintptr_t)out > UINTPTR_MAX - span) return LYNX_ERR_ARGUMENT;
+        if (ranges_overlap(out, span, m, sizeof *m)) return LYNX_ERR_ARGUMENT;
+        if (ranges_overlap(out, span, count, sizeof *count)) return LYNX_ERR_ARGUMENT;
+    }
+    if (ranges_overlap(count, sizeof *count, m, sizeof *m)) return LYNX_ERR_ARGUMENT;
+    for (size_t i = 0u; i < copy; i++) {
+        const uint32_t slot = (ho->trace_head + (uint32_t)i) % ho->trace_capacity;
+        out[i] = ho->trace_buffer[slot];
+        memset(&ho->trace_buffer[slot], 0, sizeof(lynx_trace_record));
+    }
+    ho->trace_head = (ho->trace_head + (uint32_t)copy) % ho->trace_capacity;
+    ho->trace_queued -= (uint32_t)copy;
+    ho->trace_total_drained += (uint64_t)copy;
+    *count = copy;
+    return LYNX_OK;
+}
+
+lynx_status lynx_trace_status(const lynx_machine *m, lynx_trace_state *out)
+{
+    if (m == NULL || out == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    if (ranges_overlap(out, sizeof *out, m, sizeof *m)) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    const lynx__host_observation *ho = &m->host_observation;
+    memset(out, 0, sizeof *out);
+    out->armed = ho->trace_armed;
+    out->capacity = ho->trace_capacity;
+    out->queued = ho->trace_queued;
+    out->total_written = ho->trace_total_written;
+    out->total_drained = ho->trace_total_drained;
+    out->overwritten = ho->trace_overwritten;
+    return LYNX_OK;
+}
+
 lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len)
 {
     if (m == NULL || bytes == NULL || len == 0u) {
@@ -1566,6 +1675,34 @@ static bool cpu_math_write_blocked(const struct lynx_machine *m)
            lynx__suzy_math_write_blocked(&m->suzy, m->cpu.req_addr);
 }
 
+/* Appends one completed CPU bus access to the caller-owned ring. This writes
+   only host observation and the caller buffer: no guest field, tick, snapshot
+   or digest is touched. Overwrite-oldest keeps total_written monotonic. */
+static void trace_append(struct lynx_machine *m, uint64_t tick, uint16_t addr,
+                         uint8_t value, uint8_t kind)
+{
+    lynx__host_observation *ho = &m->host_observation;
+    if (ho->trace_armed == 0u || ho->trace_buffer == NULL || ho->trace_capacity == 0u) {
+        return;
+    }
+    lynx_trace_record record;
+    memset(&record, 0, sizeof record);
+    record.tick = tick;
+    record.addr = addr;
+    record.value = value;
+    record.kind = kind;
+    if (ho->trace_queued == ho->trace_capacity) {
+        ho->trace_buffer[ho->trace_head] = record;
+        ho->trace_head = (ho->trace_head + 1u) % ho->trace_capacity;
+        ho->trace_overwritten++;
+    } else {
+        const uint32_t slot = (ho->trace_head + ho->trace_queued) % ho->trace_capacity;
+        ho->trace_buffer[slot] = record;
+        ho->trace_queued++;
+    }
+    ho->trace_total_written++;
+}
+
 static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *consumed,
                                    lynx_stop_reason *stop, bool stop_on_frame,
                                    machine_av_capture *capture)
@@ -1931,6 +2068,17 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             }
         }
         m->cpu_ready_at = grant + price.ticks;
+        /* Emitted after the bus access, CPU continuation and next-ready commit
+           but before the watch break, so a stop-causing write is still traced.
+           Opcode and operand requests are CPU fetches; writes are bus writes;
+           every other completed CPU access is a bus read. */
+        const uint8_t trace_kind =
+            (flags & LYNX__CF_WRITE) != 0u ? LYNX_TRACE_KIND_BUS_WRITE :
+            (request_kind == LYNX__CK_OPCODE || request_kind == LYNX__CK_OPERAND) ?
+                LYNX_TRACE_KIND_CPU_FETCH : LYNX_TRACE_KIND_BUS_READ;
+        /* MUTATION_ANCHOR: api.trace_neutrality */
+        trace_append(m, grant, addr,
+                     (flags & LYNX__CF_WRITE) != 0u ? write_value : data, trace_kind);
         const uint32_t watched_addr = (uint32_t)addr;
         if ((flags & LYNX__CF_WRITE) != 0u && m->host_observation.watch_armed != 0u &&
             watched_addr >= m->host_observation.watch_addr &&

@@ -2094,8 +2094,9 @@ static void case_trace_tracer(void)
     }
     static lynx_trace_record ring[64];
     memset(ring, 0xA5, sizeof ring);
-    CHECK_EQ_U64(lynx_trace_configure(m, ring, 64u), LYNX_OK);
+    /* A successful load clears host observation, so trace is armed after it. */
     CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 64u), LYNX_OK);
 
     lynx_trace_state status;
     memset(&status, 0xA5, sizeof status);

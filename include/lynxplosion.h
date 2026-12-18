@@ -539,6 +539,76 @@ lynx_status lynx_watch_clear(lynx_machine *m);
    not overlap any byte of the machine instance. */
 lynx_status lynx_watch_get(const lynx_machine *m, lynx_watch_event *out);
 
+/* Opt-in trace ring. v1 records every completed CPU bus access (opcode/operand
+   fetch, data read, and write) in a caller-owned ring. It is host observation:
+   it never changes guest state, snapshot bytes or the state digest, and it
+   never advances guest time.
+
+   Kinds are append-only ids and are never renumbered. */
+enum {
+    LYNX_TRACE_KIND_CPU_FETCH = 1, /* opcode or operand fetch */
+    LYNX_TRACE_KIND_BUS_READ = 2,  /* completed CPU data read */
+    LYNX_TRACE_KIND_BUS_WRITE = 3  /* completed CPU write */
+};
+
+/* One trace record: a frozen 16-byte layout. tick is the grant tick (the same
+   convention as lynx_watch_event.hit_tick). addr is the 16-bit CPU address,
+   value the written byte or the read/fetched byte. flags is zero in v1 and
+   readers must ignore unknown bits. reserved is always zero. */
+typedef struct lynx_trace_record {
+    uint64_t tick;
+    uint16_t addr;
+    uint8_t value;
+    uint8_t flags;
+    uint8_t kind;        /* LYNX_TRACE_KIND_* */
+    uint8_t reserved[3]; /* always zero */
+} lynx_trace_record;
+
+/* Ring status. total_written is monotonic; a full ring overwrites the oldest
+   record and counts it in overwritten, so a drop is never silent. Invariant:
+   total_written == total_drained + queued + overwritten. */
+typedef struct lynx_trace_state {
+    uint32_t armed;         /* 1 while recording, 0 after disarm or before configure */
+    uint32_t capacity;      /* records the caller buffer holds; 0 before configure */
+    uint32_t queued;        /* records waiting to be drained */
+    uint64_t total_written; /* every record ever appended */
+    uint64_t total_drained; /* every record ever copied out */
+    uint64_t overwritten;   /* records lost to overwrite-oldest */
+} lynx_trace_state;
+
+/* Arm the trace over a caller-owned record buffer. The caller owns the buffer
+   for as long as the ring is configured; the core never allocates and retains
+   no other pointer. A zero capacity, a NULL buffer, or a buffer span that
+   overlaps the machine instance or wraps is refused and leaves the instance
+   and prior trace configuration unchanged. Capacity is bounded by the 32-bit
+   ring index; a larger capacity is a RANGE refusal. Configure discards any
+   records still queued. A successful reset or load clears the configuration
+   and counters through the host-observation section.
+
+   Only CPU masters are traced in v1. Non-CPU bus masters (DMA, refresh and
+   Suzy sprite grants) are out of v1 and are intentionally not recorded. */
+lynx_status lynx_trace_configure(lynx_machine *m, lynx_trace_record *buffer,
+                                 size_t capacity);
+
+/* Stop recording. Already-queued records stay drainable; a later configure
+   discards them. Does not advance guest time. */
+lynx_status lynx_trace_disarm(lynx_machine *m);
+
+/* Copy the queued records oldest first, up to capacity, into out and set
+   *count to the number copied. A zero capacity with out == NULL copies
+   nothing and is valid. Drain never advances guest time. The full output span
+   and *count must be disjoint from each other and from the machine instance;
+   wrapped or overlapping spans are refused before any byte is copied. Draining
+   an unconfigured ring is a STATE refusal; drained ring slots are zeroed.
+   Draining is host observation only and is not snapshotted or digested. */
+lynx_status lynx_trace_drain(lynx_machine *m, lynx_trace_record *out,
+                             size_t capacity, size_t *count);
+
+/* Copy the current ring status. out must not overlap the machine instance.
+   Before configure (and while trace is off) this reports armed = 0 and zeroed
+   capacity/counters; it is always a valid query on a live instance. */
+lynx_status lynx_trace_status(const lynx_machine *m, lynx_trace_state *out);
+
 /* Inspect functions never change machine state or guest time. Output ranges
    must not overlap any byte of the machine instance. lynx_read_memory reads
    the underlying raw 64 KiB RAM, separately from the CPU bus view. */

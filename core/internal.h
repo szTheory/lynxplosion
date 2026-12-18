@@ -589,6 +589,15 @@ typedef struct lynx__host_observation {
     lynx_uart_tx_row uart_tx[LYNX_UART_TX_CAPACITY];
     uint32_t uart_tx_head;
     uint32_t uart_tx_count;
+    /* Opt-in caller-owned trace ring. Only host observation; never digested. */
+    lynx_trace_record *trace_buffer;
+    uint32_t trace_capacity;
+    uint32_t trace_head;
+    uint32_t trace_queued;
+    uint32_t trace_armed;
+    uint64_t trace_total_written;
+    uint64_t trace_total_drained;
+    uint64_t trace_overwritten;
 } lynx__host_observation;
 
 /* One machine instance. The caller's buffer is the only mutable state.
