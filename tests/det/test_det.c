@@ -14,6 +14,7 @@
 #include <sys/types.h>
 
 #include "bundle.h"
+#include "capture_assert.h"
 #include "check.h"
 #include "internal.h"
 #include "lynxplosion.h"
@@ -2214,6 +2215,17 @@ static void av_trace_record_frame(const char *name, av_trace *trace,
         check_failures++;
         return;
     }
+    /* Empty frames are legitimate budget artifacts; only a complete frame must
+       carry at least two distinct pen values. */
+    if (result->row_count != 0u) {
+        const capture_problem problem =
+            capture_frame_check(scratch->frame.pens, (size_t)result->row_count);
+        if (problem != CAPTURE_OK) {
+            fprintf(stderr, "ASSERT %s failed\n", capture_problem_assertion(problem));
+            check_failures++;
+            return;
+        }
+    }
     video_packet *out = &trace->frames[trace->frame_count++];
     memcpy(out->pens, scratch->frame.pens, sizeof out->pens);
     memcpy(out->palettes, scratch->frame.palettes, sizeof out->palettes);
@@ -2230,6 +2242,36 @@ static void av_trace_record_frame(const char *name, av_trace *trace,
     out->total_ticks = result->ticks_consumed;
     out->complete = result->row_count != 0u;
     out->empty_frames = result->row_count == 0u ? 1u : 0u;
+}
+
+static int av_trace_record_pcm(av_trace *trace, const av_trace_scratch *scratch,
+                               size_t produced, const lynx_av_result *result)
+{
+    const capture_problem problem =
+        capture_pcm_check(trace->pcm, trace->pcm_count, scratch->pcm, produced);
+    if (problem != CAPTURE_OK) {
+        fprintf(stderr, "ASSERT %s failed\n", capture_problem_assertion(problem));
+        check_failures++;
+        return 1;
+    }
+    CHECK(produced <= sizeof scratch->pcm / sizeof scratch->pcm[0]);
+    CHECK(produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count);
+    CHECK(result->next_sample_ordinal >= result->first_sample_ordinal);
+    CHECK_EQ_U64(result->next_sample_ordinal - result->first_sample_ordinal, produced);
+    if (trace->pcm_count == 0u) {
+        trace->first_sample_ordinal = result->first_sample_ordinal;
+    } else {
+        CHECK_EQ_U64(result->first_sample_ordinal, trace->next_sample_ordinal);
+    }
+    if (produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count) {
+        for (size_t i = 0u; i < produced; i++) {
+            trace->pcm[trace->pcm_count + i] = scratch->pcm[i];
+            trace->sample_ordinals[trace->pcm_count + i] =
+                result->first_sample_ordinal + (uint64_t)i;
+        }
+        trace->pcm_count += produced;
+    }
+    return 0;
 }
 
 static int av_trace_step(const char *name, instance *in, av_trace *trace,
@@ -2295,22 +2337,8 @@ static int av_trace_step(const char *name, instance *in, av_trace *trace,
     CHECK(result.ticks_consumed <= budget);
     if (result.pcm_count > 0u) {
         const size_t produced = (size_t)result.pcm_count;
-        CHECK(produced <= buffers.pcm_capacity);
-        CHECK(produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count);
-        CHECK(result.next_sample_ordinal >= result.first_sample_ordinal);
-        CHECK_EQ_U64(result.next_sample_ordinal - result.first_sample_ordinal, produced);
-        if (trace->pcm_count == 0u) {
-            trace->first_sample_ordinal = result.first_sample_ordinal;
-        } else {
-            CHECK_EQ_U64(result.first_sample_ordinal, trace->next_sample_ordinal);
-        }
-        if (produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count) {
-            for (size_t i = 0u; i < produced; i++) {
-                trace->pcm[trace->pcm_count + i] = scratch->pcm[i];
-                trace->sample_ordinals[trace->pcm_count + i] =
-                    result.first_sample_ordinal + (uint64_t)i;
-            }
-            trace->pcm_count += produced;
+        if (av_trace_record_pcm(trace, scratch, produced, &result) != 0) {
+            return 1;
         }
     }
     if ((size_t)result.event_count > buffers.event_capacity ||
@@ -3319,6 +3347,68 @@ cleanup:
     if (initialized_fixture != 0) av_fixture_free(&fixture);
 }
 
+static void case_capture_assertions(char **args)
+{
+    static av_trace trace;
+    static av_trace_scratch scratch;
+    static lynx_pcm_frame thousand[1000];
+    static lynx_pcm_frame two_thousand[2000];
+    lynx_av_result result;
+    (void)args;
+    memset(&trace, 0, sizeof trace);
+    memset(&scratch, 0, sizeof scratch);
+    memset(thousand, 0, sizeof thousand);
+    memset(two_thousand, 0, sizeof two_thousand);
+
+    memset(scratch.frame.pens, 0x11, sizeof scratch.frame.pens);
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS) ==
+                    CAPTURE_FRAME_DEGENERATE,
+                "capture_assertions.uniform-frame-refused");
+    scratch.frame.pens[0] = 0x01u;
+    scratch.frame.pens[1] = 0x23u;
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS) == CAPTURE_OK,
+                "capture_assertions.two-pens-allowed");
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, 0u) == CAPTURE_OK,
+                "capture_assertions.empty-frame-allowed");
+    CHECK_NAMED(capture_pcm_check(NULL, 0u, NULL, 0u) == CAPTURE_OK,
+                "capture_assertions.empty-pcm-allowed");
+
+    thousand[0].left = (int16_t)CAPTURE_MIXER_MAX;
+    CHECK_NAMED(capture_pcm_check(thousand, 1000u, NULL, 0u) == CAPTURE_OK,
+                "capture_assertions.one-in-1000-allowed");
+    thousand[1].right = (int16_t)CAPTURE_MIXER_MIN;
+    CHECK_NAMED(capture_pcm_check(thousand, 1000u, NULL, 0u) == CAPTURE_PCM_CLIPPED,
+                "capture_assertions.two-in-1000-refused");
+    two_thousand[0].left = (int16_t)CAPTURE_MIXER_MAX;
+    two_thousand[1].right = (int16_t)CAPTURE_MIXER_MIN;
+    CHECK_NAMED(capture_pcm_check(two_thousand, 2000u, NULL, 0u) == CAPTURE_OK,
+                "capture_assertions.two-in-2000-allowed");
+    {
+        const lynx_pcm_frame limit = {0, (int16_t)CAPTURE_MIXER_MIN};
+        CHECK_NAMED(capture_pcm_check(NULL, 0u, &limit, 1u) == CAPTURE_PCM_CLIPPED,
+                    "capture_assertions.limit-batch-refused");
+    }
+
+    /* A good complete frame, an empty frame and a good PCM batch all record
+       without an assertion. */
+    memset(&result, 0, sizeof result);
+    result.row_count = 1u;
+    av_trace_record_frame("capture_assertions", &trace, &scratch, &result);
+    CHECK_EQ_U64(trace.frame_count, 1u);
+    result.row_count = 0u;
+    av_trace_record_frame("capture_assertions", &trace, &scratch, &result);
+    CHECK_EQ_U64(trace.frame_count, 2u);
+
+    scratch.pcm[0].left = (int16_t)100;
+    scratch.pcm[0].right = (int16_t)-100;
+    result.pcm_count = 1u;
+    result.first_sample_ordinal = 0u;
+    result.next_sample_ordinal = 1u;
+    CHECK_EQ_U64(av_trace_record_pcm(&trace, &scratch, 1u, &result), 0u);
+    CHECK_EQ_U64(trace.pcm_count, 1u);
+    printf("capture_assertions: uniform frame refused; two pens and empty frames allowed; 1-in-1000 and 2-in-2000 allowed; limit batch refused\n");
+}
+
 static const struct {
     const char *name;
     int args; /* arguments after the case name */
@@ -3333,6 +3423,7 @@ static const struct {
     {"video_sensitivity", 0, case_video_sensitivity},
     {"audio_paths", 3, case_audio_paths},
     {"audio_sensitivity", 3, case_audio_sensitivity},
+    {"capture_assertions", 0, case_capture_assertions},
     {"two_instances", 3, case_two_instances},
 };
 
