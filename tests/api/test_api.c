@@ -6169,6 +6169,172 @@ static void case_snapshot_refusal(void)
     uart_snapshot_refusal();
 }
 
+/* ---- Format-11 cart snapshots (plan 13-04) ---- */
+
+#define CART_SNAP_TOTAL ((size_t)LYNX__SNAPSHOT_CART_TOTAL)
+
+static unsigned char cart_blob_v[LYNX__SNAPSHOT_CART_TOTAL + 1u];
+
+/* Saves a cart machine and checks the documented format-11 size. */
+static int cart_save_into(lynx_machine *m, unsigned char *dst)
+{
+    size_t size = 0u;
+    size_t written = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(m, &size), LYNX_OK);
+    CHECK_EQ_U64(size, CART_SNAP_TOTAL);
+    const lynx_status st = lynx_snapshot_save(m, dst, CART_SNAP_TOTAL, &written);
+    CHECK_EQ_U64(st, LYNX_OK);
+    CHECK_EQ_U64(written, CART_SNAP_TOTAL);
+    return st == LYNX_OK ? 0 : 1;
+}
+
+static int cart_restore_into(lynx_machine *m, const unsigned char *blob)
+{
+    const lynx_status st = lynx_snapshot_restore(m, blob, CART_SNAP_TOTAL);
+    CHECK_EQ_U64(st, LYNX_OK);
+    return st == LYNX_OK ? 0 : 1;
+}
+
+
+
+/* Compares the whole instance and both state digests of two machines. */
+static void cart_same_state(lynx_machine *a, lynx_machine *b, const unsigned char *ref)
+{
+    CHECK(memcmp(ref, b, MSIZE) == 0);
+    uint8_t da[32];
+    uint8_t db[32];
+    CHECK_EQ_U64(lynx_state_digest(a, da), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(b, db), LYNX_OK);
+    CHECK(memcmp(da, db, sizeof da) == 0);
+}
+
+static void case_cart_snapshot(void)
+{
+    const int failures_before = check_failures;
+    /* A 594-byte pinned-cc65-shaped cart: a 1024-byte block and 530 data
+       bytes, matching build/toolchain/probe.lnx. */
+    static uint8_t data[530];
+    for (size_t i = 0u; i < sizeof data; i++) {
+        data[i] = (uint8_t)((i * 7u + 3u) & 0xFFu);
+    }
+
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
+    if (m == NULL) {
+        goto done;
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(m, 40u, &consumed, &stop), LYNX_OK);
+
+    /* A cart machine is format 11 with a 320-byte header and an 80,776-byte
+       payload: exactly 81,096 bytes regardless of the image length. */
+    size_t size = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(m, &size), LYNX_OK);
+    CHECK_EQ_U64(size, 81096u);
+    CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
+    CHECK_EQ_U64(get_le(cart_blob_v + 8u, 4u), 11u);
+    CHECK_EQ_U64(get_le(cart_blob_v + 12u, 4u), 320u);
+    CHECK_EQ_U64(get_le(cart_blob_v + 216u, 4u), 80776u);
+
+    /* Restore into a fresh instance loaded with the same cart: the whole
+       instance and both state digests match. */
+    memcpy(snap_a, m, MSIZE);
+    lynx_machine *r = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    if (r == NULL) {
+        goto done;
+    }
+    CHECK_EQ_U64(cart_restore_into(r, cart_blob_v), 0);
+    cart_same_state(m, r, snap_a);
+    lynx_identity id_a;
+    lynx_identity id_b;
+    CHECK_EQ_U64(lynx_get_identity(m, &id_a), LYNX_OK);
+    CHECK_EQ_U64(lynx_get_identity(r, &id_b), LYNX_OK);
+    CHECK(memcmp(id_a.content_sha256, id_b.content_sha256, 32u) == 0);
+    CHECK(memcmp(id_a.payload_sha256, id_b.payload_sha256, 32u) == 0);
+    lynx_machine_deinit(r);
+
+    /* A 128 KiB cart proves the snapshot size is fixed, not image-sized. */
+    static uint8_t small[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+    lynx_machine *big = cart_image_instance(lnx_storage_b, 512u, small, sizeof small);
+    if (big != NULL) {
+        CHECK_EQ_U64(lynx_snapshot_size(big, &size), LYNX_OK);
+        CHECK_EQ_U64(size, 81096u);
+        lynx_machine_deinit(big);
+    }
+
+    /* A BLL machine keeps its format and size: format 8 and 78,452 bytes. */
+    lynx_config bll_cfg;
+    lynx_config_default(&bll_cfg);
+    lynx_machine *bll = init_in(machine_buf, &bll_cfg);
+    if (bll != NULL) {
+        CHECK_EQ_U64(load_bll_at(bll, bll_tracer, sizeof bll_tracer, 0x0200u), LYNX_OK);
+        CHECK_EQ_U64(save_into(bll, blob_v), 0);
+        CHECK_EQ_U64(get_le(blob_v + 8u, 4u), 8u);
+        CHECK_EQ_U64(get_le(blob_v + 12u, 4u), 256u);
+        lynx_machine_deinit(bll);
+    }
+
+    /* Digest v7 is selected by cart presence and hashes cart state: clearing
+       present changes the digest, and so does a cart block change. */
+    uint8_t d_cart[32];
+    uint8_t d_nocart[32];
+    uint8_t d_block[32];
+    CHECK_EQ_U64(lynx_state_digest(m, d_cart), LYNX_OK);
+    const uint8_t present = m->cart.present;
+    m->cart.present = 0u;
+    CHECK_EQ_U64(lynx_state_digest(m, d_nocart), LYNX_OK);
+    m->cart.present = present;
+    CHECK(memcmp(d_cart, d_nocart, 32u) != 0);
+    const uint8_t block = m->cart.block;
+    m->cart.block = (uint8_t)(block + 1u);
+    CHECK_EQ_U64(lynx_state_digest(m, d_block), LYNX_OK);
+    CHECK(memcmp(d_cart, d_block, 32u) != 0);
+    m->cart.block = block;
+
+    /* (a) A granted read released at its trailing edge round-trips with
+       read_pending 0 and release_tick 0. */
+    uint8_t value = 0u;
+    uint64_t end_tick = m->guest_ticks + 4u;
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0u, false, end_tick, &value));
+    m->cpu_ready_at = end_tick;
+    lynx__cart_event(m, end_tick);
+    CHECK_EQ_U64(m->cart.read_pending, 0u);
+    CHECK_EQ_U64(m->cart.release_tick, 0u);
+    CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
+    memcpy(snap_a, m, MSIZE);
+    lynx_machine *r2 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    if (r2 != NULL) {
+        CHECK_EQ_U64(cart_restore_into(r2, cart_blob_v), 0);
+        cart_same_state(m, r2, snap_a);
+        lynx_machine_deinit(r2);
+    }
+
+    /* (b) A save during a blind-write hold round-trips with blind_write 1 and
+       ready_tick in the future. The write's release tick equals cpu_ready_at
+       while read_pending is 1, which the record validator requires. */
+    end_tick = m->guest_ticks + 4u;
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART1, 0x5Au, true, end_tick, &value));
+    m->cpu_ready_at = end_tick;
+    CHECK_EQ_U64(m->cart.read_pending, 1u);
+    CHECK_EQ_U64(m->cart.blind_write, 1u);
+    CHECK_EQ_U64(m->cart.release_tick, end_tick);
+    CHECK(m->cart.ready_tick > m->guest_ticks);
+    CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
+    memcpy(snap_a, m, MSIZE);
+    lynx_machine *r3 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    if (r3 != NULL) {
+        CHECK_EQ_U64(cart_restore_into(r3, cart_blob_v), 0);
+        cart_same_state(m, r3, snap_a);
+        lynx_machine_deinit(r3);
+    }
+
+    lynx_machine_deinit(m);
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_snapshot\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void timer_snapshot_control_refusal(lynx_machine *target, size_t offset,
                                            uint64_t value, size_t width,
                                            const unsigned char *source)
@@ -13831,6 +13997,7 @@ static const struct {
     {"cart_hold", case_cart_hold},
     {"cart_io", case_cart_io},
     {"cart_overlay", case_cart_overlay},
+    {"cart_snapshot", case_cart_snapshot},
     {"cost_model", case_cost_model},
     {"frame_edges", case_frame_edges},
     {"frame_refusal", case_frame_refusal},

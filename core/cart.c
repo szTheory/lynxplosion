@@ -41,6 +41,43 @@ static void put_be32(uint8_t *out, uint32_t value)
     out[3] = (uint8_t)value;
 }
 
+static void put_le16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+}
+
+static void put_le64(uint8_t *out, uint64_t value)
+{
+    for (size_t i = 0u; i < 8u; i++) {
+        out[i] = (uint8_t)(value >> (8u * i));
+    }
+}
+
+static uint16_t get_le16(const uint8_t *in)
+{
+    return (uint16_t)((uint16_t)in[0] | ((uint16_t)in[1] << 8));
+}
+
+static uint64_t get_le64(const uint8_t *in)
+{
+    uint64_t value = 0u;
+    for (size_t i = 0u; i < 8u; i++) {
+        value |= (uint64_t)in[i] << (8u * i);
+    }
+    return value;
+}
+
+static bool cart_bytes_zero(const uint8_t *bytes, size_t count)
+{
+    for (size_t i = 0u; i < count; i++) {
+        if (bytes[i] != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void lynx__cart_reset(struct lynx_machine *m)
 {
     memset(&m->cart, 0, sizeof m->cart);
@@ -193,6 +230,131 @@ uint64_t lynx__cart_hold_until(const struct lynx_machine *m)
         hold = m->cart.ready_tick;
     }
     return hold;
+}
+
+/* Format-11 cart record wire offsets. The record carries guest cart state
+   only; the single cart-derived byte is the latched read_data field, never an
+   image byte. */
+enum {
+    CR_BLOCK = 0,
+    CR_IODIR = 1,
+    CR_IODAT = 2,
+    CR_SYSCTL1 = 3,
+    CR_AUDIN = 4,
+    CR_CHIP_ENABLE_EDGE = 5,
+    CR_READ_PENDING = 6,
+    CR_BLIND_WRITE = 7,
+    CR_COUNTER = 8,
+    CR_READ_DATA = 10,
+    CR_RESERVED_1 = 11,
+    CR_RELEASE_TICK = 16,
+    CR_READY_TICK = 24,
+    CR_RESERVED_2 = 32,
+    CR_END = 128
+};
+
+_Static_assert(CR_RESERVED_1 + 5 == CR_RELEASE_TICK,
+               "format-11 cart record reserved bytes precede the release tick");
+_Static_assert(CR_READY_TICK + 8 == CR_RESERVED_2,
+               "format-11 cart record ready tick precedes the reserved tail");
+_Static_assert(CR_END == LYNX__SNAPSHOT_CART_RECORD_LEN,
+               "format-11 cart record is exactly 128 bytes");
+
+void lynx__cart_snapshot_write(uint8_t out[LYNX__SNAPSHOT_CART_RECORD_LEN],
+                               const struct lynx_machine *m)
+{
+    memset(out, 0, LYNX__SNAPSHOT_CART_RECORD_LEN);
+    if (m == NULL) {
+        return;
+    }
+    const lynx__cart_state *cart = &m->cart;
+    out[CR_BLOCK] = cart->block;
+    out[CR_IODIR] = cart->iodir;
+    out[CR_IODAT] = cart->iodat;
+    out[CR_SYSCTL1] = cart->sysctl1;
+    out[CR_AUDIN] = cart->audin;
+    out[CR_CHIP_ENABLE_EDGE] = cart->chip_enable_edge;
+    out[CR_READ_PENDING] = cart->read_pending;
+    out[CR_BLIND_WRITE] = cart->blind_write;
+    put_le16(out + CR_COUNTER, cart->counter);
+    out[CR_READ_DATA] = cart->read_data;
+    put_le64(out + CR_RELEASE_TICK, cart->release_tick);
+    put_le64(out + CR_READY_TICK, cart->ready_tick);
+}
+
+/* The canonical field rules. A read_pending release is the current priced
+   cycle's trailing tick, so it must equal cpu_ready_at; a blind write keeps
+   its 12-tick hold, so its ready tick is bounded by the cost plus the hold
+   rather than an equality (a read may follow the write before the hold
+   expires). */
+bool lynx__cart_valid(const struct lynx__cart_state *cart, uint64_t ticks,
+                      uint64_t cpu_ready_at, uint8_t cost_ticks)
+{
+    if (cart == NULL) {
+        return false;
+    }
+    if (cart->read_pending > 1u || cart->blind_write > 1u) {
+        return false;
+    }
+    if (cart->counter > LYNX__CART_COUNTER_MASK) {
+        return false;
+    }
+    if (cart->chip_enable_edge != (uint8_t)(cart->sysctl1 & 1u)) {
+        return false;
+    }
+    if (cart->audin != 0u) {
+        return false;
+    }
+    if (cart->read_pending != 0u) {
+        if (cart->release_tick < ticks || cart->release_tick != cpu_ready_at) {
+            return false;
+        }
+    } else if (cart->release_tick != 0u) {
+        return false;
+    }
+    if (cart->blind_write != 0u) {
+        const uint64_t extra = (uint64_t)cost_ticks + (uint64_t)LYNX__CART_HOLD_TICKS;
+        const uint64_t bound = ticks > UINT64_MAX - extra ? UINT64_MAX : ticks + extra;
+        if (cart->ready_tick < ticks || cart->ready_tick > bound) {
+            return false;
+        }
+    } else if (cart->ready_tick != 0u) {
+        return false;
+    }
+    return true;
+}
+
+bool lynx__cart_snapshot_read(struct lynx__cart_state *cart,
+                              const uint8_t in[LYNX__SNAPSHOT_CART_RECORD_LEN],
+                              uint64_t ticks, uint64_t cpu_ready_at,
+                              uint8_t cost_ticks)
+{
+    if (cart == NULL || in == NULL) {
+        return false;
+    }
+    if (!cart_bytes_zero(in + CR_RESERVED_1,
+                         CR_RELEASE_TICK - CR_RESERVED_1) ||
+        !cart_bytes_zero(in + CR_RESERVED_2, CR_END - CR_RESERVED_2)) {
+        return false;
+    }
+    lynx__cart_state candidate = *cart;
+    candidate.block = in[CR_BLOCK];
+    candidate.iodir = in[CR_IODIR];
+    candidate.iodat = in[CR_IODAT];
+    candidate.sysctl1 = in[CR_SYSCTL1];
+    candidate.audin = in[CR_AUDIN];
+    candidate.chip_enable_edge = in[CR_CHIP_ENABLE_EDGE];
+    candidate.read_pending = in[CR_READ_PENDING];
+    candidate.blind_write = in[CR_BLIND_WRITE];
+    candidate.counter = get_le16(in + CR_COUNTER);
+    candidate.read_data = in[CR_READ_DATA];
+    candidate.release_tick = get_le64(in + CR_RELEASE_TICK);
+    candidate.ready_tick = get_le64(in + CR_READY_TICK);
+    if (!lynx__cart_valid(&candidate, ticks, cpu_ready_at, cost_ticks)) {
+        return false;
+    }
+    *cart = candidate;
+    return true;
 }
 
 /* The MAPCTL overlay serves the top 512 bytes of the cartridge image at the

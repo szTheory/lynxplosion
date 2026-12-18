@@ -76,6 +76,24 @@
 #define LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN \
     (LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN + LYNX__SUZY_SPRITE_SNAPSHOT_LEN)
 
+/* Format 11 carries cartridge identity only: the unchanged 78,472-byte
+   format-10 payload prefix followed by a 128-byte cart record and a
+   2,176-byte reserved EEPROM region. The header grows to 320 bytes with a
+   64-byte extension holding the normalized-payload digest, the cart image
+   length, cart presence, EEPROM organization and the cart cost. The CART
+   feature bit (0x08) selects it and does not imply SUZY. The fixed
+   81,096-byte total is the rights posture: no cartridge image byte is ever
+   carried. */
+#define LYNX__SNAPSHOT_FORMAT_CART 11u
+#define LYNX__SNAPSHOT_FEATURE_CART 0x00000008u
+#define LYNX__SNAPSHOT_HEADER_LEN_CART 320u
+#define LYNX__SNAPSHOT_CART_RECORD_LEN 128u
+#define LYNX__SNAPSHOT_EEPROM_LEN 2176u
+#define LYNX__SNAPSHOT_CART_OFFSET 78472u
+#define LYNX__SNAPSHOT_EEPROM_OFFSET 78600u
+#define LYNX__SNAPSHOT_CART_PAYLOAD_LEN 80776u
+#define LYNX__SNAPSHOT_CART_TOTAL 81096u
+
 /* The sprite policy has an independent identity even though its video
    behavior composes the existing Video Policy 2 implementation. */
 
@@ -92,6 +110,19 @@ _Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
 _Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
                    LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN == 78472u,
                "snapshot format 10 has a 78472-byte payload");
+/* Format 11 appends the cart record and EEPROM region after the unchanged
+   format-10 prefix. The total is the identity-only rights posture. */
+_Static_assert(LYNX__SNAPSHOT_CART_OFFSET == LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN,
+               "format 11 appends the cart record after the format-10 payload");
+_Static_assert(LYNX__SNAPSHOT_EEPROM_OFFSET ==
+                   LYNX__SNAPSHOT_CART_OFFSET + LYNX__SNAPSHOT_CART_RECORD_LEN,
+               "format 11 EEPROM region follows the cart record");
+_Static_assert(LYNX__SNAPSHOT_CART_PAYLOAD_LEN ==
+                   LYNX__SNAPSHOT_EEPROM_OFFSET + LYNX__SNAPSHOT_EEPROM_LEN,
+               "format 11 has an 80776-byte payload");
+_Static_assert(LYNX__SNAPSHOT_HEADER_LEN_CART + LYNX__SNAPSHOT_CART_PAYLOAD_LEN ==
+                   LYNX__SNAPSHOT_CART_TOTAL,
+               "format 11 is exactly 81096 bytes");
 
 /* Build identity string baked at configure time (core/build_id.c.in). */
 extern const char lynx__build_id[];
@@ -824,6 +855,21 @@ bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
                        bool write, uint64_t end_tick, uint8_t *result);
 void lynx__cart_event(struct lynx_machine *m, uint64_t tick);
 uint64_t lynx__cart_hold_until(const struct lynx_machine *m);
+
+/* Canonical format-11 cart record codec. The record carries guest cart state
+   only, never a cartridge image byte beyond the single latched read_data
+   field. lynx__cart_snapshot_write emits the 128-byte wire record;
+   lynx__cart_snapshot_read decodes it into a candidate and validates every
+   field, and lynx__cart_valid applies the same field rules to an in-memory
+   state. On any violation the read leaves the candidate unchanged. */
+void lynx__cart_snapshot_write(uint8_t out[LYNX__SNAPSHOT_CART_RECORD_LEN],
+                               const struct lynx_machine *m);
+bool lynx__cart_snapshot_read(struct lynx__cart_state *cart,
+                              const uint8_t in[LYNX__SNAPSHOT_CART_RECORD_LEN],
+                              uint64_t ticks, uint64_t cpu_ready_at,
+                              uint8_t cost_ticks);
+bool lynx__cart_valid(const struct lynx__cart_state *cart, uint64_t ticks,
+                      uint64_t cpu_ready_at, uint8_t cost_ticks);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

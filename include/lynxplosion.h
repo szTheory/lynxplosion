@@ -698,7 +698,10 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out);
    padding, derived CPU requests, host watches and replay scripts. Its
    versioned order is CPU state, MAPCTL/page latch, guest time/readiness, RAM,
    timer records/current-tick event bit, bus hold, then video/input/capture and
-   audio state. The immutable audio observation policy/rate/channel/bit fields
+   audio state. A machine with a loaded cartridge uses the v7 digest domain and
+   additionally hashes the format-11 continuation: the feature mask, UART,
+   Video Policy 2 and sprite records, the cart record and the EEPROM region.
+   The immutable audio observation policy/rate/channel/bit fields
    are reported by lynx_get_identity.
    NULL arguments or an output span that wraps or overlaps the machine return
    ARGUMENT; an uninitialised machine returns STATE. Refusal writes no output

@@ -18,6 +18,7 @@ api.cart_hold	api
 api.cart_hold.self_test	api
 api.cart_io	api
 api.cart_overlay	api
+api.cart_snapshot	api
 api.cost_model	api
 api.cost_model.self_test	api
 api.cpu_program	api
