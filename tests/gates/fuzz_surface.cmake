@@ -21,7 +21,7 @@ endfunction()
 # --- the opt-in option, the instrumented core and both harnesses -----------
 file(READ "${ROOT}/CMakeLists.txt" cmake_lists)
 needle(CMakeLists.txt "${cmake_lists}" "option(LYNX_FUZZ")
-needle(CMakeLists.txt "${cmake_lists}" "-fsanitize=fuzzer-no-link")
+needle(CMakeLists.txt "${cmake_lists}" "fuzzer-no-link,address,undefined")
 needle(CMakeLists.txt "${cmake_lists}" "lynx_core_fuzz")
 needle(CMakeLists.txt "${cmake_lists}" "fuzz_load_bll")
 needle(CMakeLists.txt "${cmake_lists}" "fuzz_snapshot_restore")
@@ -95,8 +95,10 @@ file(READ "${ROOT}/.gitignore" ignore)
 needle(.gitignore "${ignore}" "/fuzz/corpus/")
 needle(.gitignore "${ignore}" "/fuzz/artifacts/")
 
-# --- both harness sources and the shared header exist ---------------------
-foreach(source fuzz/fuzz_common.h fuzz/fuzz_load_bll.c fuzz/fuzz_snapshot_restore.c)
+# --- the shared header and load harness sources exist ---------------------
+# The restore harness is required by fuzz.restore_smoke, which also proves it
+# compiles and runs; this surface check stays about the build contract.
+foreach(source fuzz/fuzz_common.h fuzz/fuzz_load_bll.c)
   if(NOT EXISTS "${ROOT}/${source}")
     string(APPEND problems "  fuzz_surface: ${source} does not exist\n")
   endif()

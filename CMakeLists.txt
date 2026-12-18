@@ -11,6 +11,10 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
 option(LYNX_TESTS "Build and register the tests" OFF)
+# Opt-in coverage-instrumented core and libFuzzer harnesses (HOST-06). OFF by
+# default, and never selected by the check or release presets, so the normal
+# build compiles and registers no fuzzer. See docs/fuzzing.md.
+option(LYNX_FUZZ "Build the coverage-instrumented core and the libFuzzer harnesses" OFF)
 
 # Warnings are errors. Applied per target.
 # MSVC is the exception: its warning set differs, so /W4 is used without /WX
@@ -138,6 +142,57 @@ install(FILES
   ${PROJECT_BINARY_DIR}/LynxplosionConfig.cmake
   ${PROJECT_BINARY_DIR}/LynxplosionConfigVersion.cmake
   DESTINATION ${LYNX_CMAKE_INSTALL_DIR})
+
+# Opt-in fuzz lane (HOST-06). A separate coverage-instrumented core keeps the
+# fuzzer's coverage feedback in the core instead of the test driver, and the
+# harnesses link it with the libFuzzer runtime. Nothing here is exported,
+# installed or registered with CTest; the check preset never sets LYNX_FUZZ.
+if(LYNX_FUZZ)
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR
+      "LYNX_FUZZ requires Clang (found ${CMAKE_C_COMPILER_ID}); libFuzzer is LLVM-only")
+  endif()
+  # The planned instrumentation is fuzzer coverage plus ASan and UBSan. A host
+  # whose compiler-rt AddressSanitizer cannot initialise (observed with
+  # Homebrew LLVM on macOS 26: a trivial ASan program spins in
+  # InitializeShadowMemory) can lower this to "fuzzer-no-link,undefined" for a
+  # recorded run. The harness set replaces fuzzer-no-link with fuzzer.
+  set(LYNX_FUZZ_SANITIZERS "fuzzer-no-link,address,undefined" CACHE STRING
+    "Sanitizer set for the opt-in fuzz core; the harnesses use the same set with fuzzer")
+  string(REPLACE "fuzzer-no-link" "fuzzer"
+    lynx_fuzz_harness_sanitizers "${LYNX_FUZZ_SANITIZERS}")
+  add_library(lynx_core_fuzz STATIC ${LYNX_CORE_SOURCES})
+  target_include_directories(lynx_core_fuzz PUBLIC include PRIVATE core)
+  target_compile_options(lynx_core_fuzz PRIVATE
+    -fsanitize=${LYNX_FUZZ_SANITIZERS}
+    -fno-sanitize-recover=all -fno-omit-frame-pointer
+    -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
+    -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+  lynx_warnings(lynx_core_fuzz)
+
+  # Each harness is built from its own source. The sources are added by the
+  # plan tasks that write them, so this loop names every harness present and
+  # never registers one with CTest.
+  foreach(lynx_fuzz_harness fuzz_load_bll fuzz_snapshot_restore)
+    if(NOT EXISTS ${PROJECT_SOURCE_DIR}/fuzz/${lynx_fuzz_harness}.c)
+      message(STATUS "fuzz: ${lynx_fuzz_harness} has no source; not built")
+      continue()
+    endif()
+    add_executable(${lynx_fuzz_harness} fuzz/${lynx_fuzz_harness}.c)
+    target_include_directories(${lynx_fuzz_harness} PRIVATE include core fuzz)
+    target_link_libraries(${lynx_fuzz_harness} PRIVATE lynx_core_fuzz)
+    target_compile_options(${lynx_fuzz_harness} PRIVATE
+      -fsanitize=${lynx_fuzz_harness_sanitizers} -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+      -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
+      -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+    target_link_options(${lynx_fuzz_harness} PRIVATE
+      -fsanitize=${lynx_fuzz_harness_sanitizers})
+    lynx_warnings(${lynx_fuzz_harness})
+    set_target_properties(${lynx_fuzz_harness} PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/fuzz)
+  endforeach()
+endif()
 
 # The public header compiled alone: warnings only, no sanitizer. It links the
 # plain twin because its function-pointer table names every public function.
