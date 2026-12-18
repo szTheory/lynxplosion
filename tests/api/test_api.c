@@ -6174,6 +6174,7 @@ static void case_snapshot_refusal(void)
 #define CART_SNAP_TOTAL ((size_t)LYNX__SNAPSHOT_CART_TOTAL)
 
 static unsigned char cart_blob_v[LYNX__SNAPSHOT_CART_TOTAL + 1u];
+static unsigned char cart_blob_bad[LYNX__SNAPSHOT_CART_TOTAL + 1u];
 
 /* Saves a cart machine and checks the documented format-11 size. */
 static int cart_save_into(lynx_machine *m, unsigned char *dst)
@@ -6195,7 +6196,33 @@ static int cart_restore_into(lynx_machine *m, const unsigned char *blob)
     return st == LYNX_OK ? 0 : 1;
 }
 
+/* Recomputes the format-11 payload hash over the 80,776-byte payload at
+   absolute offset 320, so a payload edit reaches the field validator. */
+static void cart_rehash(unsigned char *blob)
+{
+    lynx__sha256 hash;
+    lynx__sha256_init(&hash);
+    lynx__sha256_update(&hash, blob + LYNX__SNAPSHOT_HEADER_LEN_CART,
+                        (size_t)LYNX__SNAPSHOT_CART_PAYLOAD_LEN);
+    lynx__sha256_final(&hash, blob + SNAP_OFF_PAYLOAD_SHA);
+}
 
+/* Copies src into cart_blob_bad, writes bytes at absolute offset off, and
+   optionally rehashes the payload, then expects the exact status and an
+   unchanged instance. */
+static void cart_mutate_expect(lynx_machine *m, const unsigned char *src, size_t off,
+                               const unsigned char *bytes, size_t n, int rehash,
+                               lynx_status want, const unsigned char *ref, int line)
+{
+    memcpy(cart_blob_bad, src, CART_SNAP_TOTAL);
+    memcpy(cart_blob_bad + off, bytes, n);
+    if (rehash) {
+        cart_rehash(cart_blob_bad);
+    }
+    restore_expect(m, cart_blob_bad, CART_SNAP_TOTAL, want, ref, line);
+}
+#define CART_MUTATE(m, src, off, bytes, n, rehash, want, ref) \
+    cart_mutate_expect((m), (src), (off), (bytes), (n), (rehash), (want), (ref), __LINE__)
 
 /* Compares the whole instance and both state digests of two machines. */
 static void cart_same_state(lynx_machine *a, lynx_machine *b, const unsigned char *ref)
@@ -6332,6 +6359,120 @@ static void case_cart_snapshot(void)
 
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.cart_snapshot\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_cart_snapshot_refusal(void)
+{
+    const int failures_before = check_failures;
+    static uint8_t data[530];
+    for (size_t i = 0u; i < sizeof data; i++) {
+        data[i] = (uint8_t)((i * 11u + 1u) & 0xFFu);
+    }
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
+    if (m == NULL) {
+        goto done;
+    }
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(m, 40u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
+
+    /* Control: the untouched blob restores. */
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_snapshot_restore(m, cart_blob_v, CART_SNAP_TOTAL), LYNX_OK);
+    CHECK(memcmp(snap_a, m, MSIZE) == 0);
+    memcpy(snap_a, m, MSIZE);
+
+    unsigned char v[4];
+    unsigned char b = 0u;
+
+    /* Version and length classes. */
+    put_le(v, 10u, 4u);
+    CART_MUTATE(m, cart_blob_v, 8u, v, 4u, 0, LYNX_ERR_SNAPSHOT_VERSION, snap_a);
+    put_le(v, 256u, 4u);
+    CART_MUTATE(m, cart_blob_v, 12u, v, 4u, 0, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    RESTORE_EXPECT(m, cart_blob_v, CART_SNAP_TOTAL - 1u, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+
+    /* Identity classes: build id and every content identity field. */
+    b = (unsigned char)(cart_blob_v[16] ^ 1u);
+    CART_MUTATE(m, cart_blob_v, 16u, &b, 1u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    b = (unsigned char)(cart_blob_v[160] ^ 1u);
+    CART_MUTATE(m, cart_blob_v, 160u, &b, 1u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    static const size_t identity_offsets[] = {192u, 196u, 200u, 204u, 208u, 212u};
+    for (size_t i = 0u; i < sizeof identity_offsets / sizeof identity_offsets[0]; i++) {
+        const size_t off = identity_offsets[i];
+        const uint32_t value = (uint32_t)(get_le(cart_blob_v + off, 4u) ^ 1u);
+        put_le(v, value, 4u);
+        CART_MUTATE(m, cart_blob_v, off, v, 4u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    }
+
+    /* Payload length and hash. */
+    put_le(v, 80775u, 4u);
+    CART_MUTATE(m, cart_blob_v, 216u, v, 4u, 0, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    b = (unsigned char)(cart_blob_v[220] ^ 1u);
+    CART_MUTATE(m, cart_blob_v, 220u, &b, 1u, 0, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+
+    /* Feature mask without the CART bit, with the payload hash repaired. */
+    {
+        const size_t feature_off = (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART +
+                                   (size_t)LYNX__SNAPSHOT_FEATURE_OFFSET;
+        const uint32_t features =
+            get_le(cart_blob_v + feature_off, 4u) & ~LYNX__SNAPSHOT_FEATURE_CART;
+        put_le(v, features, 4u);
+        CART_MUTATE(m, cart_blob_v, feature_off, v, 4u, 1,
+                    LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    }
+
+    /* Header-extension classes: normalized digest, cart identity and the
+       reserved byte. */
+    b = (unsigned char)(cart_blob_v[256] ^ 1u);
+    CART_MUTATE(m, cart_blob_v, 256u, &b, 1u, 0, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    put_le(v, get_le(cart_blob_v + 288u, 4u) + 1u, 4u);
+    CART_MUTATE(m, cart_blob_v, 288u, v, 4u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    put_le(v, 0u, 4u);
+    CART_MUTATE(m, cart_blob_v, 292u, v, 4u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    put_le(v, 1u, 4u);
+    CART_MUTATE(m, cart_blob_v, 296u, v, 4u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    b = 6u;
+    CART_MUTATE(m, cart_blob_v, 300u, &b, 1u, 0, LYNX_ERR_SNAPSHOT_MISMATCH, snap_a);
+    b = 1u;
+    CART_MUTATE(m, cart_blob_v, 301u, &b, 1u, 0, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+
+    /* Cart-record and EEPROM classes, with the payload hash repaired. */
+    const size_t cart_record =
+        (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART + (size_t)LYNX__SNAPSHOT_CART_OFFSET;
+    const size_t eeprom =
+        (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART + (size_t)LYNX__SNAPSHOT_EEPROM_OFFSET;
+    b = 2u;
+    CART_MUTATE(m, cart_blob_v, cart_record + 6u, &b, 1u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    put_le(v, 2048u, 2u);
+    CART_MUTATE(m, cart_blob_v, cart_record + 8u, v, 2u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    b = 1u;
+    CART_MUTATE(m, cart_blob_v, cart_record + 11u, &b, 1u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    b = 1u;
+    CART_MUTATE(m, cart_blob_v, eeprom, &b, 1u, 1, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+
+    /* A valid BLL blob whose format field says 11 is a VERSION refusal. */
+    lynx_config bll_cfg;
+    lynx_config_default(&bll_cfg);
+    lynx_machine *bll = init_in(buf_b, &bll_cfg);
+    if (bll != NULL) {
+        CHECK_EQ_U64(load_bll_at(bll, bll_tracer, sizeof bll_tracer, 0x0200u), LYNX_OK);
+        CHECK_EQ_U64(save_into(bll, blob_c), 0);
+        memcpy(snap_b, bll, MSIZE);
+        put_le(blob_c + 8u, 11u, 4u);
+        RESTORE_EXPECT(bll, blob_c, SNAP_TOTAL, LYNX_ERR_SNAPSHOT_VERSION, snap_b);
+        lynx_machine_deinit(bll);
+    }
+
+    lynx_machine_deinit(m);
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_snapshot_refusal\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -13998,6 +14139,7 @@ static const struct {
     {"cart_io", case_cart_io},
     {"cart_overlay", case_cart_overlay},
     {"cart_snapshot", case_cart_snapshot},
+    {"cart_snapshot_refusal", case_cart_snapshot_refusal},
     {"cost_model", case_cost_model},
     {"frame_edges", case_frame_edges},
     {"frame_refusal", case_frame_refusal},
