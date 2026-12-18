@@ -28,7 +28,7 @@ file(MAKE_DIRECTORY "${WORK}")
 set(out "${WORK}/fuzz-${MODE}")
 set(flags -std=c17
   -I${ROOT}/include -I${ROOT}/core -I${ROOT}/fuzz
-  -Wall -Wextra -Wpedantic -pedantic-errors -Wconversion -Wshadow)
+  -Wall -Wextra -Wpedantic -pedantic-errors -Wconversion -Wshadow -Werror)
 set(sanitized -fsanitize=address,undefined -fno-sanitize-recover=all
   -fno-omit-frame-pointer)
 
