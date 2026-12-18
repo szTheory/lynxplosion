@@ -182,10 +182,20 @@ interval and the first/last clock boundaries remain positive and monotonic.
 
 | Configuration | Guest ticks per API second (median) | Minimum | Maximum |
 | --- | ---: | ---: | ---: |
-| clang-release-plain | 180,305,647,840.532 | 174,361,782,371.840 | 180,775,669,804.490 |
-| gcc-release-plain | 183,270,591,689.913 | 180,409,885,821.651 | 183,864,486,669.613 |
-| clang-debug-asan | 9,383,196,397.832 | 9,229,590,742.726 | 9,560,930,774.062 |
-| gcc-debug-asan | 17,940,125,612.613 | 9,964,445,083.060 | 18,475,437,739.591 |
+| clang-release-plain | 180,305,647.840 | 174,361,782.371 | 180,775,669.804 |
+| gcc-release-plain | 183,270,591.689 | 180,409,885.821 | 183,864,486.669 |
+| clang-debug-asan | 9,383,196.397 | 9,229,590.742 | 9,560,930.774 |
+| gcc-debug-asan | 17,940,125.612 | 9,964,445.083 | 18,475,437.739 |
+
+Every cell is guest ticks divided by the summed API advance interval, reported
+in ticks per second. The driver accumulates this rate as `rate_milli` (ticks/s
+x 1000; `tests/consumer/av_driver.cmake` computes it as
+`guest_ticks * 10^12 / api_ns`). The table divides each `rate_milli` value by
+1000 and truncates to three decimals, exactly as the driver prints it
+(`median rate=<whole>.<fraction> ticks/s`). For example
+`1,248,256 guest ticks / 6,923,000 ns = 180,305,647.840532 ticks/s`, which the
+driver and this table report as `180,305,647.840`. The historical table above
+uses the same ticks-per-second unit.
 
 The Debug-sanitized rows are instrumentation cost, not a core throughput
 target. The GNU Debug row's third run is a visible outlier (125,271,000 ns
