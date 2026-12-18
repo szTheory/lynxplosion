@@ -48,7 +48,10 @@ The decoder stops a CPU request before completion on an unimplemented
 device address or absent ROM/vector content. The implemented Suzy math,
 SPRSYS and input routes are described in [Suzy math](suzy-math.md) and
 [input replay](input-replay.md). The Mikey timer routes are described in
-[timer and interrupt behavior](timers-interrupts.md).
+[timer and interrupt behavior](timers-interrupts.md). The Mikey cartridge I/O
+registers at `$FD86`, `$FD87`, `$FD8A` and `$FD8B` are cart-backed: a machine
+with no cartridge refuses them, so their latches can never change without a
+cartridge, and a cartridge machine's format-11 snapshot carries them.
 
 Guest writes store the full MAPCTL byte. Under VIDEO_POLICY2, a Lynx I read
 returns that byte and a Lynx II read returns `(written | $70) ^ $80`. Reads

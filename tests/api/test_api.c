@@ -538,6 +538,8 @@ static const uint8_t trace_program[] = {
 static void make_bll_header(uint8_t *object, size_t len, uint16_t load_addr);
 static lynx_status load_bll_at(lynx_machine *m, const uint8_t *payload, size_t payload_len,
                                uint32_t load_addr);
+static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
+                                         const uint8_t *data, size_t data_len);
 
 /* Instance memory for the tests: aligned for any type, sized from the core's
    own layout. */
@@ -1604,7 +1606,9 @@ done:
 
 /* Guest writes the four Mikey cartridge registers, toggles SYSCTL1 bit 0 eight
    times so the block register fills with the IODAT bit-1 sample, writes AUDIN
-   (ignored), then stores every latch to $0400-$0403 and loops. */
+   (ignored), then stores every latch to $0400-$0403 and loops at the cartridge
+   ROM entry. The registers are cart-backed, so the program runs from a loaded
+   cartridge's own top-512 window. */
 static const uint8_t cart_io_program[] = {
     0xA9u, 0xFFu,             /* LDA #$FF */
     0x8Du, 0x8Au, 0xFDu,      /* STA $FD8A: IODIR */
@@ -1652,7 +1656,7 @@ static const uint8_t cart_io_program[] = {
     0x8Du, 0x02u, 0x04u,      /* STA $0402 */
     0xADu, 0x86u, 0xFDu,      /* LDA $FD86 */
     0x8Du, 0x03u, 0x04u,      /* STA $0403 */
-    0x4Cu, 0x00u, 0x02u       /* JMP $0200 */
+    0x4Cu, 0x00u, 0xFEu       /* JMP $FE00 */
 };
 
 static void case_cart_io(void)
@@ -1660,25 +1664,63 @@ static void case_cart_io(void)
     const int failures_before = check_failures;
     lynx_config cfg;
     lynx_config_default(&cfg);
-    lynx_machine *m = init_in(machine_buf, &cfg);
-    if (m == NULL) {
+
+    /* Without a cartridge the four cart-backed Mikey registers are
+       unavailable: the CPU peek refuses them and no latch can change. */
+    lynx_machine *bare = init_in(machine_buf, &cfg);
+    if (bare == NULL) {
         goto done;
     }
+    CHECK(!lynx__cart_io_available(bare, LYNX__CART_IODIR));
+    CHECK(!lynx__cart_io_available(bare, LYNX__CART_IODAT));
+    CHECK(!lynx__cart_io_available(bare, LYNX__CART_SYSCTL1));
+    CHECK(!lynx__cart_io_available(bare, LYNX__CART_AUDIN));
+    CHECK(!lynx__cart_io_available(bare, 0xFD88u));
+    uint8_t value = 0u;
+    CHECK_EQ_U64(lynx_read_cpu_memory(bare, LYNX__CART_IODIR, &value, 1u),
+                 LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_U64(lynx_read_cpu_memory(bare, LYNX__CART_IODAT, &value, 1u),
+                 LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_U64(lynx_read_cpu_memory(bare, LYNX__CART_SYSCTL1, &value, 1u),
+                 LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_U64(lynx_read_cpu_memory(bare, LYNX__CART_AUDIN, &value, 1u),
+                 LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_HEX(bare->cart.iodir, 0u);
+    CHECK_EQ_HEX(bare->cart.iodat, 0u);
+    CHECK_EQ_HEX(bare->cart.sysctl1, 0u);
+    lynx_machine_deinit(bare);
 
-    /* A fresh instance reads 0 from every register, and the four addresses are
-       available independently of cartridge presence. */
+    /* A loaded cartridge makes the registers available. The program sits in the
+       cartridge's own top-512 window and the reset vector starts the CPU
+       there. */
+    const uint32_t capacity = 512u * 256u;
+    uint8_t *data = calloc(capacity, 1u);
+    CHECK(data != NULL);
+    if (data == NULL) {
+        goto done;
+    }
+    memcpy(data + (capacity - LYNX__CART_ROM_WINDOW), cart_io_program,
+           sizeof cart_io_program);
+    data[capacity - 4u] = 0x00u;
+    data[capacity - 3u] = 0xFEu;
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 512u, data, capacity);
+    if (m == NULL) {
+        free(data);
+        goto done;
+    }
+    CHECK_EQ_U64(m->entry_addr, 0xFE00u);
+
+    /* A fresh cartridge instance reads 0 from every register. */
     CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_IODIR), 0u);
     CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_IODAT), 0u);
     CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_SYSCTL1), 0u);
     CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_AUDIN), 0u);
-    CHECK(lynx__cart_io_available(LYNX__CART_IODIR));
-    CHECK(lynx__cart_io_available(LYNX__CART_IODAT));
-    CHECK(lynx__cart_io_available(LYNX__CART_SYSCTL1));
-    CHECK(lynx__cart_io_available(LYNX__CART_AUDIN));
-    CHECK(!lynx__cart_io_available(0xFD88u));
+    CHECK(lynx__cart_io_available(m, LYNX__CART_IODIR));
+    CHECK(lynx__cart_io_available(m, LYNX__CART_IODAT));
+    CHECK(lynx__cart_io_available(m, LYNX__CART_SYSCTL1));
+    CHECK(lynx__cart_io_available(m, LYNX__CART_AUDIN));
+    CHECK(!lynx__cart_io_available(m, 0xFD88u));
 
-    CHECK_EQ_U64(load_bll_at(m, cart_io_program, sizeof cart_io_program, 0x0200u),
-                 LYNX_OK);
     m->ram[0x0400u] = 0u;
     m->ram[0x0401u] = 0u;
     m->ram[0x0402u] = 0u;
@@ -1698,7 +1740,6 @@ static void case_cart_io(void)
     CHECK_EQ_HEX(m->cart.audin, 0x00u);
 
     /* lynx_read_cpu_memory peeks the latches without any side effect. */
-    uint8_t value = 0u;
     CHECK_EQ_U64(lynx_read_cpu_memory(m, LYNX__CART_IODIR, &value, 1u), LYNX_OK);
     CHECK_EQ_HEX(value, 0xFFu);
     CHECK_EQ_U64(lynx_read_cpu_memory(m, LYNX__CART_IODAT, &value, 1u), LYNX_OK);
@@ -1710,7 +1751,7 @@ static void case_cart_io(void)
 
     /* MSB-first discriminator: one sampled 1 then seven sampled 0s leaves the
        block register at 0x80; an LSB-first shift would leave 0x01. */
-    lynx_machine *d = init_in(lnx_storage_a, &cfg);
+    lynx_machine *d = cart_image_instance(lnx_storage_b, 512u, data, capacity);
     if (d != NULL) {
         CHECK(lynx__cart_io_write(d, LYNX__CART_IODAT, 0x02u));
         CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x01u));
@@ -1736,6 +1777,9 @@ static void case_cart_io(void)
 
         lynx_machine_deinit(d);
     }
+
+    free(data);
+    lynx_machine_deinit(m);
 
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.cart_io\n",
@@ -6379,6 +6423,26 @@ static void case_cart_snapshot(void)
         CHECK_EQ_U64(cart_restore_into(r3, cart_blob_v), 0);
         cart_same_state(m, r3, snap_a);
         lynx_machine_deinit(r3);
+    }
+
+    /* (c) Nonzero Mikey cart latches survive a save into a fresh instance.
+       The registers are cart-backed, so only a cartridge machine carries
+       them; the format-11 cart record is their snapshot home. */
+    m->cart.iodir = 0xA5u;
+    m->cart.iodat = 0x5Au;
+    m->cart.sysctl1 = 0x01u;
+    m->cart.chip_enable_edge = 0x01u;
+    CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
+    memcpy(snap_a, m, MSIZE);
+    lynx_machine *r4 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    if (r4 != NULL) {
+        CHECK_EQ_HEX(r4->cart.iodir, 0u);
+        CHECK_EQ_U64(cart_restore_into(r4, cart_blob_v), 0);
+        CHECK_EQ_HEX(r4->cart.iodir, 0xA5u);
+        CHECK_EQ_HEX(r4->cart.iodat, 0x5Au);
+        CHECK_EQ_HEX(r4->cart.sysctl1, 0x01u);
+        cart_same_state(m, r4, snap_a);
+        lynx_machine_deinit(r4);
     }
 
     lynx_machine_deinit(m);

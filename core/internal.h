@@ -828,10 +828,12 @@ void lynx__uart_clear_tx_ring(lynx_machine *m);
    read/port functions arrive in Plans 13-02 and 13-03. */
 void lynx__cart_reset(struct lynx_machine *m);
 
-/* Mikey cartridge I/O. The registers are available on every initialised
-   instance, independent of timing policy and cartridge presence. A peek is
-   side-effect free; only lynx__cart_io_write latches or strobes. */
-bool lynx__cart_io_available(uint16_t addr);
+/* Mikey cartridge I/O. The registers are cart-backed: available only when a
+   cartridge is present, independent of timing policy. A machine with no
+   cartridge refuses them, so its latches cannot change and formats 8/9/10 have
+   no cart latch state to lose. A peek is side-effect free; only
+   lynx__cart_io_write latches or strobes. */
+bool lynx__cart_io_available(const struct lynx_machine *m, uint16_t addr);
 uint8_t lynx__cart_io_peek(const struct lynx_machine *m, uint16_t addr);
 bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value);
 

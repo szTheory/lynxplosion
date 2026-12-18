@@ -85,10 +85,15 @@ void lynx__cart_reset(struct lynx_machine *m)
     memset(m->cart_image, 0, sizeof m->cart_image);
 }
 
-/* The four Mikey cartridge registers are ordinary I/O: present on every
-   initialised instance, regardless of timing policy or cartridge presence. */
-bool lynx__cart_io_available(uint16_t addr)
+/* The four Mikey cartridge registers are cart-backed I/O: available only when
+   a cartridge is present, matching the other cart-backed devices. A machine
+   with no cartridge refuses them, so its latches can never change and no
+   format-8/9/10 snapshot can lose them. */
+bool lynx__cart_io_available(const struct lynx_machine *m, uint16_t addr)
 {
+    if (m == NULL || m->cart.present == 0u) {
+        return false;
+    }
     return addr == LYNX__CART_AUDIN || addr == LYNX__CART_SYSCTL1 ||
            addr == LYNX__CART_IODIR || addr == LYNX__CART_IODAT;
 }

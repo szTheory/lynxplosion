@@ -71,9 +71,12 @@ format bump.
 | `$FD87` | `SYSCTL1` | storage plus the bit-0 strobe behavior, resets to 0 |
 | `$FD86` | `AUDIN` | read-only placeholder returning 0; writes are accepted and ignored until Phase 16 |
 
-The four registers are available on every initialized instance, independent
-of timing policy and cartridge presence. A peek is side-effect free; only a
-granted bus write latches or strobes.
+The four registers are cart-backed: available only when a cartridge is
+present, matching the other cart devices. A machine with no cartridge refuses
+them on every CPU path, so its latches can never change and formats 8/9/10
+have no cart latch state to lose. A cartridge machine uses format 11, whose
+cart record carries the latches. A peek is side-effect free; only a granted
+bus write latches or strobes.
 
 ### Data port
 
