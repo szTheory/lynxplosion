@@ -216,6 +216,8 @@ policy.pins	policy
 policy.pins.self_test	policy
 policy.vectors_pin	policy
 policy.vectors_pin.self_test	policy
+release.output_parity	release
+release.output_parity.self_test	release
 runner.cli	runner
 suite.audio.controls	suite
 suite.audio.observation.lynx1	suite
