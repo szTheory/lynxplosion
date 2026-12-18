@@ -83,7 +83,8 @@
    length, cart presence, EEPROM organization and the cart cost. The CART
    feature bit (0x08) selects it and does not imply SUZY. The fixed
    81,096-byte total is the rights posture: no cartridge image byte is ever
-   carried. */
+   carried; the cart record stores the composed read address and restore
+   recomputes the latched byte from the loaded image. */
 #define LYNX__SNAPSHOT_FORMAT_CART 11u
 #define LYNX__SNAPSHOT_FEATURE_CART 0x00000008u
 #define LYNX__SNAPSHOT_HEADER_LEN_CART 320u
@@ -139,6 +140,9 @@ extern const char lynx__build_id[];
 #define LYNX__CART_COST_DEFAULT 5u
 #define LYNX__CART_HOLD_TICKS 12u
 #define LYNX__CART_ROM_WINDOW 512u
+/* No granted read has latched an address yet; the record stores this sentinel
+   instead of an image byte. */
+#define LYNX__CART_READ_ADDR_NONE 0xFFFFFFFFu
 
 /* Mikey cartridge I/O registers. IODIR and IODAT are storage latches reset to
    0; SYSCTL1 is storage plus the strobe behaviour; AUDIN is a read-only
@@ -177,6 +181,7 @@ typedef struct lynx__cart_state {
     uint8_t read_pending;
     uint8_t blind_write;
     uint8_t read_data;
+    uint32_t read_addr; /* composed address of the last granted read, or NONE */
     uint8_t cost_ticks;
     uint64_t release_tick;
     uint64_t ready_tick;
@@ -859,8 +864,9 @@ void lynx__cart_event(struct lynx_machine *m, uint64_t tick);
 uint64_t lynx__cart_hold_until(const struct lynx_machine *m);
 
 /* Canonical format-11 cart record codec. The record carries guest cart state
-   only, never a cartridge image byte beyond the single latched read_data
-   field. lynx__cart_snapshot_write emits the 128-byte wire record;
+   only: the composed read address, never a cartridge image byte, and restore
+   recomputes the latched read_data from the loaded image.
+   lynx__cart_snapshot_write emits the 128-byte wire record;
    lynx__cart_snapshot_read decodes it into a candidate and validates every
    field, and lynx__cart_valid applies the same field rules to an in-memory
    state. On any violation the read leaves the candidate unchanged. */

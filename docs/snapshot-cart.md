@@ -51,11 +51,16 @@ is refused rather than silently repriced.
 | 6 | 1 | `read_pending` | 0 or 1. |
 | 7 | 1 | `blind_write` | 0 or 1. |
 | 8 | 2 | `counter` | 11-bit offset counter, little-endian u16; at most `0x7FF`. |
-| 10 | 1 | `read_data` | The single latched cart-derived byte. It is guest state, not an image byte. |
-| 11 | 5 | reserved | Must be zero. |
+| 10 | 4 | `read_address` | Composed cartridge address of the last granted read, little-endian u32; `0xFFFFFFFF` when no read has latched. Restore recomputes the latched byte from the loaded image. |
+| 14 | 2 | reserved | Must be zero. |
 | 16 | 8 | `release_tick` | Pending release tick, little-endian u64. |
 | 24 | 8 | `ready_tick` | Blind-write hold expiry, little-endian u64. |
 | 32 | 96 | reserved | Must be zero; Phase 15 banking and `CS1` fields are reserved here. |
+
+The read address is guest state, not image content: it must be either
+`0xFFFFFFFF` or inside the loaded image capacity. Restore recomputes the
+latched `read_data` byte from this instance's image, which the content
+identity already proved identical, so a blob never carries an image byte.
 
 With `read_pending = 1`, `release_tick` must be at least the guest tick and
 must equal the saved `cpu_ready_at`; with `read_pending = 0` it must be zero.
@@ -106,7 +111,9 @@ whose format field is 11 restored into a BLL machine, is a
 
 ## Rights posture
 
-Format 11 is identity-only: the cart record carries guest state and the
-header carries identity, but no cartridge image byte is ever written. The
-fixed 81,096-byte size and a content-byte scan test that proves a distinctive
-cartridge marker never appears in the blob together pin this posture.
+Format 11 is identity-only: the cart record carries guest state, including
+the composed read address, and the header carries identity, but no cartridge
+image byte is ever written. Restore recomputes the latched read byte from the
+already-loaded image. The fixed 81,096-byte size and a content-byte scan that
+proves a distinctive cartridge marker never appears in the blob, including
+after a granted read, together pin this posture.

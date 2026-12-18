@@ -1819,6 +1819,11 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
                                           cart_cost_ticks)) {
                 return LYNX_ERR_SNAPSHOT_INVALID;
             }
+            /* The record carries the composed read address, never an image
+               byte. Recompute the latched byte from this instance's loaded
+               image, which the content identity above proved identical. */
+            cart_cand.read_data = cart_cand.read_addr != LYNX__CART_READ_ADDR_NONE ?
+                                      m->cart_image[cart_cand.read_addr] : 0u;
         }
         const uint8_t *uart_record = extension + LYNX__SNAPSHOT_FEATURE_MASK_LEN;
         if (!lynx__uart_snapshot_read(&uart_cand, uart_record) ||

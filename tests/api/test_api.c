@@ -6357,9 +6357,9 @@ static void case_cart_snapshot(void)
         data[i] = (uint8_t)((i * 7u + 3u) & 0xFFu);
     }
     /* A distinctive 16-byte marker in the cartridge bank0 data proves the
-       snapshot carries no image byte. The only cart-derived byte in the blob
-       is the record's latched read_data field, which stays zero because this
-       save happens before any granted cart read. */
+       snapshot carries no image run. The cart record carries the composed
+       read address instead of the latched byte, so even a save after a
+       granted read contains no cartridge image byte. */
     static const uint8_t cart_marker[16] = {
         0xC7u, 0x3Au, 0x91u, 0x5Eu, 0x2Bu, 0xF4u, 0x68u, 0x0Du,
         0xA6u, 0x47u, 0xE3u, 0x19u, 0x8Cu, 0x52u, 0xBFu, 0x70u
@@ -6451,6 +6451,19 @@ static void case_cart_snapshot(void)
     CHECK_EQ_U64(m->cart.read_pending, 0u);
     CHECK_EQ_U64(m->cart.release_tick, 0u);
     CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
+    /* The record stores the composed read address (0), not the image byte it
+       latched (cart_marker[0] == 0xC7). The content scan now runs after a
+       granted read and proves no cartridge image byte reached the blob. */
+    {
+        const size_t record_off = (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART +
+                                  (size_t)LYNX__SNAPSHOT_CART_OFFSET;
+        CHECK_EQ_U64(get_le(cart_blob_v + record_off + 10u, 4u), 0u);
+        CHECK(!blob_contains(cart_blob_v + record_off,
+                             (size_t)LYNX__SNAPSHOT_CART_RECORD_LEN,
+                             cart_marker, 1u));
+        CHECK(!blob_contains(cart_blob_v, CART_SNAP_TOTAL, cart_marker,
+                             sizeof cart_marker));
+    }
     memcpy(snap_a, m, MSIZE);
     lynx_machine *r2 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
     if (r2 != NULL) {
@@ -6593,8 +6606,13 @@ static void case_cart_snapshot_refusal(void)
     put_le(v, 2048u, 2u);
     CART_MUTATE(m, cart_blob_v, cart_record + 8u, v, 2u, 1,
                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    /* The read address is bounded by the loaded image capacity; 0xFFFFFFFF is
+       the no-read sentinel, and any other value outside the image is invalid. */
+    put_le(v, 262144u, 4u);
+    CART_MUTATE(m, cart_blob_v, cart_record + 10u, v, 4u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
     b = 1u;
-    CART_MUTATE(m, cart_blob_v, cart_record + 11u, &b, 1u, 1,
+    CART_MUTATE(m, cart_blob_v, cart_record + 14u, &b, 1u, 1,
                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
     b = 1u;
     CART_MUTATE(m, cart_blob_v, eeprom, &b, 1u, 1, LYNX_ERR_SNAPSHOT_INVALID, snap_a);

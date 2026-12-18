@@ -47,6 +47,14 @@ static void put_le16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)(value >> 8);
 }
 
+static void put_le32(uint8_t *out, uint32_t value)
+{
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+    out[2] = (uint8_t)(value >> 16);
+    out[3] = (uint8_t)(value >> 24);
+}
+
 static void put_le64(uint8_t *out, uint64_t value)
 {
     for (size_t i = 0u; i < 8u; i++) {
@@ -57,6 +65,12 @@ static void put_le64(uint8_t *out, uint64_t value)
 static uint16_t get_le16(const uint8_t *in)
 {
     return (uint16_t)((uint16_t)in[0] | ((uint16_t)in[1] << 8));
+}
+
+static uint32_t get_le32(const uint8_t *in)
+{
+    return (uint32_t)in[0] | ((uint32_t)in[1] << 8) | ((uint32_t)in[2] << 16) |
+           ((uint32_t)in[3] << 24);
 }
 
 static uint64_t get_le64(const uint8_t *in)
@@ -82,6 +96,7 @@ void lynx__cart_reset(struct lynx_machine *m)
 {
     memset(&m->cart, 0, sizeof m->cart);
     m->cart.cost_ticks = (uint8_t)LYNX__CART_COST_DEFAULT;
+    m->cart.read_addr = LYNX__CART_READ_ADDR_NONE;
     memset(m->cart_image, 0, sizeof m->cart_image);
 }
 
@@ -197,7 +212,8 @@ bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
         *result = data;
         return true;
     }
-    m->cart.read_data = m->cart_image[cart_composed_address(&m->cart)];
+    m->cart.read_addr = cart_composed_address(&m->cart);
+    m->cart.read_data = m->cart_image[m->cart.read_addr];
     *result = m->cart.read_data;
     return true;
 }
@@ -238,8 +254,8 @@ uint64_t lynx__cart_hold_until(const struct lynx_machine *m)
 }
 
 /* Format-11 cart record wire offsets. The record carries guest cart state
-   only; the single cart-derived byte is the latched read_data field, never an
-   image byte. */
+   only: the composed read address, never an image byte. Restore recomputes
+   read_data from the loaded image at that address. */
 enum {
     CR_BLOCK = 0,
     CR_IODIR = 1,
@@ -250,15 +266,15 @@ enum {
     CR_READ_PENDING = 6,
     CR_BLIND_WRITE = 7,
     CR_COUNTER = 8,
-    CR_READ_DATA = 10,
-    CR_RESERVED_1 = 11,
+    CR_READ_ADDRESS = 10,
+    CR_RESERVED_1 = 14,
     CR_RELEASE_TICK = 16,
     CR_READY_TICK = 24,
     CR_RESERVED_2 = 32,
     CR_END = 128
 };
 
-_Static_assert(CR_RESERVED_1 + 5 == CR_RELEASE_TICK,
+_Static_assert(CR_RESERVED_1 + 2 == CR_RELEASE_TICK,
                "format-11 cart record reserved bytes precede the release tick");
 _Static_assert(CR_READY_TICK + 8 == CR_RESERVED_2,
                "format-11 cart record ready tick precedes the reserved tail");
@@ -282,7 +298,7 @@ void lynx__cart_snapshot_write(uint8_t out[LYNX__SNAPSHOT_CART_RECORD_LEN],
     out[CR_READ_PENDING] = cart->read_pending;
     out[CR_BLIND_WRITE] = cart->blind_write;
     put_le16(out + CR_COUNTER, cart->counter);
-    out[CR_READ_DATA] = cart->read_data;
+    put_le32(out + CR_READ_ADDRESS, cart->read_addr);
     put_le64(out + CR_RELEASE_TICK, cart->release_tick);
     put_le64(out + CR_READY_TICK, cart->ready_tick);
 }
@@ -302,6 +318,13 @@ bool lynx__cart_valid(const struct lynx__cart_state *cart, uint64_t ticks,
         return false;
     }
     if (cart->counter > LYNX__CART_COUNTER_MASK) {
+        return false;
+    }
+    /* The composed read address must stay inside the loaded image so restore
+       can recompute read_data without reading outside the instance region. */
+    if (cart->read_addr != LYNX__CART_READ_ADDR_NONE &&
+        (cart->read_addr >= cart->capacity ||
+         cart->read_addr >= LYNX__CART_IMAGE_MAX)) {
         return false;
     }
     if (cart->chip_enable_edge != (uint8_t)(cart->sysctl1 & 1u)) {
@@ -352,7 +375,7 @@ bool lynx__cart_snapshot_read(struct lynx__cart_state *cart,
     candidate.read_pending = in[CR_READ_PENDING];
     candidate.blind_write = in[CR_BLIND_WRITE];
     candidate.counter = get_le16(in + CR_COUNTER);
-    candidate.read_data = in[CR_READ_DATA];
+    candidate.read_addr = get_le32(in + CR_READ_ADDRESS);
     candidate.release_tick = get_le64(in + CR_RELEASE_TICK);
     candidate.ready_tick = get_le64(in + CR_READY_TICK);
     if (!lynx__cart_valid(&candidate, ticks, cpu_ready_at, cost_ticks)) {
