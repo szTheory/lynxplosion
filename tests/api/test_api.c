@@ -1510,6 +1510,94 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+static void case_lnx_identity(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* Image A: a 1024-byte block with 530 data bytes. */
+    uint8_t image[594];
+    make_lnx_header(image, 1024u, 0u, 1u);
+    for (size_t i = 0u; i < 530u; i++) {
+        image[64u + i] = (uint8_t)(i * 5u + 1u);
+    }
+    uint8_t want_image_sha[32];
+    uint8_t want_payload_sha[32];
+    lnx_image_sha256(image, sizeof image, want_image_sha);
+    lnx_descriptor_sha256(image, sizeof image, want_payload_sha);
+
+    CHECK_EQ_U64(lynx_load_lnx(m, image, sizeof image), LYNX_OK);
+    lynx_identity id;
+    memset(&id, 0xA5, sizeof id);
+    CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+    CHECK(memcmp(id.content_sha256, want_image_sha, 32u) == 0);
+    CHECK(memcmp(id.payload_sha256, want_payload_sha, 32u) == 0);
+    CHECK_EQ_U64(id.has_content, 1u);
+    CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
+    CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
+    CHECK_EQ_U64(id.content_addr, 0u);
+    CHECK_EQ_U64(id.content_len, 530u);
+    CHECK_EQ_U64(id.object_len, sizeof image);
+
+    /* A name-only change moves the whole-image digest and not the normalized
+       digest. */
+    uint8_t name_changed[sizeof image];
+    memcpy(name_changed, image, sizeof image);
+    name_changed[10] ^= 0xFFu;
+    CHECK_EQ_U64(lynx_load_lnx(m, name_changed, sizeof name_changed), LYNX_OK);
+    lynx_identity name_id;
+    CHECK_EQ_U64(lynx_get_identity(m, &name_id), LYNX_OK);
+    CHECK(memcmp(name_id.content_sha256, id.content_sha256, 32u) != 0);
+    CHECK(memcmp(name_id.payload_sha256, id.payload_sha256, 32u) == 0);
+
+    /* A manufacturer-only change behaves the same. */
+    uint8_t mfr_changed[sizeof image];
+    memcpy(mfr_changed, image, sizeof image);
+    mfr_changed[42] ^= 0xFFu;
+    CHECK_EQ_U64(lynx_load_lnx(m, mfr_changed, sizeof mfr_changed), LYNX_OK);
+    lynx_identity mfr_id;
+    CHECK_EQ_U64(lynx_get_identity(m, &mfr_id), LYNX_OK);
+    CHECK(memcmp(mfr_id.content_sha256, id.content_sha256, 32u) != 0);
+    CHECK(memcmp(mfr_id.payload_sha256, id.payload_sha256, 32u) == 0);
+
+    /* A bank0 data byte changes both digests. */
+    uint8_t data_changed[sizeof image];
+    memcpy(data_changed, image, sizeof image);
+    data_changed[64] ^= 0xFFu;
+    CHECK_EQ_U64(lynx_load_lnx(m, data_changed, sizeof data_changed), LYNX_OK);
+    lynx_identity data_id;
+    CHECK_EQ_U64(lynx_get_identity(m, &data_id), LYNX_OK);
+    CHECK(memcmp(data_id.content_sha256, id.content_sha256, 32u) != 0);
+    CHECK(memcmp(data_id.payload_sha256, id.payload_sha256, 32u) != 0);
+
+    /* A declared-capacity change (1024 to 512, the same 530 data bytes still
+       fit) changes both digests because the capacity is in the descriptor. */
+    uint8_t capacity_changed[sizeof image];
+    memcpy(capacity_changed, image, sizeof image);
+    make_lnx_header(capacity_changed, 512u, 0u, 1u);
+    memcpy(capacity_changed + 64u, image + 64u, 530u);
+    CHECK_EQ_U64(lynx_load_lnx(m, capacity_changed, sizeof capacity_changed), LYNX_OK);
+    lynx_identity capacity_id;
+    CHECK_EQ_U64(lynx_get_identity(m, &capacity_id), LYNX_OK);
+    CHECK(memcmp(capacity_id.content_sha256, id.content_sha256, 32u) != 0);
+    CHECK(memcmp(capacity_id.payload_sha256, id.payload_sha256, 32u) != 0);
+
+    /* A BLL identity reports payload_sha256 as all zero. */
+    CHECK_EQ_U64(lynx_load_bll(m, bll_tracer, sizeof bll_tracer), LYNX_OK);
+    lynx_identity bll_id;
+    CHECK_EQ_U64(lynx_get_identity(m, &bll_id), LYNX_OK);
+    CHECK(all_bytes_equal(bll_id.payload_sha256, 32u, 0x00u));
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_identity\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void case_bll_alias(void)
 {
     const int failures_before = check_failures;
@@ -13137,6 +13225,7 @@ static const struct {
     {"load_refusal_unchanged", case_load_refusal_unchanged},
     {"lnx_load", case_lnx_load},
     {"lnx_load_refusal", case_lnx_load_refusal},
+    {"lnx_identity", case_lnx_identity},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},

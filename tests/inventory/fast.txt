@@ -27,6 +27,7 @@ api.inspect_pure	api
 api.instances_independent	api
 api.irq_pending	api
 api.irq_poll	api
+api.lnx_identity	api
 api.lnx_load	api
 api.lnx_load_refusal	api
 api.load_refusal_unchanged	api
