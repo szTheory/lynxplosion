@@ -150,6 +150,45 @@ fi
   fail positive "the SHA-256 sidecar does not match the archive"
 ok positive
 
+# Offline mode must never call the platform gate. Point LYNX_PLATFORM_GATE at a
+# sentinel that records each call and fails, then assert the run passes and the
+# sentinel was never invoked. Both the flag and the environment variable select
+# the offline mode.
+sentinel=$work/gate-sentinel.sh
+cat >"$sentinel" <<'SENTINEL'
+#!/bin/sh
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+printf '%s\n' "$1" >>"$dir/gate-sentinel-calls"
+exit 1
+SENTINEL
+chmod +x "$sentinel"
+
+out_offline_flag=$work/out-offline-flag
+mkdir -p "$out_offline_flag"
+rm -f "$work/gate-sentinel-calls"
+if ! (cd "$ctrl" && LYNX_PLATFORM_GATE="$sentinel" sh "$real" --offline "$out_offline_flag" \
+  >"$work/offline-flag.log" 2>&1); then
+  fail offline-flag "the dry run refused a clean tree in offline mode: $(cat "$work/offline-flag.log")"
+fi
+[ ! -e "$work/gate-sentinel-calls" ] ||
+  fail offline-flag "offline mode invoked the platform gate"
+[ -f "$out_offline_flag/lynxplosion-src-$sha.tar.gz" ] ||
+  fail offline-flag "the offline archive is missing"
+ok offline-flag
+
+out_offline_env=$work/out-offline-env
+mkdir -p "$out_offline_env"
+rm -f "$work/gate-sentinel-calls"
+if ! (cd "$ctrl" && LYNX_RELEASE_OFFLINE=1 LYNX_PLATFORM_GATE="$sentinel" \
+  sh "$real" "$out_offline_env" >"$work/offline-env.log" 2>&1); then
+  fail offline-env "the dry run refused a clean tree with LYNX_RELEASE_OFFLINE=1: $(cat "$work/offline-env.log")"
+fi
+[ ! -e "$work/gate-sentinel-calls" ] ||
+  fail offline-env "LYNX_RELEASE_OFFLINE=1 invoked the platform gate"
+[ -f "$out_offline_env/lynxplosion-src-$sha.tar.gz" ] ||
+  fail offline-env "the offline-env archive is missing"
+ok offline-env
+
 # A modified tracked file is refused before the gate is called again.
 printf 'dirty\n' >>"$ctrl/README.md"
 out_dirty=$work/out-dirty

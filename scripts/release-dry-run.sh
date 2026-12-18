@@ -1,19 +1,25 @@
 #!/bin/sh
-# Local-only release dry run: archive the exact tested commit and prove its
-# identity. This script uploads nothing, calls no release API and crosses no
-# owner stop; it is local verification, not authority to publish.
+# Release dry run: archive the exact tested commit and prove its identity. This
+# script uploads nothing, calls no release API and crosses no owner stop; it is
+# local verification, not authority to publish.
 #
-# usage: sh scripts/release-dry-run.sh OUTDIR [COMMIT]
+# usage: sh scripts/release-dry-run.sh [--offline] OUTDIR [COMMIT]
 #
-# Refuses a missing output directory, a dirty working tree, a commit other than
-# HEAD and a failing platform gate before writing any archive. The platform gate
-# is scripts/check-platform-gate.sh unless LYNX_PLATFORM_GATE overrides it; the
-# override exists only for the planted control in tests/gates, and production
-# runs leave it unset.
+# Two modes:
+#   default    Runs scripts/check-platform-gate.sh (or LYNX_PLATFORM_GATE) first.
+#              That gate needs `gh`, an authenticated GitHub session, network
+#              access and `git fetch origin main`. It reads workflow runs only;
+#              it uploads and publishes nothing.
+#   --offline  Skips the platform gate entirely and uses no network at all. Set
+#              LYNX_RELEASE_OFFLINE=1 to select it without the flag.
+#
+# Both modes refuse a missing output directory, a dirty working tree and a
+# commit other than HEAD before writing any archive. LYNX_PLATFORM_GATE exists
+# only for the planted controls in tests/gates; production runs leave it unset.
 set -eu
 
 usage() {
-  printf 'usage: sh scripts/release-dry-run.sh OUTDIR [COMMIT]\n' >&2
+  printf 'usage: sh scripts/release-dry-run.sh [--offline] OUTDIR [COMMIT]\n' >&2
   exit 2
 }
 
@@ -21,6 +27,16 @@ die() {
   printf 'release-dry-run: %s\n' "$*" >&2
   exit 1
 }
+
+offline=${LYNX_RELEASE_OFFLINE:-0}
+case $offline in
+  0 | 1) ;;
+  *) die "LYNX_RELEASE_OFFLINE must be 0 or 1, not: $offline" ;;
+esac
+if [ "${1:-}" = "--offline" ]; then
+  offline=1
+  shift
+fi
 
 [ "$#" -eq 1 ] || [ "$#" -eq 2 ] || usage
 
@@ -46,12 +62,18 @@ head=$(git rev-parse HEAD)
 [ "$sha" = "$head" ] ||
   die "commit $sha is not HEAD ($head); archive the tested commit"
 
-# One fail-closed preflight before any archive exists. The real gate proves that
-# the exact commit has a successful macOS and Windows Platform gate run.
+# One fail-closed preflight before any archive exists. The default path runs the
+# real gate, which proves that the exact commit has a successful macOS and
+# Windows Platform gate run; it needs `gh`, GitHub auth and network. Offline mode
+# skips the gate and uses no network.
 gate=${LYNX_PLATFORM_GATE:-$repo/scripts/check-platform-gate.sh}
-[ -f "$gate" ] || die "the platform gate is missing: $gate"
-if ! sh "$gate" "$sha"; then
-  die "the platform gate refused $sha; no archive was written"
+if [ "$offline" = 1 ]; then
+  printf 'release-dry-run: offline mode; skipping the platform gate and any network use\n'
+else
+  [ -f "$gate" ] || die "the platform gate is missing: $gate"
+  if ! sh "$gate" "$sha"; then
+    die "the platform gate refused $sha; no archive was written"
+  fi
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/lynx-release-dry-run.XXXXXX")
