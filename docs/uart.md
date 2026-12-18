@@ -173,4 +173,6 @@ or host observations. Restore checks the exact build and loaded-content
 identity, format and payload size, whole-payload SHA-256, feature mask and
 candidate state before applying anything. A format-8 blob cannot be restored
 into a format-9 UART instance, and vice versa. A refused restore leaves the
-machine unchanged. Format 10 and digest v6 remain reserved for Phase 9.
+machine unchanged. This document covers formats 8 and 9. Format 10 appends the
+Suzy sprite continuation and selects guest digest `lynxplosion.guest-state.v6`
+when `SUZY1` is enabled; see [Suzy snapshot continuation](snapshot-suzy.md).
