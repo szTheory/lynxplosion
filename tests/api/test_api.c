@@ -2158,6 +2158,263 @@ static void case_trace_tracer(void)
     lynx_machine_deinit(m);
 }
 
+static void case_trace_wrap(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    static lynx_trace_record ref[64];
+    static lynx_trace_record truth[64];
+    static lynx_trace_record ring[64];
+    static lynx_trace_record out[64];
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    lynx_trace_state status;
+    size_t count = 0u;
+
+    /* Reference: a ring large enough for the whole run records the truth. */
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        return;
+    }
+    CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_configure(m, ref, 64u), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(m, 130u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 130u);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.total_written, 26u);
+    CHECK_EQ_U64(status.queued, 26u);
+    CHECK_EQ_U64(status.overwritten, 0u);
+    CHECK_EQ_U64(lynx_trace_drain(m, truth, 64u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 26u);
+    CHECK_EQ_U64(truth[0].tick, 0u);
+    CHECK_EQ_U64(truth[25].tick, 125u);
+    lynx_machine_deinit(m);
+
+    /* Wrap at capacities 1, 2 and 3 keeps the newest records in order and
+       reports exact counters. */
+    for (size_t cap = 1u; cap <= 3u; cap++) {
+        m = init_in(machine_buf, &cfg);
+        if (m == NULL) {
+            return;
+        }
+        CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+        CHECK_EQ_U64(lynx_trace_configure(m, ring, cap), LYNX_OK);
+        CHECK_EQ_U64(lynx_advance(m, 130u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+        CHECK_EQ_U64(status.total_written, 26u);
+        CHECK_EQ_U64(status.queued, cap);
+        CHECK_EQ_U64(status.overwritten, 26u - cap);
+        CHECK_EQ_U64(status.total_drained, 0u);
+        CHECK_EQ_U64(status.total_written,
+                     status.total_drained + status.queued + status.overwritten);
+        count = 999u;
+        CHECK_EQ_U64(lynx_trace_drain(m, out, 64u, &count), LYNX_OK);
+        CHECK_EQ_U64(count, cap);
+        CHECK(memcmp(out, truth + (26u - cap), cap * sizeof(lynx_trace_record)) == 0);
+        CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+        CHECK_EQ_U64(status.queued, 0u);
+        CHECK_EQ_U64(status.total_drained, cap);
+        CHECK_EQ_U64(status.total_written,
+                     status.total_drained + status.queued + status.overwritten);
+        lynx_machine_deinit(m);
+    }
+
+    /* A zero-capacity drain copies nothing and keeps order; a partial drain
+       followed by a second drain preserves the remainder. */
+    m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        return;
+    }
+    CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 64u), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(m, 130u, &consumed, &stop), LYNX_OK);
+    count = 999u;
+    CHECK_EQ_U64(lynx_trace_drain(m, NULL, 0u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 0u);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.queued, 26u);
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 10u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 10u);
+    CHECK(memcmp(out, truth, 10u * sizeof(lynx_trace_record)) == 0);
+    count = 999u;
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 20u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 16u);
+    CHECK(memcmp(out, truth + 10u, 16u * sizeof(lynx_trace_record)) == 0);
+    lynx_machine_deinit(m);
+
+    /* Disarm stops recording but leaves queued records drainable. */
+    m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        return;
+    }
+    CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 8u), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(m, 130u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.queued, 8u);
+    CHECK_EQ_U64(status.overwritten, 18u);
+    CHECK_EQ_U64(lynx_trace_disarm(m), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.armed, 0u);
+    CHECK_EQ_U64(status.queued, 8u);
+    /* No further accesses are recorded while disarmed. */
+    CHECK_EQ_U64(lynx_advance(m, 65u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.total_written, 26u);
+    CHECK_EQ_U64(status.queued, 8u);
+    count = 999u;
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 8u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 8u);
+    CHECK(memcmp(out, truth + 18u, 8u * sizeof(lynx_trace_record)) == 0);
+    lynx_machine_deinit(m);
+}
+
+static void case_trace_stop(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    static lynx_trace_record ring[64];
+    static lynx_trace_record out[64];
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        return;
+    }
+    CHECK_EQ_U64(load_bll_at(m, watch_program, sizeof watch_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(m, 0x0400u, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 64u), LYNX_OK);
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 100u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK_EQ_U64(consumed, 26u);
+
+    lynx_trace_state status;
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.total_written, 6u);
+    CHECK_EQ_U64(status.queued, 6u);
+    CHECK_EQ_U64(status.overwritten, 0u);
+
+    size_t count = 0u;
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 64u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 6u);
+
+    /* The stop-causing write is the final record and appears exactly once,
+       with the watch hit tick and address. */
+    lynx_watch_event event;
+    CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
+    CHECK_EQ_U64(event.hit, 1u);
+    CHECK_EQ_U64(event.address, 0x0400u);
+    CHECK_EQ_U64(event.hit_tick, 25u);
+    CHECK_EQ_U64(out[5].tick, event.hit_tick);
+    CHECK_EQ_U64(out[5].addr, event.address);
+    CHECK_EQ_HEX(out[5].value, 0x5Au);
+    CHECK_EQ_U64(out[5].kind, LYNX_TRACE_KIND_BUS_WRITE);
+
+    size_t at_hit = 0u;
+    size_t writes_to_range = 0u;
+    for (size_t i = 0u; i < count; i++) {
+        if (out[i].tick == event.hit_tick) at_hit++;
+        if (out[i].kind == LYNX_TRACE_KIND_BUS_WRITE && out[i].addr == 0x0400u)
+            writes_to_range++;
+    }
+    CHECK_EQ_U64(at_hit, 1u);
+    CHECK_EQ_U64(writes_to_range, 1u);
+    lynx_machine_deinit(m);
+}
+
+static void case_trace_controls(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        return;
+    }
+
+    /* Before configure, status is a valid not-armed query; drain is a STATE
+       refusal because there is no ring to drain. */
+    lynx_trace_state status;
+    memset(&status, 0xA5, sizeof status);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.armed, 0u);
+    CHECK_EQ_U64(status.capacity, 0u);
+    CHECK_EQ_U64(status.queued, 0u);
+    CHECK_EQ_U64(status.total_written, 0u);
+    size_t count = 7u;
+    CHECK_EQ_U64(lynx_trace_drain(m, NULL, 0u, &count), LYNX_ERR_STATE);
+    CHECK_EQ_U64(count, 7u);
+
+    CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+    static lynx_trace_record ring[4];
+    static lynx_trace_record out[4];
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_trace_configure(NULL, ring, 4u), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_trace_configure(m, NULL, 4u), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 0u), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK_EQ_U64(lynx_trace_configure(m, (lynx_trace_record *)(void *)m, 4u),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+#if SIZE_MAX > UINT32_MAX
+    /* A capacity above the supported 32-bit ring index is a RANGE refusal. */
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, (size_t)UINT32_MAX + 1u), LYNX_ERR_RANGE);
+    CHECK_UNCHANGED(m, snap_a);
+#endif
+
+    /* A valid ring with four queued records exercises the drain refusals. */
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 4u), LYNX_OK);
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 50u, &consumed, &stop), LYNX_OK);
+    memcpy(snap_a, m, MSIZE);
+    count = 3u;
+    CHECK_EQ_U64(lynx_trace_drain(NULL, out, 4u, &count), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_trace_drain(m, NULL, 4u, &count), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 4u, NULL), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK_EQ_U64(count, 3u);
+    /* Output span overlaps the ring itself. */
+    CHECK_EQ_U64(lynx_trace_drain(m, ring, 4u, &count), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    /* Output span overlaps the machine instance. */
+    CHECK_EQ_U64(lynx_trace_drain(m, (lynx_trace_record *)(void *)m, 4u, &count),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    /* Count span overlaps the machine instance. */
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 4u, (size_t *)(void *)m), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    /* Count span and output span overlap each other. */
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 4u, (size_t *)(void *)out), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    /* Status output overlaps the machine instance. */
+    CHECK_EQ_U64(lynx_trace_status(m, (lynx_trace_state *)(void *)m), LYNX_ERR_ARGUMENT);
+    CHECK_UNCHANGED(m, snap_a);
+    CHECK_EQ_U64(lynx_trace_status(NULL, &status), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_trace_disarm(NULL), LYNX_ERR_ARGUMENT);
+
+    /* The refused drain left all four records queued and in order. */
+    count = 0u;
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 4u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 4u);
+    CHECK_EQ_U64(out[0].tick, 30u);
+    CHECK_EQ_U64(out[3].tick, 45u);
+    lynx_machine_deinit(m);
+
+    /* Every call refuses a deinitialised instance without touching outputs. */
+    memset(&status, 0xA5, sizeof status);
+    count = 7u;
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 4u), LYNX_ERR_STATE);
+    CHECK_EQ_U64(lynx_trace_disarm(m), LYNX_ERR_STATE);
+    CHECK_EQ_U64(lynx_trace_drain(m, out, 4u, &count), LYNX_ERR_STATE);
+    CHECK_EQ_U64(count, 7u);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_ERR_STATE);
+    CHECK_EQ_U64(status.armed, UINT32_C(0xA5A5A5A5));
+}
+
 static void case_watch_range_edges(const lynx_config *cfg)
 {
     lynx_machine *m = init_in(machine_buf, cfg);
@@ -12510,6 +12767,9 @@ static const struct {
     {"watch_independent", case_watch_independent},
     {"watch_post_write", case_watch_post_write},
     {"trace_tracer", case_trace_tracer},
+    {"trace_wrap", case_trace_wrap},
+    {"trace_stop", case_trace_stop},
+    {"trace_controls", case_trace_controls},
 };
 
 int main(int argc, char **argv)

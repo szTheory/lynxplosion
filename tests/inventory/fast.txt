@@ -56,7 +56,10 @@ api.timer_snapshot_controls	api
 api.timer_standalone	api
 api.timer_tracer	api
 api.timer_unavailable	api
+api.trace_controls	api
+api.trace_stop	api
 api.trace_tracer	api
+api.trace_wrap	api
 api.video_bus	api
 api.video_bus_edges	api
 api.video_cadence	api

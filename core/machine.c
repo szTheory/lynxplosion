@@ -430,6 +430,11 @@ lynx_status lynx_trace_drain(lynx_machine *m, lynx_trace_record *out,
         if ((uintptr_t)out > UINTPTR_MAX - span) return LYNX_ERR_ARGUMENT;
         if (ranges_overlap(out, span, m, sizeof *m)) return LYNX_ERR_ARGUMENT;
         if (ranges_overlap(out, span, count, sizeof *count)) return LYNX_ERR_ARGUMENT;
+        /* The output must not alias the ring the core will read and zero. */
+        if (ranges_overlap(out, span, ho->trace_buffer,
+                           (size_t)ho->trace_capacity * sizeof(lynx_trace_record))) {
+            return LYNX_ERR_ARGUMENT;
+        }
     }
     if (ranges_overlap(count, sizeof *count, m, sizeof *m)) return LYNX_ERR_ARGUMENT;
     for (size_t i = 0u; i < copy; i++) {
