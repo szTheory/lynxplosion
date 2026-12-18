@@ -701,6 +701,11 @@ static void sprite_release_grant(lynx__sprite_state *sprite)
 static void sprite_finish(struct lynx_machine *m, bool completed)
 {
     lynx__sprite_state *sprite = &m->sprite;
+    /* A same-tick control write can stop or restart the engine while a
+       paint/column grant still names the current operation. Releasing the
+       grant here keeps the recorded state loadable by the format-10
+       validator, which rejects a grant with busy == 0 or phase != 4. */
+    sprite_release_grant(sprite);
     sprite_clear_painter_state(sprite);
     sprite->busy = 0u;
     sprite->stop_requested = 0u;
@@ -724,6 +729,9 @@ static void sprite_begin(struct lynx_machine *m, uint8_t mode)
 {
     lynx__sprite_state *sprite = &m->sprite;
     const uint16_t start = suzy_register_word(&m->suzy, 0x10u);
+    /* Discard any grant left by the previous run before the new launch
+       reinitialises engine state (see sprite_finish). */
+    sprite_release_grant(sprite);
     sprite->busy = 1u;
     sprite->stop_requested = 0u;
     sprite->phase = SUZY_SPRITE_PHASE_SCB;
