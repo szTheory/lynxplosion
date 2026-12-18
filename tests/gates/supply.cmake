@@ -87,6 +87,16 @@ lynx_add_test(NAME policy.check_order.self_test
     ${PROJECT_SOURCE_DIR} order_self_test
   LABELS policy TIMEOUT 30)
 
+# The pull-request-only ratchet fails a base-commit inventory row or gate step
+# that is missing at head, unless the gate-change label is present. The
+# self-test builds temporary git repositories and requires each direction:
+# dropped row, dropped step, rename, additions, reordering, the label, no base,
+# an absent sha, a base-only addition after the fork and deleted files.
+lynx_add_test(NAME policy.ratchet.self_test
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/ratchet_controls.sh
+    ${PROJECT_SOURCE_DIR} ${LYNX_SCRATCH_DIR}/gates/ratchet
+  LABELS policy TIMEOUT 60)
+
 # Every fixture manifest is a complete, valid key = value file, no two share an
 # identity, and every file under fixtures/ is named by a manifest. The
 # self-test builds isolated trees and requires each fault to be reported.
