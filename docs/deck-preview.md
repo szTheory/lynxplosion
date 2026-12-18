@@ -13,10 +13,11 @@ on 2026-12-14 and are unchanged. Do not re-check launch or core loading.
 
 ## Audio check — the only manual step
 
-Use the preview archive built from the same checked commit. It is the
-`deck-preview` artifact of the green CI run for that commit; download it with
-`gh run download RUN_ID -n deck-preview -D DEST` or from the run's page on
-GitHub. No GitHub release is required.
+Use the published preview archive:
+[v0.1.0-preview.2](https://github.com/szTheory/lynxplosion/releases/tag/v0.1.0-preview.2).
+It is built from the same checked commit by CI; a newer green commit's
+`deck-preview` artifact can also be downloaded with
+`gh run download RUN_ID -n deck-preview -D DEST`.
 
 - Archive: `lynxplosion-linux-x86_64.tar.gz`
 - Checksum: `lynxplosion-linux-x86_64.tar.gz.sha256` (in the same download)
