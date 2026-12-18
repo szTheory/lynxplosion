@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -23,6 +24,10 @@ jobs:
           fetch-depth: 0
           submodules: false
       - run: scripts/check.sh
+        env:
+          LYNX_RATCHET_BASE: ${{ github.event.pull_request.base.sha }}
+          LYNX_RATCHET_HEAD: ${{ github.event.pull_request.head.sha }}
+          LYNX_RATCHET_ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
       - name: Build and smoke-test the Deck preview
         if: github.event_name == 'push'
         run: |
