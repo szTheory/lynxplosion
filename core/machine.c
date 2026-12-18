@@ -1439,6 +1439,10 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
             *result = lynx__video_peek(&m->video, addr);
             return true;
         }
+        if (lynx__cart_io_available(addr)) {
+            *result = lynx__cart_io_peek(m, addr);
+            return true;
+        }
         if (lynx__uart_available(m, addr)) {
             *result = lynx__uart_peek(m, addr);
             return true;
@@ -1493,7 +1497,8 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
     }
     if (route == LYNX__BUS_ROUTE_MIKEY) {
         return (((flags & LYNX__CF_WRITE) != 0u) &&
-                mikey_control_write_available(m, addr)) || lynx__timer_available(addr) ||
+                mikey_control_write_available(m, addr)) ||
+               lynx__cart_io_available(addr) || lynx__timer_available(addr) ||
                lynx__video_available(addr) ||
                lynx__audio_available(addr) || lynx__uart_available(m, addr);
     }
@@ -1547,6 +1552,7 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_MIKEY:
         if (!(write && mikey_control_write_available(m, addr)) &&
+            !lynx__cart_io_available(addr) &&
             !lynx__timer_available(addr) &&
             !lynx__video_available(addr) &&
             !lynx__audio_available(addr) && !lynx__uart_available(m, addr)) {
@@ -1558,6 +1564,15 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
                 *result = data;
             } else {
                 *result = lynx__video_peek(&m->video, addr);
+            }
+            return true;
+        }
+        if (lynx__cart_io_available(addr)) {
+            if (write) {
+                if (!lynx__cart_io_write(m, addr, data)) return false;
+                *result = data;
+            } else {
+                *result = lynx__cart_io_peek(m, addr);
             }
             return true;
         }
@@ -2395,7 +2410,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         const lynx__bus_route route = lynx__bus_decode(m->mapctl, current);
         if (route != LYNX__BUS_ROUTE_RAM &&
             !((route == LYNX__BUS_ROUTE_MIKEY &&
-               (lynx__timer_available(current) ||
+               (lynx__cart_io_available(current) ||
+                lynx__timer_available(current) ||
                 lynx__video_available(current) ||
                 lynx__audio_available(current) || lynx__uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
@@ -2421,6 +2437,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
             } else {
                 out[i] = lynx__suzy_peek(&m->suzy, current);
             }
+        } else if (lynx__cart_io_available(current)) {
+            out[i] = lynx__cart_io_peek(m, current);
         } else if (lynx__video_available(current)) {
             out[i] = lynx__video_peek(&m->video, current);
         } else if (lynx__audio_available(current)) {

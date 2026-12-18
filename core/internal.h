@@ -109,6 +109,15 @@ extern const char lynx__build_id[];
 #define LYNX__CART_HOLD_TICKS 12u
 #define LYNX__CART_ROM_WINDOW 512u
 
+/* Mikey cartridge I/O registers. IODIR and IODAT are storage latches reset to
+   0; SYSCTL1 is storage plus the strobe behaviour; AUDIN is a read-only
+   placeholder returning 0 and ignoring writes until Phase 16. These registers
+   live in Mikey space and are available on every initialised instance. */
+#define LYNX__CART_AUDIN 0xFD86u
+#define LYNX__CART_SYSCTL1 0xFD87u
+#define LYNX__CART_IODIR 0xFD8Au
+#define LYNX__CART_IODAT 0xFD8Bu
+
 _Static_assert(LYNX__CART_IMAGE_MAX == 524288u, "cart image bound is 512 KiB");
 _Static_assert(LYNX__CART_COUNTER_MASK == 0x7FFu, "cart offset counter is 11 bits");
 
@@ -773,6 +782,13 @@ void lynx__uart_clear_tx_ring(lynx_machine *m);
 /* Clears the cartridge device state and the instance-owned image region. The
    read/port functions arrive in Plans 13-02 and 13-03. */
 void lynx__cart_reset(struct lynx_machine *m);
+
+/* Mikey cartridge I/O. The registers are available on every initialised
+   instance, independent of timing policy and cartridge presence. A peek is
+   side-effect free; only lynx__cart_io_write latches or strobes. */
+bool lynx__cart_io_available(uint16_t addr);
+uint8_t lynx__cart_io_peek(const struct lynx_machine *m, uint16_t addr);
+bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

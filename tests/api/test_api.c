@@ -1598,6 +1598,146 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* Guest writes the four Mikey cartridge registers, toggles SYSCTL1 bit 0 eight
+   times so the block register fills with the IODAT bit-1 sample, writes AUDIN
+   (ignored), then stores every latch to $0400-$0403 and loops. */
+static const uint8_t cart_io_program[] = {
+    0xA9u, 0xFFu,             /* LDA #$FF */
+    0x8Du, 0x8Au, 0xFDu,      /* STA $FD8A: IODIR */
+    0xA9u, 0x02u,             /* LDA #$02: IODAT bit 1 */
+    0x8Du, 0x8Bu, 0xFDu,      /* STA $FD8B: IODAT */
+    0xA9u, 0x01u,             /* LDA #1 */
+    0x8Du, 0x87u, 0xFDu,      /* STA $FD87: SYSCTL1 rising */
+    0xA9u, 0x00u,             /* LDA #0 */
+    0x8Du, 0x87u, 0xFDu,      /* STA $FD87: SYSCTL1 falling edge 1 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 2 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 3 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 4 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 5 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 6 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 7 */
+    0xA9u, 0x01u,
+    0x8Du, 0x87u, 0xFDu,
+    0xA9u, 0x00u,
+    0x8Du, 0x87u, 0xFDu,      /* edge 8 */
+    0xA9u, 0xAAu,             /* LDA #$AA */
+    0x8Du, 0x86u, 0xFDu,      /* STA $FD86: AUDIN, ignored */
+    0xADu, 0x8Au, 0xFDu,      /* LDA $FD8A */
+    0x8Du, 0x00u, 0x04u,      /* STA $0400 */
+    0xADu, 0x8Bu, 0xFDu,      /* LDA $FD8B */
+    0x8Du, 0x01u, 0x04u,      /* STA $0401 */
+    0xADu, 0x87u, 0xFDu,      /* LDA $FD87 */
+    0x8Du, 0x02u, 0x04u,      /* STA $0402 */
+    0xADu, 0x86u, 0xFDu,      /* LDA $FD86 */
+    0x8Du, 0x03u, 0x04u,      /* STA $0403 */
+    0x4Cu, 0x00u, 0x02u       /* JMP $0200 */
+};
+
+static void case_cart_io(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* A fresh instance reads 0 from every register, and the four addresses are
+       available independently of cartridge presence. */
+    CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_IODIR), 0u);
+    CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_IODAT), 0u);
+    CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_SYSCTL1), 0u);
+    CHECK_EQ_HEX(lynx__cart_io_peek(m, LYNX__CART_AUDIN), 0u);
+    CHECK(lynx__cart_io_available(LYNX__CART_IODIR));
+    CHECK(lynx__cart_io_available(LYNX__CART_IODAT));
+    CHECK(lynx__cart_io_available(LYNX__CART_SYSCTL1));
+    CHECK(lynx__cart_io_available(LYNX__CART_AUDIN));
+    CHECK(!lynx__cart_io_available(0xFD88u));
+
+    CHECK_EQ_U64(load_bll_at(m, cart_io_program, sizeof cart_io_program, 0x0200u),
+                 LYNX_OK);
+    m->ram[0x0400u] = 0u;
+    m->ram[0x0401u] = 0u;
+    m->ram[0x0402u] = 0u;
+    m->ram[0x0403u] = 0u;
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(m, 2000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 2000u);
+    CHECK_EQ_HEX(m->ram[0x0400u], 0xFFu); /* IODIR latched */
+    CHECK_EQ_HEX(m->ram[0x0401u], 0x02u); /* IODAT latched */
+    CHECK_EQ_HEX(m->ram[0x0402u], 0x00u); /* SYSCTL1 after the final falling edge */
+    CHECK_EQ_HEX(m->ram[0x0403u], 0x00u); /* AUDIN reads 0 */
+    CHECK_EQ_HEX(m->cart.block, 0xFFu);
+    CHECK_EQ_HEX(m->cart.iodir, 0xFFu);
+    CHECK_EQ_HEX(m->cart.iodat, 0x02u);
+    CHECK_EQ_HEX(m->cart.audin, 0x00u);
+
+    /* lynx_read_cpu_memory peeks the latches without any side effect. */
+    uint8_t value = 0u;
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, LYNX__CART_IODIR, &value, 1u), LYNX_OK);
+    CHECK_EQ_HEX(value, 0xFFu);
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, LYNX__CART_IODAT, &value, 1u), LYNX_OK);
+    CHECK_EQ_HEX(value, 0x02u);
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, LYNX__CART_SYSCTL1, &value, 1u), LYNX_OK);
+    CHECK_EQ_HEX(value, m->cart.sysctl1);
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, LYNX__CART_AUDIN, &value, 1u), LYNX_OK);
+    CHECK_EQ_HEX(value, 0x00u);
+
+    /* MSB-first discriminator: one sampled 1 then seven sampled 0s leaves the
+       block register at 0x80; an LSB-first shift would leave 0x01. */
+    lynx_machine *d = init_in(lnx_storage_a, &cfg);
+    if (d != NULL) {
+        CHECK(lynx__cart_io_write(d, LYNX__CART_IODAT, 0x02u));
+        CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x01u));
+        CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x00u));
+        CHECK(lynx__cart_io_write(d, LYNX__CART_IODAT, 0x00u));
+        for (int i = 0; i < 7; i++) {
+            CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x01u));
+            CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x00u));
+        }
+        CHECK_EQ_HEX(d->cart.block, 0x80u);
+
+        /* Any SYSCTL1 bit-0 change resets the 11-bit offset counter. */
+        d->cart.counter = (uint16_t)LYNX__CART_COUNTER_MASK;
+        d->cart.chip_enable_edge = 0u;
+        CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x01u));
+        CHECK_EQ_HEX(d->cart.counter, 0u);
+
+        /* An AUDIN write is accepted and changes nothing at all. */
+        const lynx__cart_state before = d->cart;
+        CHECK(lynx__cart_io_write(d, LYNX__CART_AUDIN, 0xAAu));
+        CHECK(memcmp(&before, &d->cart, sizeof before) == 0);
+        CHECK_EQ_HEX(lynx__cart_io_peek(d, LYNX__CART_AUDIN), 0u);
+
+        lynx_machine_deinit(d);
+    }
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_io\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void case_bll_alias(void)
 {
     const int failures_before = check_failures;
@@ -13193,6 +13333,7 @@ static const struct {
     {"bll_load", case_bll_load},
     {"bll_tracer", case_bll_tracer},
     {"build_id", case_build_id},
+    {"cart_io", case_cart_io},
     {"cost_model", case_cost_model},
     {"frame_edges", case_frame_edges},
     {"frame_refusal", case_frame_refusal},

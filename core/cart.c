@@ -48,6 +48,64 @@ void lynx__cart_reset(struct lynx_machine *m)
     memset(m->cart_image, 0, sizeof m->cart_image);
 }
 
+/* The four Mikey cartridge registers are ordinary I/O: present on every
+   initialised instance, regardless of timing policy or cartridge presence. */
+bool lynx__cart_io_available(uint16_t addr)
+{
+    return addr == LYNX__CART_AUDIN || addr == LYNX__CART_SYSCTL1 ||
+           addr == LYNX__CART_IODIR || addr == LYNX__CART_IODAT;
+}
+
+/* Read-only view. A peek never shifts the block register, resets the offset
+   counter or latches a write. */
+uint8_t lynx__cart_io_peek(const struct lynx_machine *m, uint16_t addr)
+{
+    if (m == NULL) {
+        return 0u;
+    }
+    if (addr == LYNX__CART_IODIR) return m->cart.iodir;
+    if (addr == LYNX__CART_IODAT) return m->cart.iodat;
+    if (addr == LYNX__CART_SYSCTL1) return m->cart.sysctl1;
+    /* AUDIN is a read-only placeholder until Phase 16. */
+    return 0u;
+}
+
+bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value)
+{
+    if (m == NULL) {
+        return false;
+    }
+    if (addr == LYNX__CART_IODIR) {
+        m->cart.iodir = value;
+        return true;
+    }
+    if (addr == LYNX__CART_IODAT) {
+        m->cart.iodat = value;
+        return true;
+    }
+    if (addr == LYNX__CART_AUDIN) {
+        /* Read-only placeholder: accept the write and change nothing. */
+        return true;
+    }
+    if (addr != LYNX__CART_SYSCTL1) {
+        return false;
+    }
+    /* SYSCTL1 stores its bits. Any change of bit 0 resets the 11-bit offset
+       counter; a falling edge (1 -> 0) shifts IODAT bit 1 into the 8-bit block
+       register, MSB first. */
+    m->cart.sysctl1 = value;
+    const uint8_t edge = (uint8_t)(value & 0x01u);
+    if (edge != m->cart.chip_enable_edge) {
+        m->cart.counter = 0u;
+        if (m->cart.chip_enable_edge != 0u && edge == 0u) {
+            m->cart.block = (uint8_t)(((uint32_t)m->cart.block << 1) |
+                                      ((uint32_t)(m->cart.iodat >> 1) & 1u));
+        }
+    }
+    m->cart.chip_enable_edge = edge;
+    return true;
+}
+
 lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
 {
     if (m == NULL || bytes == NULL || len == 0u) {
