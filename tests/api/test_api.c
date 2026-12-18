@@ -827,6 +827,14 @@ static void expect_bll_refusal(lynx_machine *m, const uint8_t *bytes, size_t len
     CHECK_UNCHANGED(m, snap_a);
 }
 
+static void expect_lnx_refusal(lynx_machine *m, const uint8_t *bytes, size_t len,
+                               lynx_status want)
+{
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_load_lnx(m, bytes, len), want);
+    CHECK_UNCHANGED(m, snap_a);
+}
+
 static void make_bll_header(uint8_t *object, size_t len, uint16_t load_addr)
 {
     object[0] = 0x80u;
@@ -1335,6 +1343,170 @@ done:
         free(image);
     }
     printf("TAP version 13\n1..1\n%s 1 - api.lnx_load\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_lnx_load_refusal(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* A valid baseline image; every refusal must leave this loaded instance
+       byte-identical. */
+    uint8_t base[66];
+    make_lnx_header(base, 1024u, 0u, 1u);
+    base[64] = 0x5Au;
+    base[65] = 0xA5u;
+    CHECK_EQ_U64(lynx_load_lnx(m, base, sizeof base), LYNX_OK);
+
+    /* NULL m, NULL bytes and a zero length. */
+    CHECK_EQ_U64(lynx_load_lnx(NULL, base, sizeof base), LYNX_ERR_ARGUMENT);
+    expect_lnx_refusal(m, NULL, sizeof base, LYNX_ERR_ARGUMENT);
+    expect_lnx_refusal(m, base, 0u, LYNX_ERR_ARGUMENT);
+
+    /* An uninitialised zeroed instance and a deinitialised instance. */
+    CHECK_EQ_U64(lynx_load_lnx((lynx_machine *)(void *)lnx_invalid_instance, base,
+                               sizeof base), LYNX_ERR_STATE);
+    lynx_machine *dead = init_in(lnx_legacy_machine_storage, &cfg);
+    if (dead != NULL) {
+        lynx_machine_deinit(dead);
+        CHECK_EQ_U64(lynx_load_lnx(dead, base, sizeof base), LYNX_ERR_STATE);
+    }
+
+    /* A pointer into the machine and a one-byte partial overlap at its last
+       byte are aliasing refusals. */
+    expect_lnx_refusal(m, (const uint8_t *)(const void *)m, sizeof base,
+                       LYNX_ERR_ARGUMENT);
+    expect_lnx_refusal(m, (const uint8_t *)(const void *)m + MSIZE - 1u, sizeof base,
+                       LYNX_ERR_ARGUMENT);
+
+    /* A short header is a size refusal. */
+    uint8_t short_header[63];
+    memset(short_header, 0, sizeof short_header);
+    expect_lnx_refusal(m, short_header, sizeof short_header, LYNX_ERR_LNX_SIZE);
+
+    /* An image over 64 + 512 KiB is a range refusal. The claimed span is
+       disjoint from the instance and the bound is checked before any read. */
+    const size_t oversized_len = 64u + (size_t)LYNX__CART_IMAGE_MAX + 1u;
+    uint8_t *oversized = malloc(oversized_len);
+    CHECK(oversized != NULL);
+    if (oversized != NULL) {
+        expect_lnx_refusal(m, oversized, oversized_len, LYNX_ERR_RANGE);
+        free(oversized);
+    }
+
+    /* Malformed headers. */
+    uint8_t bad[66];
+    memcpy(bad, base, sizeof bad);
+    bad[0] = 'X';
+    expect_lnx_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_MAGIC);
+    memcpy(bad, base, sizeof bad);
+    bad[8] = 0x00u;
+    bad[9] = 0x00u;
+    expect_lnx_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_VERSION);
+    memcpy(bad, base, sizeof bad);
+    bad[8] = 0x02u;
+    bad[9] = 0x00u;
+    expect_lnx_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_VERSION);
+
+    /* Invalid bank0 block sizes. */
+    const uint16_t bad_page0[3] = {0u, 256u, 4096u};
+    for (size_t i = 0u; i < 3u; i++) {
+        memcpy(bad, base, sizeof bad);
+        make_lnx_header(bad, bad_page0[i], 0u, 1u);
+        expect_lnx_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_PAGE);
+    }
+    /* Invalid nonzero bank1 block sizes. */
+    const uint16_t bad_page1[2] = {256u, 4096u};
+    for (size_t i = 0u; i < 2u; i++) {
+        memcpy(bad, base, sizeof bad);
+        make_lnx_header(bad, 1024u, bad_page1[i], 1u);
+        expect_lnx_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_PAGE);
+    }
+
+    /* Data one byte over the declared capacity is a size refusal. */
+    const size_t over_capacity_len = 64u + 131072u + 1u;
+    uint8_t *over_capacity = malloc(over_capacity_len);
+    CHECK(over_capacity != NULL);
+    if (over_capacity != NULL) {
+        make_lnx_header(over_capacity, 512u, 0u, 1u);
+        memset(over_capacity + 64u, 0x22, 131072u + 1u);
+        expect_lnx_refusal(m, over_capacity, over_capacity_len, LYNX_ERR_LNX_SIZE);
+        free(over_capacity);
+    }
+
+    /* Every supported block size loads. */
+    const uint16_t good_sizes[3] = {512u, 1024u, 2048u};
+    for (size_t i = 0u; i < 3u; i++) {
+        uint8_t image[66];
+        make_lnx_header(image, good_sizes[i], 0u, 1u);
+        image[64] = (uint8_t)i;
+        image[65] = 0x5Au;
+        CHECK_EQ_U64(lynx_load_lnx(m, image, sizeof image), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.content_len, 2u);
+        CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
+    }
+
+    /* The pinned-cc65 shape: a 1024-byte block with 530 unpadded data bytes
+       against a declared 256 KiB capacity. */
+    uint8_t *probe = malloc(594u);
+    CHECK(probe != NULL);
+    if (probe != NULL) {
+        make_lnx_header(probe, 1024u, 0u, 1u);
+        for (size_t i = 0u; i < 530u; i++) {
+            probe[64u + i] = (uint8_t)(i * 7u + 3u);
+        }
+        CHECK_EQ_U64(lynx_load_lnx(m, probe, 594u), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.content_len, 530u);
+        CHECK_EQ_U64(id.object_len, 594u);
+        free(probe);
+    }
+
+    /* A header-only image loads. */
+    uint8_t header_only[64];
+    make_lnx_header(header_only, 1024u, 0u, 1u);
+    CHECK_EQ_U64(lynx_load_lnx(m, header_only, sizeof header_only), LYNX_OK);
+
+    /* Data equal to the declared capacity loads. */
+    const size_t full_len = 64u + 131072u;
+    uint8_t *full = malloc(full_len);
+    CHECK(full != NULL);
+    if (full != NULL) {
+        make_lnx_header(full, 512u, 0u, 1u);
+        memset(full + 64u, 0x33, 131072u);
+        CHECK_EQ_U64(lynx_load_lnx(m, full, full_len), LYNX_OK);
+        free(full);
+    }
+
+    /* A valid nonzero bank1 block size loads; the normalized descriptor still
+       carries bank1 data length 0. */
+    uint8_t *banked = malloc(594u);
+    CHECK(banked != NULL);
+    if (banked != NULL) {
+        make_lnx_header(banked, 1024u, 1024u, 1u);
+        for (size_t i = 0u; i < 530u; i++) {
+            banked[64u + i] = (uint8_t)(i * 3u + 1u);
+        }
+        uint8_t want_banked[32];
+        lnx_descriptor_sha256(banked, 594u, want_banked);
+        CHECK_EQ_U64(lynx_load_lnx(m, banked, 594u), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK(memcmp(id.payload_sha256, want_banked, 32u) == 0);
+        free(banked);
+    }
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_load_refusal\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -12964,6 +13136,7 @@ static const struct {
     {"memory_peek_pure", case_memory_peek_pure},
     {"load_refusal_unchanged", case_load_refusal_unchanged},
     {"lnx_load", case_lnx_load},
+    {"lnx_load_refusal", case_lnx_load_refusal},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},
