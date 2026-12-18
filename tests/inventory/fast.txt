@@ -13,7 +13,9 @@ api.build_id.refresh	api
 api.cart_access	api
 api.cart_cost	api
 api.cart_counter	api
+api.cart_counter.self_test	api
 api.cart_hold	api
+api.cart_hold.self_test	api
 api.cart_io	api
 api.cart_overlay	api
 api.cost_model	api

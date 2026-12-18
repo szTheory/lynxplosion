@@ -58,6 +58,25 @@ lynx_add_test(NAME api.cart_counter COMMAND lynx-test-api cart_counter LABELS ap
 lynx_add_test(NAME api.cart_access COMMAND lynx-test-api cart_access LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_cost COMMAND lynx-test-api cart_cost LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_hold COMMAND lynx-test-api cart_hold LABELS api TIMEOUT 60)
+# Plan 13-03 seeds the counter width and the sprite grant clamp. Each control
+# mutates one cart rule in a copied source tree and requires the named
+# assertion to fail with exit 1 after a successful compile and link.
+foreach(cart_fault IN ITEMS counter_width early_grant)
+  if(cart_fault STREQUAL "counter_width")
+    set(cart_fault_case cart_counter)
+  else()
+    set(cart_fault_case cart_hold)
+  endif()
+  lynx_add_test(NAME api.${cart_fault_case}.self_test
+    COMMAND ${CMAKE_COMMAND}
+      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+      "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+      "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+      "-DC_COMPILER=${CMAKE_C_COMPILER}"
+      "-DFAULT_ID=${cart_fault}"
+      -P ${PROJECT_SOURCE_DIR}/tests/api/cart_fault_controls.cmake
+    LABELS api TIMEOUT 300)
+endforeach()
 lynx_add_test(NAME api.cart_io COMMAND lynx-test-api cart_io LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.cart_overlay COMMAND lynx-test-api cart_overlay LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.identity COMMAND lynx-test-api identity LABELS api TIMEOUT 30)
