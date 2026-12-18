@@ -11,6 +11,7 @@ api.bll_tracer	api
 api.build_id	api
 api.build_id.refresh	api
 api.cart_io	api
+api.cart_overlay	api
 api.cost_model	api
 api.cost_model.self_test	api
 api.cpu_program	api

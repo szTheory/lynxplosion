@@ -1738,6 +1738,139 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* Builds a 128 KiB image whose program attempts a write to a ROM or vector
+   address, then proves the write is refused and the cartridge image is
+   untouched. */
+static void cart_overlay_write_refused(uint16_t target)
+{
+    const uint32_t capacity = 512u * 256u;
+    const size_t image_len = 64u + capacity;
+    uint8_t *image = malloc(image_len);
+    CHECK(image != NULL);
+    if (image == NULL) {
+        return;
+    }
+    memset(image, 0, image_len);
+    make_lnx_header(image, 512u, 0u, 1u);
+    uint8_t *data = image + 64u;
+    uint8_t *program = data + capacity - LYNX__CART_ROM_WINDOW;
+    program[0] = 0xA9u;             /* LDA #$A5 */
+    program[1] = 0xA5u;
+    program[2] = 0x8Du;             /* STA target */
+    program[3] = (uint8_t)target;
+    program[4] = (uint8_t)(target >> 8);
+    program[5] = 0x4Cu;             /* JMP $FE00 */
+    program[6] = 0x00u;
+    program[7] = 0xFEu;
+    data[capacity - 4u] = 0x00u;
+    data[capacity - 3u] = 0xFEu;
+
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(lnx_storage_b, &cfg);
+    if (m == NULL) {
+        free(image);
+        return;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m, image, image_len), LYNX_OK);
+    free(image);
+
+    uint8_t window[LYNX__CART_ROM_WINDOW];
+    memcpy(window, &m->cart_image[capacity - LYNX__CART_ROM_WINDOW], sizeof window);
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 256u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_UNAVAILABLE);
+    CHECK(consumed < 256u);
+    CHECK_EQ_U64(m->cpu.req_addr, target);
+    CHECK(memcmp(window, &m->cart_image[capacity - LYNX__CART_ROM_WINDOW],
+                 sizeof window) == 0);
+    lynx_machine_deinit(m);
+}
+
+static void case_cart_overlay(void)
+{
+    const int failures_before = check_failures;
+    const uint32_t capacity = 512u * 256u;
+    const size_t image_len = 64u + capacity;
+    uint8_t *image = malloc(image_len);
+    CHECK(image != NULL);
+    if (image == NULL) {
+        goto done;
+    }
+    memset(image, 0, image_len);
+    make_lnx_header(image, 512u, 0u, 1u);
+    uint8_t *data = image + 64u;
+    /* The top 512 bytes are the cartridge's own ROM: $FE00-$FFFF. The program
+       reads $FF00 (window offset 0x100) and the reset vector at $FFFC/$FFFD,
+       stores them in RAM, and loops. */
+    static const uint8_t overlay_program[] = {
+        0xADu, 0x00u, 0xFFu, /* LDA $FF00 */
+        0x8Du, 0x00u, 0x04u, /* STA $0400 */
+        0xADu, 0xFCu, 0xFFu, /* LDA $FFFC */
+        0x8Du, 0x01u, 0x04u, /* STA $0401 */
+        0xADu, 0xFDu, 0xFFu, /* LDA $FFFD */
+        0x8Du, 0x02u, 0x04u, /* STA $0402 */
+        0x4Cu, 0x00u, 0xFEu  /* JMP $FE00 */
+    };
+    memcpy(data + capacity - LYNX__CART_ROM_WINDOW, overlay_program,
+           sizeof overlay_program);
+    data[capacity - 256u] = 0x5Au;
+    data[capacity - 4u] = 0x00u;
+    data[capacity - 3u] = 0xFEu;
+
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        free(image);
+        goto done;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m, image, image_len), LYNX_OK);
+    free(image);
+    image = NULL;
+
+    CHECK_EQ_U64(m->entry_addr, 0xFE00u);
+    CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0xFE00u);
+    m->ram[0x0400u] = 0u;
+    m->ram[0x0401u] = 0u;
+    m->ram[0x0402u] = 0u;
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(m, 2000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 2000u);
+    CHECK_EQ_HEX(m->ram[0x0400u], 0x5Au); /* $FF00 -> cart[capacity-256] */
+    CHECK_EQ_HEX(m->ram[0x0401u], 0x00u); /* $FFFC -> cart[capacity-4] */
+    CHECK_EQ_HEX(m->ram[0x0402u], 0xFEu); /* $FFFD -> cart[capacity-3] */
+
+    /* With a cart present, ROM and vector writes are still refused and the
+       image is unchanged. */
+    cart_overlay_write_refused(0xFE00u);
+    cart_overlay_write_refused(0xFFFCu);
+
+    /* An absent cartridge keeps the named refusal for the same addresses. */
+    lynx_machine *absent = init_in(lnx_storage_a, &cfg);
+    if (absent != NULL) {
+        uint8_t value = 0xA5u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(absent, 0xFE00u, &value, 1u),
+                     LYNX_ERR_UNAVAILABLE);
+        CHECK_EQ_HEX(value, 0xA5u);
+        value = 0xA5u;
+        CHECK_EQ_U64(lynx_read_cpu_memory(absent, 0xFFFAu, &value, 1u),
+                     LYNX_ERR_UNAVAILABLE);
+        CHECK_EQ_HEX(value, 0xA5u);
+        lynx_machine_deinit(absent);
+    }
+
+done:
+    if (image != NULL) {
+        free(image);
+    }
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_overlay\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void case_bll_alias(void)
 {
     const int failures_before = check_failures;
@@ -13334,6 +13467,7 @@ static const struct {
     {"bll_tracer", case_bll_tracer},
     {"build_id", case_build_id},
     {"cart_io", case_cart_io},
+    {"cart_overlay", case_cart_overlay},
     {"cost_model", case_cost_model},
     {"frame_edges", case_frame_edges},
     {"frame_refusal", case_frame_refusal},

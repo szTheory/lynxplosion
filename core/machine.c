@@ -1479,6 +1479,9 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         return true;
     case LYNX__BUS_ROUTE_ROM:
     case LYNX__BUS_ROUTE_VECTOR:
+        if (lynx__cart_overlay_available(m, addr)) {
+            return lynx__cart_overlay_peek(m, addr, result);
+        }
         return false;
     }
     return false;
@@ -1507,6 +1510,10 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
                (((flags & LYNX__CF_WRITE) != 0u) &&
                 suzy_sprite_control_write_available(m, addr)) ||
                lynx__input_available(addr) || lynx__suzy_available(addr);
+    }
+    if (route == LYNX__BUS_ROUTE_ROM || route == LYNX__BUS_ROUTE_VECTOR) {
+        return ((flags & LYNX__CF_WRITE) == 0u) &&
+               lynx__cart_overlay_available(m, addr);
     }
     return route == LYNX__BUS_ROUTE_MAPCTL &&
            ((flags & LYNX__CF_WRITE) != 0u || mapctl_read_available(m));
@@ -1660,7 +1667,10 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_ROM:
     case LYNX__BUS_ROUTE_VECTOR:
-        return false;
+        if (write) return false;
+        if (!lynx__cart_overlay_available(m, addr)) return false;
+        if (!lynx__cart_overlay_peek(m, addr, result)) return false;
+        return true;
     }
     return false;
 }
@@ -2417,6 +2427,9 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
               (route == LYNX__BUS_ROUTE_SUZY &&
                (current == SUZY_SPRSYS || lynx__input_available(current) ||
                 lynx__suzy_available(current))) ||
+              ((route == LYNX__BUS_ROUTE_ROM ||
+                route == LYNX__BUS_ROUTE_VECTOR) &&
+               lynx__cart_overlay_available(m, current)) ||
               (route == LYNX__BUS_ROUTE_MAPCTL && mapctl_read_available(m)))) {
             return LYNX_ERR_UNAVAILABLE;
         }
@@ -2439,6 +2452,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
             }
         } else if (lynx__cart_io_available(current)) {
             out[i] = lynx__cart_io_peek(m, current);
+        } else if (lynx__cart_overlay_available(m, current)) {
+            (void)lynx__cart_overlay_peek(m, current, &out[i]);
         } else if (lynx__video_available(current)) {
             out[i] = lynx__video_peek(&m->video, current);
         } else if (lynx__audio_available(current)) {

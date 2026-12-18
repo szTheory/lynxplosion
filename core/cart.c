@@ -106,6 +106,36 @@ bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value)
     return true;
 }
 
+/* The MAPCTL overlay serves the top 512 bytes of the cartridge image at the
+   CPU's ROM ($FE00-$FFF7) and vector ($FFFA-$FFFF) windows. An absent
+   cartridge keeps the named refusal; $FFF8/$FFF9 are not part of the window. */
+bool lynx__cart_overlay_available(const struct lynx_machine *m, uint16_t addr)
+{
+    if (m == NULL || m->cart.present == 0u) {
+        return false;
+    }
+    return (addr >= 0xFE00u && addr <= 0xFFF7u) ||
+           (addr >= 0xFFFAu && addr <= 0xFFFFu);
+}
+
+bool lynx__cart_overlay_peek(const struct lynx_machine *m, uint16_t addr,
+                             uint8_t *result)
+{
+    if (m == NULL || result == NULL || !lynx__cart_overlay_available(m, addr)) {
+        return false;
+    }
+    /* The window starts at the cartridge's own ROM, never the boot ROM. The
+       address delta is at most 0x1FF and capacity is at least 131072, so the
+       index stays below capacity and below LYNX__CART_IMAGE_MAX. */
+    const uint32_t index = m->cart.capacity - LYNX__CART_ROM_WINDOW +
+                           (uint32_t)(addr - 0xFE00u);
+    if (index >= LYNX__CART_IMAGE_MAX) {
+        return false;
+    }
+    *result = m->cart_image[index];
+    return true;
+}
+
 lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
 {
     if (m == NULL || bytes == NULL || len == 0u) {

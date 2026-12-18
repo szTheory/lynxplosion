@@ -789,6 +789,13 @@ void lynx__cart_reset(struct lynx_machine *m);
 bool lynx__cart_io_available(uint16_t addr);
 uint8_t lynx__cart_io_peek(const struct lynx_machine *m, uint16_t addr);
 bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value);
+
+/* MAPCTL ROM/vector overlay. Available only when a cartridge is present; the
+   bytes are the cartridge's own ROM, never the boot ROM. $FFF8 and $FFF9 are
+   excluded because the decoder handles them first. */
+bool lynx__cart_overlay_available(const struct lynx_machine *m, uint16_t addr);
+bool lynx__cart_overlay_peek(const struct lynx_machine *m, uint16_t addr,
+                             uint8_t *result);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);
