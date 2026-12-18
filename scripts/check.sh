@@ -470,6 +470,7 @@ step public-index sh scripts/check-public-tree.sh --index
 step notices sh scripts/generate-notices.sh --check
 step claims run_claims
 step manifests run_manifests
+step ratchet sh scripts/check-gate-ratchet.sh
 
 # --- insertion point: nothing else goes between pins/cc65/probe and shellcheck ---
 step pins run_pins
