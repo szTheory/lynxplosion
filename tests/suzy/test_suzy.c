@@ -1297,7 +1297,11 @@ static void run_painter_literal_restore(uint32_t profile, bool later_quadrant)
         const struct { size_t offset; uint8_t value; const char *name; } cases[] = {
             {record + 159u, 0u, "unreachable-pending-operation"},
             {record + 120u, (uint8_t)(snapshot[record + 120u] ^ 1u),
-             "forged-literal-palette"}
+             "forged-literal-palette"},
+            /* chain_counter is little-endian at S_CHAIN_COUNTER = 84; its high
+               bytes are zero in a live state, so byte 86 = 1 makes 65,536,
+               above the runtime step limit and unreachable by any run. */
+            {record + 86u, 1u, "unreachable-chain-counter"}
         };
         for (size_t i = 0u; i < sizeof cases / sizeof cases[0]; i++) {
             memcpy(mutant, snapshot, snapshot_size);

@@ -694,6 +694,10 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
          (s->scb_length < 5u ||
           s->scb_length > LYNX__SUZY_SPRITE_SCB_BYTES)) ||
         s->row_source_length > 254u || s->collision > 0x0Fu ||
+        /* The runtime refuses at the step limit (core/machine.c), so no run
+           can store a counter above it. A larger value is an unreachable
+           state and must be refused, not applied. */
+        s->chain_counter > LYNX__SUZY_SPRITE_STEP_LIMIT ||
         s->horizontal_accumulator < 0 || s->horizontal_accumulator > 255 ||
         s->vertical_accumulator < 0 || s->vertical_accumulator > 255 ||
         s->stretch_accumulator < 0 || s->tilt_accumulator < 0 ||
