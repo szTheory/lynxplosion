@@ -2,11 +2,16 @@
 # temporary prefix, then configures, builds and runs an independent project
 # outside the source tree against that prefix only.
 #
-# Required: SOURCE_DIR, BUILD_DIR, WORK.
+# Required: SOURCE_DIR, BUILD_DIR, WORK. MODE is "consumer" (default) or
+# "version_refusal".
 # The scratch directory under WORK is owned by this script: it is recreated on
 # entry, removed on success and preserved on failure for inspection.
 cmake_minimum_required(VERSION 3.25)
 cmake_policy(VERSION 3.25)
+
+if(NOT DEFINED MODE OR "${MODE}" STREQUAL "")
+  set(MODE consumer)
+endif()
 
 foreach(required IN ITEMS SOURCE_DIR BUILD_DIR WORK)
   if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -34,6 +39,34 @@ execute_process(
   ERROR_VARIABLE install_err)
 if(NOT install_rc EQUAL 0)
   install_fail("install" "${install_out}${install_err}")
+endif()
+
+if(MODE STREQUAL "version_refusal")
+  # An independent project requesting an incompatible version must not
+  # configure, and the refusal must name the version as unsuitable or missing.
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      -G Ninja
+      -S "${SOURCE_DIR}/tests/install/version_probe"
+      -B "${WORK}/build"
+      "-DCMAKE_PREFIX_PATH=${prefix}"
+      -DCMAKE_BUILD_TYPE=Debug
+    RESULT_VARIABLE probe_rc
+    OUTPUT_VARIABLE probe_out
+    ERROR_VARIABLE probe_err)
+  if(probe_rc EQUAL 0)
+    install_fail("version refusal"
+      "a 99.0 request configured successfully; the version file is not refusing it")
+  endif()
+  set(probe_text "${probe_out}${probe_err}")
+  if(NOT probe_text MATCHES "[Cc]ompatible|[Ss]uitable|[Vv]ersion")
+    install_fail("version refusal"
+      "the failure did not name the version as unsuitable or missing:\n${probe_text}")
+  endif()
+  file(REMOVE_RECURSE "${WORK}")
+  return()
+elseif(NOT MODE STREQUAL "consumer")
+  message(FATAL_ERROR "install driver: unknown MODE '${MODE}'")
 endif()
 
 execute_process(
@@ -75,6 +108,27 @@ foreach(licence IN ITEMS
     "${prefix}/share/doc/lynxplosion/licenses/muhtari-MIT.txt")
   if(NOT EXISTS "${licence}")
     install_fail("contents" "installed licence is missing: ${licence}")
+  endif()
+endforeach()
+
+# Only the public header is installed as a header.
+file(GLOB_RECURSE installed_headers RELATIVE "${prefix}/include"
+  "${prefix}/include/*")
+if(NOT "${installed_headers}" STREQUAL "lynxplosion.h")
+  install_fail("contents"
+    "installed headers are '${installed_headers}', expected only lynxplosion.h")
+endif()
+
+# No test material, pin record or internal document crosses into the prefix.
+foreach(forbidden IN ITEMS
+    "${prefix}/fixtures"
+    "${prefix}/third_party"
+    "${prefix}/pins.txt"
+    "${prefix}/docs/performance.md"
+    "${prefix}/docs/provenance.md"
+    "${prefix}/docs/policy")
+  if(EXISTS "${forbidden}")
+    install_fail("contents" "non-publishable material was installed: ${forbidden}")
   endif()
 endforeach()
 
