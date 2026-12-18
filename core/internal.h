@@ -96,6 +96,45 @@ _Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
 /* Build identity string baked at configure time (core/build_id.c.in). */
 extern const char lynx__build_id[];
 
+/* Cartridge substrate (Phase 13). The accepted image is a strict .lnx
+   container; the instance owns a zero-filled 512 KiB image region. The block
+   register is 8 bits and the offset counter is a named 11-bit constant; the
+   counter width is an open evidence item, never a silent guess. */
+#define LYNX__CART_IMAGE_MAX 524288u
+#define LYNX__CART_BLOCK_SIZE_MIN 512u
+#define LYNX__CART_BLOCK_SIZE_MAX 2048u
+#define LYNX__CART_COUNTER_BITS 11u
+#define LYNX__CART_COUNTER_MASK 0x7FFu
+#define LYNX__CART_COST_DEFAULT 5u
+#define LYNX__CART_HOLD_TICKS 12u
+#define LYNX__CART_ROM_WINDOW 512u
+
+_Static_assert(LYNX__CART_IMAGE_MAX == 524288u, "cart image bound is 512 KiB");
+_Static_assert(LYNX__CART_COUNTER_MASK == 0x7FFu, "cart offset counter is 11 bits");
+
+/* Cartridge device state. Only Plan 13-01's load/reset path is implemented in
+   this plan; the read/port functions arrive in Plans 13-02 and 13-03. The
+   snapshot record and the EEPROM region arrive in Plan 13-03. */
+typedef struct lynx__cart_state {
+    uint8_t present;
+    uint32_t block_size;
+    uint32_t capacity;
+    uint32_t data_len;
+    uint8_t block;
+    uint16_t counter;
+    uint8_t iodir;
+    uint8_t iodat;
+    uint8_t sysctl1;
+    uint8_t audin;
+    uint8_t chip_enable_edge;
+    uint8_t read_pending;
+    uint8_t blind_write;
+    uint8_t read_data;
+    uint8_t cost_ticks;
+    uint64_t release_tick;
+    uint64_t ready_tick;
+} lynx__cart_state;
+
 #define LYNX__MAGIC 0x4C594E58u
 
 /* No bus cycle starts whose end could come within this many ticks of the
@@ -625,6 +664,9 @@ struct lynx_machine {
     lynx__suzy_state suzy;
     lynx__sprite_state sprite;
     lynx__uart_state uart;
+    lynx__cart_state cart;
+    uint8_t cart_image[LYNX__CART_IMAGE_MAX];
+    uint8_t payload_sha256[32]; /* normalized-payload SHA-256; zero unless LNX */
     lynx__host_observation host_observation;
 };
 
@@ -728,6 +770,9 @@ uint8_t lynx__uart_irq_pending(const lynx_machine *m);
 void lynx__uart_tick_advanced(lynx_machine *m, uint64_t tick);
 bool lynx__uart_tx_completion_pending(const lynx_machine *m);
 void lynx__uart_clear_tx_ring(lynx_machine *m);
+/* Clears the cartridge device state and the instance-owned image region. The
+   read/port functions arrive in Plans 13-02 and 13-03. */
+void lynx__cart_reset(struct lynx_machine *m);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

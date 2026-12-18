@@ -187,6 +187,8 @@ void lynx__power_on(lynx_machine *m)
     m->entry_addr = 0u;
     m->object_len = 0u;
     memset(m->content_sha256, 0, sizeof m->content_sha256);
+    memset(m->payload_sha256, 0, sizeof m->payload_sha256);
+    lynx__cart_reset(m);
     m->mapctl = 0u;
     m->bus_hold = 0u;
     m->wake_pending = 0u;
@@ -2465,6 +2467,7 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out)
     out->content_len = m->content_len;
     out->reserved = 0u;
     memcpy(out->content_sha256, m->content_sha256, sizeof out->content_sha256);
+    memcpy(out->payload_sha256, m->payload_sha256, sizeof out->payload_sha256);
     out->content_format = m->content_format;
     out->startup_tier = m->startup_tier;
     out->entry_addr = m->entry_addr;

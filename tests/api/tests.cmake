@@ -61,6 +61,7 @@ lynx_add_test(NAME api.instances_independent COMMAND lynx-test-api instances_ind
 lynx_add_test(NAME api.irq_pending COMMAND lynx-test-api irq_pending LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.irq_poll COMMAND lynx-test-api irq_poll LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.load_refusal_unchanged COMMAND lynx-test-api load_refusal_unchanged LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.lnx_load COMMAND lynx-test-api lnx_load LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.profile_select COMMAND lynx-test-api profile_select LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.request_boundary COMMAND lynx-test-api request_boundary LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.request_hold COMMAND lynx-test-api request_hold LABELS api TIMEOUT 30)

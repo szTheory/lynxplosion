@@ -14,7 +14,7 @@
 
 /* What this consumer was written for. A compile error here means the public
    API changed and this consumer must be revisited. */
-#define CONSUMER_API_VERSION 1u
+#define CONSUMER_API_VERSION 2u
 _Static_assert(LYNX_API_VERSION == CONSUMER_API_VERSION,
                "consumer was written against another API version");
 
@@ -23,6 +23,16 @@ _Static_assert(LYNX_API_VERSION == CONSUMER_API_VERSION,
 static const uint8_t program[] = {
     0x80u, 0x08u, 0x02u, 0x00u, 0x00u, 0x0cu, 'B', 'S', '9', '3',
     0x80u, 0xfeu
+};
+
+/* A synthetic 66-byte .lnx: the LYNX magic, a 512-byte bank0 block size, no
+   bank1, header version 1 and two (zero) data bytes. The remaining header
+   bytes are zero. */
+static const uint8_t lnx_image[66] = {
+    'L', 'Y', 'N', 'X',
+    0x00u, 0x02u, /* bank0 block size 512, little-endian */
+    0x00u, 0x00u, /* bank1 block size 0 */
+    0x01u, 0x00u, /* header version 1, little-endian */
 };
 
 static int fail(const char *what)
@@ -50,6 +60,7 @@ int main(void)
     const uint64_t ticks_sentinel = 0x5a5a5a5a5a5a5a5au;
     lynx_stop_reason stop = LYNX_STOP_HALT;
     const char *build_id;
+    lynx_identity identity;
 
     if (lynx_api_version() != LYNX_API_VERSION) {
         return fail("run-time API version differs from the header");
@@ -159,6 +170,19 @@ int main(void)
         lynx_machine_deinit(machine);
         free(raw);
         return fail("unknown input bits were not refused with ARGUMENT");
+    }
+
+    /* The public .lnx load path accepts a synthetic image and reports it. */
+    if (lynx_load_lnx(machine, lnx_image, sizeof lnx_image) != LYNX_OK) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("synthetic .lnx load was refused");
+    }
+    if (lynx_get_identity(machine, &identity) != LYNX_OK ||
+        identity.content_format != LYNX_CONTENT_LNX) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("synthetic .lnx identity was not reported");
     }
 
     lynx_machine_deinit(machine);

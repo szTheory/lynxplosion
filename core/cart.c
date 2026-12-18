@@ -1,0 +1,140 @@
+/* The cartridge substrate: the strict .lnx container parser, the normalized
+   LNX1 descriptor, and the instance-owned copy of the accepted image.
+
+   Boundary rules for everything under core/: no allocation, no file-scope
+   writable data, no host clock, file, thread or network access, and integer
+   arithmetic only. The only libc calls are memcpy and memset. */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "internal.h"
+#include "cpu.h"
+#include "sha256.h"
+
+/* machine_valid and ranges_overlap are static in core/machine.c. The load
+   path keeps its own copies rather than reaching into another translation
+   unit. */
+static bool cart_machine_valid(const lynx_machine *m)
+{
+    return m->magic == LYNX__MAGIC;
+}
+
+/* Range test by subtraction: neither pointer plus length can wrap. */
+static int cart_ranges_overlap(const void *a, size_t alen, const void *b, size_t blen)
+{
+    const uintptr_t ua = (uintptr_t)a;
+    const uintptr_t ub = (uintptr_t)b;
+    if (ua >= ub) {
+        return (ua - ub) < blen;
+    }
+    return (ub - ua) < alen;
+}
+
+static void put_be32(uint8_t *out, uint32_t value)
+{
+    out[0] = (uint8_t)(value >> 24);
+    out[1] = (uint8_t)(value >> 16);
+    out[2] = (uint8_t)(value >> 8);
+    out[3] = (uint8_t)value;
+}
+
+void lynx__cart_reset(struct lynx_machine *m)
+{
+    memset(&m->cart, 0, sizeof m->cart);
+    m->cart.cost_ticks = (uint8_t)LYNX__CART_COST_DEFAULT;
+    memset(m->cart_image, 0, sizeof m->cart_image);
+}
+
+lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
+{
+    if (m == NULL || bytes == NULL || len == 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!cart_machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    /* Reject aliasing before inspecting the input or resetting the instance.
+       Include padding and every other instance-owned field in this range. */
+    if (cart_ranges_overlap(bytes, len, m, sizeof *m)) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (len > 64u + (size_t)LYNX__CART_IMAGE_MAX) {
+        return LYNX_ERR_RANGE;
+    }
+    if (len < 64u) {
+        return LYNX_ERR_LNX_SIZE;
+    }
+
+    /* Complete container validation precedes hashing and all state changes. */
+    if (bytes[0] != 'L' || bytes[1] != 'Y' || bytes[2] != 'N' || bytes[3] != 'X') {
+        return LYNX_ERR_LNX_MAGIC;
+    }
+    const uint32_t page0 = (uint32_t)bytes[4] | ((uint32_t)bytes[5] << 8);
+    const uint32_t page1 = (uint32_t)bytes[6] | ((uint32_t)bytes[7] << 8);
+    const uint32_t version = (uint32_t)bytes[8] | ((uint32_t)bytes[9] << 8);
+    if (version != 1u) {
+        return LYNX_ERR_LNX_VERSION;
+    }
+    const bool page0_valid = page0 == LYNX__CART_BLOCK_SIZE_MIN ||
+                             page0 == 1024u || page0 == LYNX__CART_BLOCK_SIZE_MAX;
+    const bool page1_valid = page1 == 0u || page1 == LYNX__CART_BLOCK_SIZE_MIN ||
+                             page1 == 1024u || page1 == LYNX__CART_BLOCK_SIZE_MAX;
+    if (!page0_valid || !page1_valid) {
+        return LYNX_ERR_LNX_PAGE;
+    }
+    const size_t data_len = len - 64u;
+    const uint32_t capacity = page0 * 256u;
+    if (data_len > (size_t)capacity) {
+        return LYNX_ERR_LNX_SIZE;
+    }
+
+    uint8_t image_sha256[32];
+    lynx__sha256 image_hash;
+    lynx__sha256_init(&image_hash);
+    lynx__sha256_update(&image_hash, bytes, len);
+    lynx__sha256_final(&image_hash, image_sha256);
+
+    /* The normalized payload is the canonical LNX1 descriptor: the tag, the
+       declared bank0 capacity, the actual bank0 data length, the actual bank1
+       data length (zero while banking is deferred), then the bank0 bytes.
+       Magic, version, name, manufacturer, rotation and spare are excluded. */
+    uint8_t descriptor[16];
+    descriptor[0] = 'L';
+    descriptor[1] = 'N';
+    descriptor[2] = 'X';
+    descriptor[3] = '1';
+    put_be32(descriptor + 4u, capacity);
+    put_be32(descriptor + 8u, (uint32_t)data_len);
+    put_be32(descriptor + 12u, 0u);
+    uint8_t payload_sha256[32];
+    lynx__sha256 payload_hash;
+    lynx__sha256_init(&payload_hash);
+    lynx__sha256_update(&payload_hash, descriptor, sizeof descriptor);
+    lynx__sha256_update(&payload_hash, bytes + 64u, data_len);
+    lynx__sha256_final(&payload_hash, payload_sha256);
+
+    lynx__power_on(m);
+    memcpy(m->cart_image, bytes + 64u, data_len);
+    m->cart.present = 1u;
+    m->cart.block_size = page0;
+    m->cart.capacity = capacity;
+    m->cart.data_len = (uint32_t)data_len;
+    m->has_content = 1u;
+    /* The cartridge image is not RAM-resident, so content_addr is zero and
+       content_len is the bank0 data length. */
+    m->content_addr = 0u;
+    m->content_len = (uint32_t)data_len;
+    m->content_format = LYNX_CONTENT_LNX;
+    m->startup_tier = LYNX_STARTUP_CART;
+    m->object_len = (uint32_t)len;
+    memcpy(m->content_sha256, image_sha256, sizeof m->content_sha256);
+    memcpy(m->payload_sha256, payload_sha256, sizeof m->payload_sha256);
+    const uint32_t vector = (uint32_t)m->cart_image[capacity - 4u] |
+                            ((uint32_t)m->cart_image[capacity - 3u] << 8);
+    m->entry_addr = vector;
+    lynx__cpu_start_at(&m->cpu, lynx__cpu_table(m->cpu.profile), (uint16_t)vector);
+    return LYNX_OK;
+}

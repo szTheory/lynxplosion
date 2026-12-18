@@ -36,7 +36,11 @@ enum {
     LYNX_ERR_SNAPSHOT_VERSION = 7,  /* snapshot format version not supported */
     LYNX_ERR_SNAPSHOT_MISMATCH = 8, /* snapshot from another build, config or content */
     LYNX_ERR_CAPACITY = 9,          /* output buffer smaller than the snapshot */
-    LYNX_ERR_UNAVAILABLE = 10       /* requested mapped observation is unavailable */
+    LYNX_ERR_UNAVAILABLE = 10,      /* requested mapped observation is unavailable */
+    LYNX_ERR_LNX_MAGIC = 11,        /* .lnx magic is not "LYNX" */
+    LYNX_ERR_LNX_VERSION = 12,      /* .lnx header version word is not 1 */
+    LYNX_ERR_LNX_PAGE = 13,         /* .lnx block size is not 512, 1024 or 2048 */
+    LYNX_ERR_LNX_SIZE = 14          /* .lnx header or data length is out of bounds */
 };
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH
@@ -234,12 +238,15 @@ void lynx_machine_deinit(lynx_machine *m);
 lynx_status lynx_reset(lynx_machine *m);
 
 /* Content format and startup strategy recorded in lynx_identity. Value 1 is
-   reserved for the private CPU-vector test lane and is not publicly loadable. */
+   reserved for the private CPU-vector test lane and is not publicly loadable.
+   LYNX_CONTENT_LNX is a strict .lnx cartridge image. Startup value 3 is
+   reserved for the Phase 14 shim tier and is not defined in this phase. */
 enum {
     LYNX_CONTENT_NONE = 0,
-    LYNX_CONTENT_BS93 = 2
+    LYNX_CONTENT_BS93 = 2,
+    LYNX_CONTENT_LNX = 3
 };
-enum { LYNX_STARTUP_NONE = 0, LYNX_STARTUP_A = 1 };
+enum { LYNX_STARTUP_NONE = 0, LYNX_STARTUP_A = 1, LYNX_STARTUP_CART = 2 };
 
 /* Load a complete BS93/BLL tier-A object. The strict accepted subset has a
    10-byte header: 80 08, big-endian load address, big-endian total object
@@ -250,6 +257,26 @@ enum { LYNX_STARTUP_NONE = 0, LYNX_STARTUP_A = 1 };
    only its payload into owned RAM. Every refusal leaves the full instance
    byte-identical. */
 lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
+
+/* Load a strict .lnx cartridge image. The accepted subset is the pinned-cc65
+   container: a 64-byte header whose magic is "LYNX", whose header version word
+   is 1, whose bank0 block size is 512, 1024 or 2048 bytes and whose bank1
+   block size is zero or one of those values. The data length is
+   len - 64 and must not exceed the declared bank0 capacity (block size times
+   256); the complete image must not exceed 64 + 512 KiB. A nonzero but valid
+   bank1 block size is accepted while banking stays deferred. The core copies
+   the accepted data bytes into instance-owned storage and never retains the
+   caller pointer, so the caller may free its buffer immediately. The
+   normalized-payload SHA-256 covers the canonical LNX1 descriptor (tag,
+   declared bank0 capacity, actual bank0 data length, actual bank1 data length
+   zero, then the bank0 data bytes); content_sha256 covers the complete image.
+   The CPU starts at the cart reset vector fetched from the top of the declared
+   capacity. Refusals are distinct: a NULL, zero-length or aliasing argument is
+   LYNX_ERR_ARGUMENT, an uninitialised instance is LYNX_ERR_STATE, an image
+   over 64 + 512 KiB is LYNX_ERR_RANGE, and the header and length failures use
+   LYNX_ERR_LNX_MAGIC, LYNX_ERR_LNX_VERSION, LYNX_ERR_LNX_PAGE and
+   LYNX_ERR_LNX_SIZE. Every refusal leaves the full instance byte-identical. */
+lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
 
 /* Runs the machine for at most budget master ticks (16 MHz). *consumed is the
    number of ticks actually used and never exceeds budget. *stop says why the
@@ -630,11 +657,15 @@ lynx_status lynx_guest_ticks(const lynx_machine *m, uint64_t *ticks);
 
 /* Run identity: what this instance was configured with and what it holds.
    content_sha256 is computed inside the core from the complete accepted input
-   object; the host never supplies it. content_addr/content_len identify the
-   payload in RAM, while object_len includes any container header. entry_addr
-   is the first CPU address. Before any load, the content and startup fields
-   are zero. reserved is always zero. timing_policy is the immutable
-   LYNX_TIMING_POLICY_* chosen at initialization. */
+   object; the host never supplies it. payload_sha256 is the normalized-payload
+   SHA-256, zero unless content_format is LYNX_CONTENT_LNX. For BS93,
+   content_addr/content_len identify the payload in RAM. For LNX, content_addr
+   is 0 because the cartridge image is not RAM-resident, content_len is the
+   bank0 data length and object_len is the complete image length including the
+   64-byte header. entry_addr is the first CPU address. Before any load, the
+   content and startup fields are zero. reserved is always zero.
+   timing_policy is the immutable LYNX_TIMING_POLICY_* chosen at
+   initialization. */
 typedef struct lynx_identity {
     uint32_t profile;    /* LYNX_PROFILE_* */
     uint32_t ram_policy; /* LYNX_RAM_POLICY_* */
@@ -654,6 +685,7 @@ typedef struct lynx_identity {
     uint32_t audio_rate_den;
     uint32_t audio_channels;
     uint32_t audio_bits;
+    uint8_t payload_sha256[32]; /* normalized-payload SHA-256; zero unless LNX */
 } lynx_identity;
 
 /* Side-effect-free inspect. NULL m or out gives LYNX_ERR_ARGUMENT; a
@@ -678,7 +710,7 @@ lynx_status lynx_state_digest(const lynx_machine *m, uint8_t out[32]);
    changes only for an incompatible public API change, is append-only, and is
    never renumbered. A consumer may assert it at compile time and compare it
    with lynx_api_version() at run time. */
-#define LYNX_API_VERSION 1u
+#define LYNX_API_VERSION 2u
 uint32_t lynx_api_version(void);
 
 /* Identity of this core build, as a NUL-terminated string of the form

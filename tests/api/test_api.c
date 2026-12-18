@@ -731,6 +731,14 @@ static _Alignas(max_align_t) unsigned char over_buf[sizeof(struct lynx_machine) 
 static unsigned char big_image[LYNX_ADDRESS_SPACE + 1];
 static unsigned char mem_out[LYNX_ADDRESS_SPACE];
 
+/* The cartridge image grows the instance by 512 KiB, so machine-sized buffers
+   that were once safe on the stack live at file scope. */
+static _Alignas(max_align_t) uint8_t lnx_invalid_instance[sizeof(struct lynx_machine)];
+static _Alignas(max_align_t) unsigned char lnx_legacy_machine_storage[sizeof(struct lynx_machine)];
+static _Alignas(max_align_t) unsigned char lnx_storage_a[sizeof(struct lynx_machine)];
+static _Alignas(max_align_t) unsigned char lnx_storage_b[sizeof(struct lynx_machine)];
+static unsigned char lnx_before[sizeof(struct lynx_machine)];
+
 static int all_bytes_equal(const unsigned char *p, size_t len, unsigned char v)
 {
     for (size_t i = 0u; i < len; i++) {
@@ -858,6 +866,65 @@ static lynx_status load_bll_at(lynx_machine *m, const uint8_t *payload, size_t p
     const lynx_status result = lynx_load_bll(m, object, object_len);
     free(object);
     return result;
+}
+
+/* Build a synthetic .lnx 64-byte header. page0/page1 are block sizes in
+   bytes and version is the header version word; name, manufacturer, rotation
+   and spare stay zero. */
+static void make_lnx_header(uint8_t *image, uint16_t page0, uint16_t page1,
+                            uint16_t version)
+{
+    memset(image, 0, 64u);
+    image[0] = 'L';
+    image[1] = 'Y';
+    image[2] = 'N';
+    image[3] = 'X';
+    image[4] = (uint8_t)(page0 & 0xFFu);
+    image[5] = (uint8_t)(page0 >> 8);
+    image[6] = (uint8_t)(page1 & 0xFFu);
+    image[7] = (uint8_t)(page1 >> 8);
+    image[8] = (uint8_t)(version & 0xFFu);
+    image[9] = (uint8_t)(version >> 8);
+}
+
+/* SHA-256 of the canonical LNX1 normalized descriptor for a well-formed image:
+   tag, big-endian declared bank0 capacity, big-endian actual bank0 data
+   length, big-endian bank1 data length (zero), then the bank0 data bytes. */
+static void lnx_descriptor_sha256(const uint8_t *image, size_t len, uint8_t out[32])
+{
+    const uint32_t page0 = (uint32_t)image[4] | ((uint32_t)image[5] << 8);
+    const uint32_t capacity = page0 * 256u;
+    const uint32_t data_len = (uint32_t)(len - 64u);
+    uint8_t descriptor[16];
+    descriptor[0] = 'L';
+    descriptor[1] = 'N';
+    descriptor[2] = 'X';
+    descriptor[3] = '1';
+    descriptor[4] = (uint8_t)(capacity >> 24);
+    descriptor[5] = (uint8_t)(capacity >> 16);
+    descriptor[6] = (uint8_t)(capacity >> 8);
+    descriptor[7] = (uint8_t)capacity;
+    descriptor[8] = (uint8_t)(data_len >> 24);
+    descriptor[9] = (uint8_t)(data_len >> 16);
+    descriptor[10] = (uint8_t)(data_len >> 8);
+    descriptor[11] = (uint8_t)data_len;
+    descriptor[12] = 0u;
+    descriptor[13] = 0u;
+    descriptor[14] = 0u;
+    descriptor[15] = 0u;
+    lynx__sha256 hash;
+    lynx__sha256_init(&hash);
+    lynx__sha256_update(&hash, descriptor, sizeof descriptor);
+    lynx__sha256_update(&hash, image + 64u, data_len);
+    lynx__sha256_final(&hash, out);
+}
+
+static void lnx_image_sha256(const uint8_t *image, size_t len, uint8_t out[32])
+{
+    lynx__sha256 hash;
+    lynx__sha256_init(&hash);
+    lynx__sha256_update(&hash, image, len);
+    lynx__sha256_final(&hash, out);
 }
 
 /* CPU-only reads and writes use a BLL program that selects MAPCTL through the
@@ -1164,6 +1231,110 @@ static void case_bll_load(void)
 
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.bll_load\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_lnx_load(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *image = NULL;
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* A 594-byte image: 64-byte header, 530 data bytes, 1024-byte block size
+       and header version 1. The data pattern is a known, non-zero sequence. */
+    const size_t image_len = 594u;
+    image = malloc(image_len);
+    CHECK(image != NULL);
+    if (image == NULL) {
+        goto done;
+    }
+    make_lnx_header(image, 1024u, 0u, 1u);
+    for (size_t i = 0u; i < image_len - 64u; i++) {
+        image[64u + i] = (uint8_t)(i * 7u + 3u);
+    }
+    const uint8_t first_data = image[64u];
+    uint8_t want_image_sha[32];
+    uint8_t want_payload_sha[32];
+    lnx_image_sha256(image, image_len, want_image_sha);
+    lnx_descriptor_sha256(image, image_len, want_payload_sha);
+
+    CHECK_EQ_U64(lynx_load_lnx(m, image, image_len), LYNX_OK);
+    /* The core copied the accepted bytes: zeroing and freeing the caller
+       buffer cannot change a later cart read. */
+    memset(image, 0, image_len);
+    free(image);
+    image = NULL;
+    CHECK_EQ_U64(m->cart_image[0], first_data);
+    CHECK_EQ_U64(m->cart.present, 1u);
+    CHECK_EQ_U64(m->cart.block_size, 1024u);
+    CHECK_EQ_U64(m->cart.capacity, 262144u);
+    CHECK_EQ_U64(m->cart.data_len, 530u);
+
+    lynx_identity id;
+    memset(&id, 0xA5, sizeof id);
+    CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+    CHECK_EQ_U64(id.has_content, 1u);
+    CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
+    CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
+    CHECK_EQ_U64(id.content_addr, 0u);
+    CHECK_EQ_U64(id.content_len, 530u);
+    CHECK_EQ_U64(id.object_len, image_len);
+    /* The reset vector at capacity-4 is beyond the 530 data bytes, so the
+       zero-filled tail supplies 0 and the CPU starts at 0. */
+    CHECK_EQ_U64(id.entry_addr, 0u);
+    CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0u);
+    CHECK(memcmp(id.content_sha256, want_image_sha, 32u) == 0);
+    CHECK(memcmp(id.payload_sha256, want_payload_sha, 32u) == 0);
+
+    /* A header-only image (data length 0) is accepted. */
+    uint8_t header_only[64];
+    make_lnx_header(header_only, 1024u, 0u, 1u);
+    CHECK_EQ_U64(lynx_load_lnx(m, header_only, sizeof header_only), LYNX_OK);
+    CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+    CHECK_EQ_U64(id.content_len, 0u);
+    CHECK_EQ_U64(id.object_len, sizeof header_only);
+
+    /* Data over the declared capacity (512-byte block => 131072 bytes) is a
+       size refusal and leaves the loaded instance byte-identical. */
+    const size_t over_capacity_len = 64u + 131072u + 1u;
+    uint8_t *too_big = malloc(over_capacity_len);
+    CHECK(too_big != NULL);
+    if (too_big != NULL) {
+        make_lnx_header(too_big, 512u, 0u, 1u);
+        memset(too_big + 64u, 0x11, 131072u + 1u);
+        memcpy(snap_a, m, MSIZE);
+        CHECK_EQ_U64(lynx_load_lnx(m, too_big, over_capacity_len), LYNX_ERR_LNX_SIZE);
+        CHECK_UNCHANGED(m, snap_a);
+        free(too_big);
+    }
+
+    /* A valid nonzero bank1 block size is accepted; banking stays deferred and
+       the normalized descriptor carries bank1 data length 0. */
+    uint8_t *banked = malloc(594u);
+    CHECK(banked != NULL);
+    if (banked != NULL) {
+        make_lnx_header(banked, 1024u, 1024u, 1u);
+        for (size_t i = 0u; i < 530u; i++) {
+            banked[64u + i] = (uint8_t)(i * 3u + 1u);
+        }
+        uint8_t want_banked[32];
+        lnx_descriptor_sha256(banked, 594u, want_banked);
+        CHECK_EQ_U64(lynx_load_lnx(m, banked, 594u), LYNX_OK);
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK(memcmp(id.payload_sha256, want_banked, 32u) == 0);
+        free(banked);
+    }
+
+done:
+    if (image != NULL) {
+        free(image);
+    }
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_load\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -8860,8 +9031,7 @@ static void case_request_boundary(void)
     CHECK_UNCHANGED(m, snap_a);
     CHECK_EQ_U64(lynx__machine_set_bus_hold(NULL, 1u), LYNX_ERR_ARGUMENT);
     CHECK_UNCHANGED(m, snap_a);
-    _Alignas(max_align_t) uint8_t invalid_instance[sizeof(struct lynx_machine)] = {0};
-    CHECK_EQ_U64(lynx__machine_set_bus_hold((lynx_machine *)(void *)invalid_instance, 1u),
+    CHECK_EQ_U64(lynx__machine_set_bus_hold((lynx_machine *)(void *)lnx_invalid_instance, 1u),
                  LYNX_ERR_ARGUMENT);
     CHECK_UNCHANGED(m, snap_a);
 
@@ -11009,8 +11179,7 @@ static void case_frame_refusal(void)
 
     lynx_config legacy_cfg;
     lynx_config_default(&legacy_cfg);
-    _Alignas(max_align_t) uint8_t legacy_machine_storage[sizeof(struct lynx_machine)];
-    lynx_machine *legacy = init_in(legacy_machine_storage, &legacy_cfg);
+    lynx_machine *legacy = init_in(lnx_legacy_machine_storage, &legacy_cfg);
     if (legacy != NULL) {
         CHECK_EQ_U64(lynx_load_bll(legacy, bll_tracer, sizeof bll_tracer), LYNX_OK);
         init_video_frame_buffers(&buffers, pens, palettes, line_ticks);
@@ -11117,10 +11286,8 @@ static void case_state_digest(void)
     lynx_config cfg;
     lynx_config_default(&cfg);
     cfg.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
-    _Alignas(max_align_t) unsigned char storage_a[sizeof(struct lynx_machine)];
-    _Alignas(max_align_t) unsigned char storage_b[sizeof(struct lynx_machine)];
-    lynx_machine *a = init_in(storage_a, &cfg);
-    lynx_machine *b = init_in(storage_b, &cfg);
+    lynx_machine *a = init_in(lnx_storage_a, &cfg);
+    lynx_machine *b = init_in(lnx_storage_b, &cfg);
     if (a == NULL || b == NULL) goto done;
 
     CHECK_EQ_U64(lynx_set_input(a, 0u), LYNX_OK);
@@ -11156,9 +11323,8 @@ static void case_state_digest(void)
     CHECK_NAMED(memcmp(digest_a, digest_b, 64u) != 0,
                 "state_digest.input-changes-runner-observation");
 
-    unsigned char before[sizeof(struct lynx_machine)];
     uint8_t output_canary[32];
-    memcpy(before, a, sizeof before);
+    memcpy(lnx_before, a, sizeof lnx_before);
     memset(output_canary, 0xC3, sizeof output_canary);
     memset(state_b, 0xC3, sizeof state_b);
     CHECK_EQ_U64(lynx_state_digest(a, NULL), LYNX_ERR_ARGUMENT);
@@ -11169,7 +11335,7 @@ static void case_state_digest(void)
                  LYNX_ERR_ARGUMENT);
     CHECK_NAMED(memcmp(state_b, output_canary, sizeof state_b) == 0,
                 "state_digest.refusals-preserve-output");
-    CHECK_NAMED(memcmp(before, a, sizeof before) == 0,
+    CHECK_NAMED(memcmp(lnx_before, a, sizeof lnx_before) == 0,
                 "state_digest.refusals-preserve-machine");
 
     lynx_machine_deinit(a);
@@ -12797,6 +12963,7 @@ static const struct {
     {"scheduler_watch", case_scheduler_watch},
     {"memory_peek_pure", case_memory_peek_pure},
     {"load_refusal_unchanged", case_load_refusal_unchanged},
+    {"lnx_load", case_lnx_load},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},
