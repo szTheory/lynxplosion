@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
-project(lynxplosion LANGUAGES C)
+# The package version is release semver for the installable core. It is
+# independent of the GSD milestone number and of LYNX_API_VERSION.
+project(lynxplosion VERSION 0.2.0 LANGUAGES C)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -78,6 +83,61 @@ lynx_warnings(lynx_core_plain)
 set_target_properties(lynx_core_plain PROPERTIES
   C_VISIBILITY_PRESET hidden
   POSITION_INDEPENDENT_CODE ON)
+
+# The installable core. It is never sanitized and its optimisation follows the
+# selected configuration (CMAKE_C_FLAGS_<CONFIG>), so a Release build is not a
+# fixed -O2 label. It reads the same sources as lynx_core and is exported as
+# Lynxplosion::lynx_core; lynx_core itself is never exported because its public
+# link options carry the sanitizer runtime.
+add_library(lynx_core_release STATIC ${LYNX_CORE_SOURCES})
+target_include_directories(lynx_core_release
+  PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/core)
+if(NOT MSVC)
+  target_compile_options(lynx_core_release PRIVATE
+    -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.
+    -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+endif()
+lynx_warnings(lynx_core_release)
+set_target_properties(lynx_core_release PROPERTIES
+  EXPORT_NAME lynx_core
+  C_VISIBILITY_PRESET hidden
+  POSITION_INDEPENDENT_CODE ON)
+
+# Installed package: the archive, the public header and the two licences the
+# archive's sources carry (Apache-2.0 and the adapted muhtari MIT notice). No
+# fixture, vector, pin, third_party header or internal document is installed.
+install(TARGETS lynx_core_release EXPORT LynxplosionTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/include/lynxplosion.h
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
+  DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES ${PROJECT_SOURCE_DIR}/docs/licenses/muhtari-MIT.txt
+  DESTINATION ${CMAKE_INSTALL_DOCDIR}/licenses)
+
+set(LYNX_CMAKE_INSTALL_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/Lynxplosion)
+install(EXPORT LynxplosionTargets
+  FILE LynxplosionTargets.cmake
+  NAMESPACE Lynxplosion::
+  DESTINATION ${LYNX_CMAKE_INSTALL_DIR})
+configure_package_config_file(
+  ${PROJECT_SOURCE_DIR}/cmake/LynxplosionConfig.cmake.in
+  ${PROJECT_BINARY_DIR}/LynxplosionConfig.cmake
+  INSTALL_DESTINATION ${LYNX_CMAKE_INSTALL_DIR})
+# SameMinorVersion keeps the pre-1.0 line honest: 0.2 does not satisfy a 0.1
+# request and 0.1 does not satisfy a 0.2 request.
+write_basic_package_version_file(
+  ${PROJECT_BINARY_DIR}/LynxplosionConfigVersion.cmake
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMinorVersion)
+install(FILES
+  ${PROJECT_BINARY_DIR}/LynxplosionConfig.cmake
+  ${PROJECT_BINARY_DIR}/LynxplosionConfigVersion.cmake
+  DESTINATION ${LYNX_CMAKE_INSTALL_DIR})
 
 # The public header compiled alone: warnings only, no sanitizer. It links the
 # plain twin because its function-pointer table names every public function.
