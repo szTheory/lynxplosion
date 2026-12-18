@@ -113,8 +113,9 @@ there. `$FFF8`/`$FFF9` stay with the decoder. An absent cartridge keeps the
 existing named refusal in every CPU path.
 
 A real pinned-cc65 `.lnx` has zeros in that top window, so Phase 14 supplies
-the labeled shim startup tier; Phase 13 adds only the private cart-boot seam
-and no public startup tier.
+the labeled shim startup tier (value 3). `LYNX_STARTUP_CART` (= 2) is already
+a public startup tier and `lynx_load_lnx` sets it; Phase 13 adds that
+cart-boot tier, not the deferred shim tier.
 
 ## Open evidence items
 
