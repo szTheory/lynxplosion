@@ -174,6 +174,16 @@ target_compile_definitions(lynx-consume PRIVATE _POSIX_C_SOURCE=200809L)
 lynx_warnings(lynx-consume)
 lynx_sanitize(lynx-consume)
 set_target_properties(lynx-consume PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/consumer)
+
+# The same consumer built against the uninstrumented release target. It is
+# never sanitized, so a throughput number measured through it is not an
+# ASan/UBSan-instrumented rate. Its optimisation follows the selected
+# configuration, like lynx_core_release.
+add_executable(lynx-consume-plain consumer/main.c)
+target_link_libraries(lynx-consume-plain PRIVATE lynx_core_release)
+target_compile_definitions(lynx-consume-plain PRIVATE _POSIX_C_SOURCE=200809L)
+lynx_warnings(lynx-consume-plain)
+set_target_properties(lynx-consume-plain PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/consumer)
 endif()
 
 if(LYNX_TESTS)

@@ -15,15 +15,33 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "LYNX_TESTS": "ON"
       }
+    },
+    {
+      "name": "release",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "LYNX_TESTS": "ON"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "check", "configurePreset": "check" }
+    { "name": "check", "configurePreset": "check" },
+    { "name": "release", "configurePreset": "release" }
   ],
   "testPresets": [
     {
       "name": "check",
       "configurePreset": "check",
+      "output": {
+        "outputOnFailure": true,
+        "outputJUnitFile": "${sourceDir}/build/${presetName}/junit.xml"
+      },
+      "execution": { "noTestsAction": "error", "jobs": 4 }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
       "output": {
         "outputOnFailure": true,
         "outputJUnitFile": "${sourceDir}/build/${presetName}/junit.xml"
@@ -38,6 +56,14 @@
         { "type": "configure", "name": "check" },
         { "type": "build", "name": "check" },
         { "type": "test", "name": "check" }
+      ]
+    },
+    {
+      "name": "release",
+      "steps": [
+        { "type": "configure", "name": "release" },
+        { "type": "build", "name": "release" },
+        { "type": "test", "name": "release" }
       ]
     }
   ]

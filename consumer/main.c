@@ -2606,10 +2606,16 @@ static int av_benchmark_record_advance(av_benchmark_timing *timing,
                                        const lynx_av_result *result)
 {
     uint64_t duration;
-    if (av_benchmark_interval(start, end, &duration) != 0 ||
-        UINT64_MAX - timing->advance_ns < duration ||
+    // A single advance can complete inside one clock tick on a fast,
+    // uninstrumented build. A zero-length sample is recorded as zero rather
+    // than rejected; the aggregate interval stays positive and the enclosing
+    // first/last boundaries still prove monotonicity. Every other timed span
+    // (frame encoding, assembly, publication, replay) keeps a strict check.
+    if (end < start ||
+        UINT64_MAX - timing->advance_ns < end - start ||
         timing->advance_calls == UINT64_MAX ||
         UINT64_MAX - timing->guest_ticks < result->ticks_consumed) return 1;
+    duration = end - start;
     if (timing->have_advance == 0) timing->advance_first_start_ns = start;
     timing->advance_last_end_ns = end;
     timing->advance_ns += duration;
