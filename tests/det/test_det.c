@@ -2278,14 +2278,21 @@ static void av_trace_record_frame(const char *name, av_trace *trace,
 static int av_trace_record_pcm(av_trace *trace, const av_trace_scratch *scratch,
                                size_t produced, const lynx_av_result *result)
 {
-    const capture_problem problem =
-        capture_pcm_check(trace->pcm, trace->pcm_count, scratch->pcm, produced);
+    capture_problem problem;
+    /* The scratch PCM span holds one frame: bound `produced` before reading any
+       element from it, so an over-reporting engine fails cleanly instead of
+       reading the adjacent events bytes as PCM. */
+    if (produced > sizeof scratch->pcm / sizeof scratch->pcm[0]) {
+        fprintf(stderr, "ASSERT av.trace.pcm-scratch-bound failed\n");
+        check_failures++;
+        return 1;
+    }
+    problem = capture_pcm_check(trace->pcm, trace->pcm_count, scratch->pcm, produced);
     if (problem != CAPTURE_OK) {
         fprintf(stderr, "ASSERT %s failed\n", capture_problem_assertion(problem));
         check_failures++;
         return 1;
     }
-    CHECK(produced <= sizeof scratch->pcm / sizeof scratch->pcm[0]);
     CHECK(produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count);
     CHECK(result->next_sample_ordinal >= result->first_sample_ordinal);
     CHECK_EQ_U64(result->next_sample_ordinal - result->first_sample_ordinal, produced);
