@@ -106,3 +106,129 @@ timeout of the older repeated matrix. These are test-workload observations,
 not core optimization or a controlled throughput comparison. Current evidence
 does not justify adding caches, concurrency, dependencies or CI lanes. Full
 history and strict source-comparison controls remain required.
+
+## Phase 11 Release baseline (2026-12-18)
+
+This is a new, dated record. It does not alter or re-run the historical
+baselines above, and it makes no cross-host or hardware-accuracy claim.
+
+The workload is the existing source-built `av_probe` guest and its 12-event
+timeline driven through the public A/V API. The Release numbers come from
+`lynx-consume-plain`, which links the uninstrumented `lynx_core_release` and
+takes its optimisation from `CMAKE_BUILD_TYPE=Release`; it is not a fixed `-O2`
+label and carries no sanitizer. The Debug columns come from `lynx-consume`,
+which links the ASan/UBSan `lynx_core` in the `check` configuration. The
+`consumer.av_benchmark_plain` CTest case runs the same workload five times with
+the driver's complete stream, identity and five-run-equality checks; it is also
+registered in the `check` preset, where the plain binary is Debug-built and
+uninstrumented. The recorded Release values below are from the `release`
+preset, not from that check-preset binary.
+
+### Workload identity
+
+| Item | Value |
+| --- | --- |
+| Tested source | `265654fea3a425a15c2e1f444fb907aced6bc674` (code under test; the commit that adds this record changes documentation only) |
+| Host | macOS 26.6.2, Darwin 25.6.0, arm64; Apple M5 Pro |
+| Compilers | AppleClang 21.0.0.21000101; GNU 16.2.0 (Homebrew GCC) |
+| Guest fixture | Project-authored `fixtures/diagnostic/av_probe.s`, pinned ca65 `--cpu 65SC02` and ld65; 220-byte BLL, SHA-256 `79cf9d23aec06364f9a9704f90c8bdb72ae89e3aea6ac99a311a906a55802774` |
+| Input timeline | 12 fixed events, 127 bytes, SHA-256 `24220e8011cf154c552ae2eee954e2f22c8f18d27697c66a7df689093c0de83b` |
+| Profile and policies | `none`, `video-policy1-unverified`, `digital-1` |
+| Bounded guest work | 1,248,256 ticks across 34 `lynx_advance_av` calls |
+| Captured extents per run | 22 frames, 3,120 PCM frames, 1,709 audio events, 12 applied inputs, 13 output streams |
+
+### Configuration matrix
+
+| Configuration | Build type | Instrumentation | How built |
+| --- | --- | --- | --- |
+| `clang-release-plain` | Release | none | `cmake --preset release`, target `lynx-consume-plain` |
+| `gcc-release-plain` | Release | none | Equivalent Release configure with `-DCMAKE_C_COMPILER=gcc-16` (the preset fixes the default compiler), target `lynx-consume-plain` |
+| `clang-debug-asan` | Debug | ASan/UBSan | `cmake --preset check`, target `lynx-consume` |
+| `gcc-debug-asan` | Debug | ASan/UBSan | Equivalent Debug configure with `-DCMAKE_C_COMPILER=gcc-16`, target `lynx-consume` |
+
+### Per-run timings (nanoseconds)
+
+| Configuration | Run | API advance | Frame encode | Assembly | Publication | Full consumer |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| clang-release-plain | 1 | 7,123,000 | 3,705,000 | 7,616,000 | 1,886,000 | 119,572,000 |
+| clang-release-plain | 2 | 6,909,000 | 3,632,000 | 8,485,000 | 2,009,000 | 117,377,000 |
+| clang-release-plain | 3 | 7,159,000 | 3,802,000 | 7,698,000 | 2,065,000 | 121,412,000 |
+| clang-release-plain | 4 | 6,905,000 | 3,600,000 | 7,643,000 | 2,394,000 | 117,289,000 |
+| clang-release-plain | 5 | 6,923,000 | 3,705,000 | 7,811,000 | 2,577,000 | 116,989,000 |
+| gcc-release-plain | 1 | 6,789,000 | 7,009,000 | 15,267,000 | 4,597,000 | 225,284,000 |
+| gcc-release-plain | 2 | 6,811,000 | 7,036,000 | 16,068,000 | 2,152,000 | 228,541,000 |
+| gcc-release-plain | 3 | 6,919,000 | 7,045,000 | 14,818,000 | 1,913,000 | 227,102,000 |
+| gcc-release-plain | 4 | 6,818,000 | 7,071,000 | 14,953,000 | 2,614,000 | 225,065,000 |
+| gcc-release-plain | 5 | 6,811,000 | 6,998,000 | 14,999,000 | 2,032,000 | 225,913,000 |
+| clang-debug-asan | 1 | 135,245,000 | 63,658,000 | 136,077,000 | 3,205,000 | 2,015,055,000 |
+| clang-debug-asan | 2 | 134,713,000 | 62,514,000 | 128,654,000 | 2,871,000 | 1,941,296,000 |
+| clang-debug-asan | 3 | 131,678,000 | 61,512,000 | 134,870,000 | 2,586,000 | 1,921,995,000 |
+| clang-debug-asan | 4 | 133,031,000 | 61,981,000 | 129,088,000 | 2,033,000 | 1,941,240,000 |
+| clang-debug-asan | 5 | 130,558,000 | 60,333,000 | 123,769,000 | 2,337,000 | 1,909,496,000 |
+| gcc-debug-asan | 1 | 67,563,000 | 37,700,000 | 77,830,000 | 2,267,000 | 1,196,840,000 |
+| gcc-debug-asan | 2 | 69,156,000 | 38,495,000 | 81,022,000 | 2,526,000 | 1,208,477,000 |
+| gcc-debug-asan | 3 | 125,271,000 | 90,176,000 | 80,519,000 | 2,170,000 | 2,201,137,000 |
+| gcc-debug-asan | 4 | 72,165,000 | 40,349,000 | 79,591,000 | 1,801,000 | 1,245,777,000 |
+| gcc-debug-asan | 5 | 69,579,000 | 39,263,000 | 78,534,000 | 2,499,000 | 1,235,192,000 |
+
+The API interval is the summed host-clock time immediately around the public
+`lynx_advance_av` calls. Frame encoding, stream assembly and filesystem
+publication are separate host measurements and are never added into the API
+rate. A single advance call can complete inside one clock tick in an
+uninstrumented build; such a sample is recorded as zero, while the aggregate
+interval and the first/last clock boundaries remain positive and monotonic.
+
+### Throughput (median, minimum and maximum of five runs)
+
+| Configuration | Guest ticks per API second (median) | Minimum | Maximum |
+| --- | ---: | ---: | ---: |
+| clang-release-plain | 180,305,647,840.532 | 174,361,782,371.840 | 180,775,669,804.490 |
+| gcc-release-plain | 183,270,591,689.913 | 180,409,885,821.651 | 183,864,486,669.613 |
+| clang-debug-asan | 9,383,196,397.832 | 9,229,590,742.726 | 9,560,930,774.062 |
+| gcc-debug-asan | 17,940,125,612.613 | 9,964,445,083.060 | 18,475,437,739.591 |
+
+The Debug-sanitized rows are instrumentation cost, not a core throughput
+target. The GNU Debug row's third run is a visible outlier (125,271,000 ns
+against a 69,579,000 ns median); it is reported as measured and was not
+discarded.
+
+### Equality result
+
+Within each configuration, all five fresh runs produced identical stream
+inventory, content and timeline identities, all 13 stream extents and digests,
+and one build identity. Across all four configurations, the 12 non-manifest
+streams are byte-identical and the `av.manifest` files differ only in their
+single `build_id` line. `scripts/compare-release-outputs.sh` passed both the
+intra-configuration five-run comparisons and every pairwise comparison:
+`clang-release-plain` vs `gcc-release-plain`, `clang-debug-asan` vs
+`gcc-debug-asan`, `clang-release-plain` vs `clang-debug-asan`, and
+`gcc-release-plain` vs `gcc-debug-asan`. No non-`build_id` difference was
+found, so HOST-04 is not recorded as a failing requirement.
+
+The combined output digest is equal within one compiler across Debug and
+Release (AppleClang `95a4d307…b7b5`, GNU `4ba253c2…4641`) and differs across
+compilers, because the manifest is part of it. That is the expected result of
+the interpretation below, not a stream difference.
+
+### HOST-04 interpretation (owner-visible)
+
+HOST-04's literal wording, "digests held equal across Debug, Release, GNU and
+Clang", cannot be satisfied by the combined output digest. `av.manifest`
+embeds `lynx_build_id()`, which names the compiler and version, so the combined
+digest necessarily differs across GNU and Clang even when every other byte
+matches. The equality set used here and by `scripts/compare-release-outputs.sh`
+is therefore the 12 non-manifest streams byte-for-byte plus the manifest with
+exactly its one `build_id` line excluded. Reaching literal combined-digest
+equality would require a product change that removes the build id from the
+manifest; that change is not made here. The build id stays in the manifest.
+This interpretation is deliberate and must not be read as a silent weakening of
+HOST-04.
+
+### No rate gate
+
+No rate floor, ratio, timeout-derived threshold or comparison against a
+previous run exists in the tests. The only verdicts are structural validity,
+five-run equality and the per-stream comparator controls. No rate assertion
+runs in pull-request CI. Any optimisation must cite a measured bottleneck, and
+every CI cache or matrix change needs its own measurement; neither is part of
+this record.
