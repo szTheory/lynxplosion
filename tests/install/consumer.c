@@ -1,10 +1,35 @@
 /* An independent consumer of the installed package. It includes only the
    public header and standard C headers: everything it uses must come through
-   the exported target and the package config file. */
+   the exported target and the package config file.
+
+   The program pins the API version it was written against at compile time and
+   asserts the same value at run time, then drives one machine through load,
+   advance, digest and one snapshot save/restore. */
 #include "lynxplosion.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+/* What this consumer was written for. A compile error here means the public
+   API changed and this consumer must be revisited. */
+#define CONSUMER_API_VERSION 1u
+_Static_assert(LYNX_API_VERSION == CONSUMER_API_VERSION,
+               "consumer was written against another API version");
+
+/* A minimal project-authored BLL: the 0x80 0x08 marker, load address 0x0200,
+   total object length 12, the BS93 tag and a two-byte branch-to-self. */
+static const uint8_t program[] = {
+    0x80u, 0x08u, 0x02u, 0x00u, 0x00u, 0x0cu, 'B', 'S', '9', '3',
+    0x80u, 0xfeu
+};
+
+static int fail(const char *what)
+{
+    fprintf(stderr, "consumer: %s\n", what);
+    return 1;
+}
 
 int main(void)
 {
@@ -15,13 +40,34 @@ int main(void)
     unsigned char *aligned;
     lynx_machine *machine = NULL;
     lynx_config config;
+    uint8_t digest[32];
+    uint8_t restored_digest[32];
+    uint8_t *snapshot;
+    size_t snapshot_size = 0;
+    size_t written = 0;
+    uint64_t consumed = 0;
+    uint64_t ticks = 0u;
+    const uint64_t ticks_sentinel = 0x5a5a5a5a5a5a5a5au;
+    lynx_stop_reason stop = LYNX_STOP_HALT;
+    const char *build_id;
+
+    if (lynx_api_version() != LYNX_API_VERSION) {
+        return fail("run-time API version differs from the header");
+    }
+    build_id = lynx_build_id();
+    if (build_id == NULL || build_id[0] == '\0') {
+        return fail("build id is empty");
+    }
+    if (strstr(build_id, "git=") == NULL || strstr(build_id, "cc=") == NULL) {
+        return fail("build id lacks git= or cc=");
+    }
 
     if (size == 0u || align == 0u) {
-        return 1;
+        return fail("machine geometry is empty");
     }
     raw = malloc(size + align - 1u);
     if (raw == NULL) {
-        return 1;
+        return fail("out of memory");
     }
     base = (uintptr_t)raw;
     aligned = (unsigned char *)((base + align - 1u) / align * align);
@@ -29,14 +75,97 @@ int main(void)
     lynx_config_default(&config);
     if (lynx_machine_init(aligned, size, &config, &machine) != LYNX_OK) {
         free(raw);
-        return 1;
+        return fail("machine init was refused");
     }
     if (machine == NULL) {
         free(raw);
-        return 1;
+        return fail("machine init published no instance");
+    }
+
+    if (lynx_load_bll(machine, program, sizeof program) != LYNX_OK) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("minimal BLL load was refused");
+    }
+    if (lynx_advance(machine, 10000u, &consumed, &stop) != LYNX_OK) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("advance returned an error");
+    }
+    if (consumed > 10000u) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("advance consumed more than its budget");
+    }
+    if (lynx_state_digest(machine, digest) != LYNX_OK) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("state digest was refused");
+    }
+
+    if (lynx_snapshot_size(machine, &snapshot_size) != LYNX_OK ||
+        snapshot_size == 0u) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("snapshot size was refused");
+    }
+    snapshot = malloc(snapshot_size);
+    if (snapshot == NULL) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("out of memory for the snapshot");
+    }
+    if (lynx_snapshot_save(machine, snapshot, snapshot_size, &written) != LYNX_OK ||
+        written != snapshot_size) {
+        free(snapshot);
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("snapshot save was refused");
+    }
+    if (lynx_snapshot_restore(machine, snapshot, snapshot_size) != LYNX_OK) {
+        free(snapshot);
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("snapshot restore was refused");
+    }
+    free(snapshot);
+    if (lynx_state_digest(machine, restored_digest) != LYNX_OK ||
+        memcmp(digest, restored_digest, sizeof digest) != 0) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("restored state digest differs from the saved one");
+    }
+
+    /* Refusals leave their outputs untouched. */
+    if (lynx_guest_ticks(NULL, &ticks) != LYNX_ERR_ARGUMENT ||
+        ticks != ticks_sentinel) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("NULL guest-ticks refusal wrote output or returned another status");
+    }
+    ticks = ticks_sentinel;
+    if (lynx_guest_ticks(machine, &ticks) != LYNX_OK || ticks == 0u) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("guest ticks did not advance");
+    }
+    if (lynx_set_input(NULL, 0u) != LYNX_ERR_ARGUMENT) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("NULL input was not refused with ARGUMENT");
+    }
+    if (lynx_set_input(machine, 0xffffffffu) != LYNX_ERR_ARGUMENT) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("unknown input bits were not refused with ARGUMENT");
     }
 
     lynx_machine_deinit(machine);
+    /* A deinitialised instance is the documented "not initialised" case. */
+    if (lynx_set_input(machine, 0u) != LYNX_ERR_STATE) {
+        free(raw);
+        return fail("deinitialised instance was not refused with STATE");
+    }
     free(raw);
     return 0;
 }

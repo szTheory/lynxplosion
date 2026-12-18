@@ -69,5 +69,14 @@ if(NOT run_rc EQUAL 0)
   install_fail("run" "${run_out}${run_err}")
 endif()
 
+# The prefix carries the two licences the archive's sources need.
+foreach(licence IN ITEMS
+    "${prefix}/share/doc/lynxplosion/LICENSE"
+    "${prefix}/share/doc/lynxplosion/licenses/muhtari-MIT.txt")
+  if(NOT EXISTS "${licence}")
+    install_fail("contents" "installed licence is missing: ${licence}")
+  endif()
+endforeach()
+
 # The prefix and the out-of-tree build are both owned here.
 file(REMOVE_RECURSE "${WORK}")
