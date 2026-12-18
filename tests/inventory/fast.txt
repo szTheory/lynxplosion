@@ -57,6 +57,8 @@ api.timer_standalone	api
 api.timer_tracer	api
 api.timer_unavailable	api
 api.trace_controls	api
+api.trace_neutrality	api
+api.trace_self_test	api
 api.trace_stop	api
 api.trace_tracer	api
 api.trace_wrap	api

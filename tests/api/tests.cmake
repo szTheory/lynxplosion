@@ -108,6 +108,16 @@ lynx_add_test(NAME api.trace_tracer COMMAND lynx-test-api trace_tracer LABELS ap
 lynx_add_test(NAME api.trace_wrap COMMAND lynx-test-api trace_wrap LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.trace_stop COMMAND lynx-test-api trace_stop LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.trace_controls COMMAND lynx-test-api trace_controls LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.trace_neutrality COMMAND lynx-test-api trace_neutrality LABELS api TIMEOUT 60)
+# The planted tick mutation must be rejected by the neutrality comparison itself.
+lynx_add_test(NAME api.trace_self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/trace_fault_controls.cmake
+  LABELS api TIMEOUT 300)
 lynx_add_test(NAME core.sha256 COMMAND lynx-test-api sha256 LABELS core TIMEOUT 30)
 
 # One persistent control per public contract groups its isolated fault cases.

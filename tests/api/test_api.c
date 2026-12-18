@@ -2415,6 +2415,73 @@ static void case_trace_controls(void)
     CHECK_EQ_U64(status.armed, UINT32_C(0xA5A5A5A5));
 }
 
+static void case_trace_neutrality(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    static lynx_trace_record ring[64];
+    lynx_machine *off = init_in(machine_buf, &cfg);
+    lynx_machine *on = init_in(buf_b, &cfg);
+    if (off == NULL || on == NULL) {
+        goto done;
+    }
+    CHECK_EQ_U64(load_bll_at(off, watch_program, sizeof watch_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(load_bll_at(on, watch_program, sizeof watch_program, 0x0200u), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_configure(on, ring, 64u), LYNX_OK);
+
+    uint64_t consumed_off = 0u;
+    uint64_t consumed_on = 0u;
+    lynx_stop_reason stop_off = LYNX_STOP_HALT;
+    lynx_stop_reason stop_on = LYNX_STOP_HALT;
+    CHECK_EQ_U64(lynx_advance(off, 100u, &consumed_off, &stop_off), LYNX_OK);
+    CHECK_EQ_U64(lynx_advance(on, 100u, &consumed_on, &stop_on), LYNX_OK);
+    CHECK_EQ_U64(consumed_off, 100u);
+    CHECK_EQ_U64(consumed_on, 100u);
+    CHECK_EQ_U64(stop_off, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(stop_on, LYNX_STOP_BUDGET);
+
+    uint8_t digest_off[32];
+    uint8_t digest_on[32];
+    CHECK_EQ_U64(lynx_state_digest(off, digest_off), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(on, digest_on), LYNX_OK);
+    const bool digest_equal = memcmp(digest_off, digest_on, sizeof digest_off) == 0;
+    CHECK_NAMED(digest_equal, "api.trace_neutrality.state-digest-equal");
+    if (!digest_equal) {
+        goto done;
+    }
+
+    const bundle_run run_off = {NULL, 100u, consumed_off, stop_off};
+    const bundle_run run_on = {NULL, 100u, consumed_on, stop_on};
+    char obs_off[65] = {0};
+    char obs_on[65] = {0};
+    CHECK_EQ_U64(bundle_observe(off, &run_off, obs_off), 0u);
+    CHECK_EQ_U64(bundle_observe(on, &run_on, obs_on), 0u);
+    const bool observation_equal = strcmp(obs_off, obs_on) == 0;
+    CHECK_NAMED(observation_equal, "api.trace_neutrality.observation-equal");
+    if (!observation_equal) {
+        goto done;
+    }
+
+    lynx_trace_state status_off;
+    lynx_trace_state status_on;
+    CHECK_EQ_U64(lynx_trace_status(off, &status_off), LYNX_OK);
+    CHECK_EQ_U64(lynx_trace_status(on, &status_on), LYNX_OK);
+    CHECK_EQ_U64(status_off.armed, 0u);
+    CHECK_EQ_U64(status_off.capacity, 0u);
+    CHECK_EQ_U64(status_off.total_written, 0u);
+    CHECK_EQ_U64(status_on.armed, 1u);
+    CHECK_EQ_U64(status_on.capacity, 64u);
+    CHECK_EQ_U64(status_on.queued, 20u);
+    CHECK_EQ_U64(status_on.total_written, 20u);
+    CHECK_EQ_U64(status_on.overwritten, 0u);
+    lynx_machine_deinit(off);
+    lynx_machine_deinit(on);
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.trace_neutrality\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void case_watch_range_edges(const lynx_config *cfg)
 {
     lynx_machine *m = init_in(machine_buf, cfg);
@@ -12770,6 +12837,7 @@ static const struct {
     {"trace_wrap", case_trace_wrap},
     {"trace_stop", case_trace_stop},
     {"trace_controls", case_trace_controls},
+    {"trace_neutrality", case_trace_neutrality},
 };
 
 int main(int argc, char **argv)

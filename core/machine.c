@@ -1690,6 +1690,7 @@ static void trace_append(struct lynx_machine *m, uint64_t tick, uint16_t addr,
     if (ho->trace_armed == 0u || ho->trace_buffer == NULL || ho->trace_capacity == 0u) {
         return;
     }
+    /* MUTATION_ANCHOR: api.trace_neutrality */
     lynx_trace_record record;
     memset(&record, 0, sizeof record);
     record.tick = tick;
@@ -2081,7 +2082,6 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             (flags & LYNX__CF_WRITE) != 0u ? LYNX_TRACE_KIND_BUS_WRITE :
             (request_kind == LYNX__CK_OPCODE || request_kind == LYNX__CK_OPERAND) ?
                 LYNX_TRACE_KIND_CPU_FETCH : LYNX_TRACE_KIND_BUS_READ;
-        /* MUTATION_ANCHOR: api.trace_neutrality */
         trace_append(m, grant, addr,
                      (flags & LYNX__CF_WRITE) != 0u ? write_value : data, trace_kind);
         const uint32_t watched_addr = (uint32_t)addr;
