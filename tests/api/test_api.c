@@ -2099,6 +2099,137 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+static void case_cart_cost(void)
+{
+    const int failures_before = check_failures;
+    const uint32_t capacity = 512u * 256u; /* 128 KiB */
+    uint8_t *data = calloc(capacity, 1u);
+    CHECK(data != NULL);
+    if (data == NULL) {
+        goto done;
+    }
+    /* Four consecutive cart bytes, so the stored values are distinguishable. */
+    data[0] = 0x11u;
+    data[1] = 0x22u;
+    data[2] = 0x33u;
+    data[3] = 0x44u;
+    static const uint8_t program[] = {
+        0xADu, 0xB2u, 0xFCu, /* LDA $FCB2: RCART0 */
+        0x8Du, 0x00u, 0x04u, /* STA $0400 */
+        0xADu, 0xB2u, 0xFCu,
+        0x8Du, 0x01u, 0x04u,
+        0xADu, 0xB2u, 0xFCu,
+        0x8Du, 0x02u, 0x04u,
+        0xADu, 0xB2u, 0xFCu,
+        0x8Du, 0x03u, 0x04u, /* the watched store */
+        0x4Cu, 0x00u, 0xFEu  /* JMP $FE00 */
+    };
+    memcpy(data + capacity - LYNX__CART_ROM_WINDOW, program, sizeof program);
+    data[capacity - 4u] = 0x00u;
+    data[capacity - 3u] = 0xFEu;
+
+    lynx_machine *slow = cart_image_instance(machine_buf, 512u, data, capacity);
+    lynx_machine *fast = cart_image_instance(buf_b, 512u, data, capacity);
+    free(data);
+    if (slow == NULL || fast == NULL) {
+        goto done;
+    }
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(slow, 5u), LYNX_OK);
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(fast, 9u), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(slow, 0x0403u, 1u), LYNX_OK);
+    CHECK_EQ_U64(lynx_watch_configure(fast, 0x0403u, 1u), LYNX_OK);
+
+    uint64_t slow_consumed = 0u;
+    uint64_t fast_consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(slow, 4000u, &slow_consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(fast, 4000u, &fast_consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+
+    /* Four cart reads at four extra ticks each: priced ticks change, the RAM
+       bytes and the counter do not. */
+    CHECK_EQ_U64(fast_consumed - slow_consumed, 16u);
+    CHECK(memcmp(&slow->ram[0x0400u], &fast->ram[0x0400u], 4u) == 0);
+    CHECK_EQ_HEX(slow->ram[0x0400u], 0x11u);
+    CHECK_EQ_HEX(slow->ram[0x0403u], 0x44u);
+    CHECK_EQ_U64(slow->cart.counter, fast->cart.counter);
+
+    /* The setter refuses 0 and 256 unchanged and accepts 1 and 255. */
+    const lynx__cart_state cart_before = slow->cart;
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(slow, 0u), LYNX_ERR_ARGUMENT);
+    CHECK(memcmp(&cart_before, &slow->cart, sizeof cart_before) == 0);
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(slow, 256u), LYNX_ERR_ARGUMENT);
+    CHECK(memcmp(&cart_before, &slow->cart, sizeof cart_before) == 0);
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(slow, 1u), LYNX_OK);
+    CHECK_EQ_U64(slow->cart.cost_ticks, 1u);
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(slow, 255u), LYNX_OK);
+    CHECK_EQ_U64(slow->cart.cost_ticks, 255u);
+    CHECK_EQ_U64(lynx__machine_set_cart_cost(NULL, 5u), LYNX_ERR_ARGUMENT);
+    lynx_machine_deinit(slow);
+    lynx_machine_deinit(fast);
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_cost\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_cart_hold(void)
+{
+    const int failures_before = check_failures;
+    static const uint8_t data[8] = {
+        0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x88u
+    };
+    lynx_machine *m = cart_image_instance(lnx_storage_b, 512u, data, sizeof data);
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* A granted cart write arms the 12-tick no-Suzy hold at its trailing
+       edge. */
+    uint8_t value = 0u;
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0x5Au, true, 100u, &value));
+    CHECK_EQ_HEX(value, 0x5Au);
+    CHECK_EQ_U64(m->cart.ready_tick, 112u);
+    CHECK_EQ_U64(lynx__cart_hold_until(m), 112u);
+
+    /* The sprite grant cannot be issued before the hold expires. The existing
+       SCB fixture and the white-box engine state stand in for a launched
+       sprite; the sleeping CPU keeps the scheduler on the sprite path. */
+    install_suzy_sprite_fixture(m);
+    m->sprite.busy = 1u;
+    m->sprite.bus_enabled = 1u;
+    m->sprite.phase = 1u; /* SUZY_SPRITE_PHASE_SCB */
+    m->sprite.scb = 0x0300u;
+    m->sprite.scb_cursor = 0u;
+    m->sprite.scb_length = LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES;
+    m->sprite.cpu_sleeping = 1u;
+
+    bool found_grant = false;
+    for (uint32_t step = 0u; step < 5000u; step++) {
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+        CHECK_EQ_U64(lynx_advance(m, 1u, &consumed, &stop), LYNX_OK);
+        CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+        CHECK_EQ_U64(consumed, 1u);
+        if (m->sprite.grant_kind != 0u) {
+            found_grant = true;
+            break;
+        }
+    }
+    CHECK(found_grant);
+    if (found_grant) {
+        CHECK_NAMED(m->sprite.grant_start_tick >= m->cart.ready_tick,
+                    "cart.fault.sprite-grant-waits-for-cart-hold");
+    }
+    lynx_machine_deinit(m);
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_hold\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void case_bll_alias(void)
 {
     const int failures_before = check_failures;
@@ -13695,7 +13826,9 @@ static const struct {
     {"bll_tracer", case_bll_tracer},
     {"build_id", case_build_id},
     {"cart_access", case_cart_access},
+    {"cart_cost", case_cart_cost},
     {"cart_counter", case_cart_counter},
+    {"cart_hold", case_cart_hold},
     {"cart_io", case_cart_io},
     {"cart_overlay", case_cart_overlay},
     {"cost_model", case_cost_model},

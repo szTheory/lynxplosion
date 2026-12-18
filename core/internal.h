@@ -698,6 +698,12 @@ void lynx__power_on(lynx_machine *m);
    model to flat5. */
 lynx_status lynx__machine_set_cost_model(struct lynx_machine *m, uint32_t model);
 
+/* Test seam: the price of one cart data access. A NULL or uninitialised
+   machine, or ticks outside [1, UINT8_MAX], is refused with LYNX_ERR_ARGUMENT
+   and nothing is written. Reset and load return the cost to
+   LYNX__CART_COST_DEFAULT. */
+lynx_status lynx__machine_set_cart_cost(struct lynx_machine *m, uint32_t ticks);
+
 /* Private deterministic ownership seam. Values other than 0 or 1, NULL, and
    uninitialised instances are refused without changing the machine. */
 lynx_status lynx__machine_set_bus_hold(struct lynx_machine *m, uint32_t hold);

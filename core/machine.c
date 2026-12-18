@@ -584,6 +584,17 @@ lynx_status lynx__machine_set_bus_hold(struct lynx_machine *m, uint32_t hold)
     return LYNX_OK;
 }
 
+/* Private test seam: the price of one cart data access, in [1, UINT8_MAX].
+   Reset and load return the cost to LYNX__CART_COST_DEFAULT. */
+lynx_status lynx__machine_set_cart_cost(struct lynx_machine *m, uint32_t ticks)
+{
+    if (m == NULL || !machine_valid(m) || ticks == 0u || ticks > UINT8_MAX) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    m->cart.cost_ticks = (uint8_t)ticks;
+    return LYNX_OK;
+}
+
 static uint16_t sprite_read_word(const uint8_t *bytes)
 {
     return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
@@ -1346,6 +1357,7 @@ static bool sprite_next_tick(const lynx_machine *m, uint64_t now, uint64_t *tick
     if (at < m->cpu_ready_at) at = m->cpu_ready_at;
     if (at < m->video.dma_busy_until) at = m->video.dma_busy_until;
     if (at < m->video.refresh_busy_until) at = m->video.refresh_busy_until;
+    if (at < lynx__cart_hold_until(m)) at = lynx__cart_hold_until(m);
     *tick = at;
     return true;
 }
