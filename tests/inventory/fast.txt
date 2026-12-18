@@ -188,6 +188,7 @@ fixture.bll_header.self_test	fixture
 fixtures.cpu_asm	toolchain
 fixtures.cpu_asm.self_test	toolchain
 fuzz.load_smoke	fuzz
+fuzz.restore_smoke	fuzz
 fuzz.surface	fuzz
 hygiene.check_steps.self_test	hygiene
 hygiene.firmware_scan	hygiene

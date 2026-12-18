@@ -24,3 +24,19 @@ lynx_add_test(NAME fuzz.load_smoke
     -DMODE=load
     -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
   LABELS fuzz TIMEOUT 60)
+
+# The restore harness: the driver initialises the harness (its seed must be a
+# real save that rebuilds identity and payload SHA and restores), reaches apply
+# on the clean seed, and mutates each of the 17 header fields in turn. Every
+# header refusal must leave the machine byte-identical; the harness aborts
+# otherwise, so a non-zero exit fails this case.
+lynx_add_test(NAME fuzz.restore_smoke
+  COMMAND ${CMAKE_COMMAND}
+    -DROOT=${PROJECT_SOURCE_DIR}
+    -DCC=${CMAKE_C_COMPILER}
+    -DCORE_LIB=$<TARGET_FILE:lynx_core>
+    -DWORK=${LYNX_SCRATCH_DIR}/gates/fuzz-restore
+    -DHARNESS=${PROJECT_SOURCE_DIR}/fuzz/fuzz_snapshot_restore.c
+    -DMODE=restore
+    -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
+  LABELS fuzz TIMEOUT 60)
