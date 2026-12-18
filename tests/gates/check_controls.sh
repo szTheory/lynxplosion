@@ -1,6 +1,6 @@
 #!/bin/sh
 # Negative controls for the step machinery of scripts/check.sh, run as
-#   tests/gates/check_controls.sh REPO_ROOT [order]
+#   tests/gates/check_controls.sh REPO_ROOT [order|order_self_test]
 #
 # Fault prevented: a gate step that fails in the middle and still passes. set -e
 # is ignored inside a function whose status is tested, so a step run under
@@ -12,13 +12,14 @@
 #
 # With the optional `order` mode, the exact ordered step list of check.sh is a
 # contract: the cheap claims and manifests checks run before the long build, and
-# their run_* bodies name their scripts. Only that mode's cases run.
+# their run_* bodies name their scripts. `order_self_test` plants each mutation
+# of that contract and requires its named failure. Only that mode's cases run.
 set -eu
 LC_ALL=C
 export LC_ALL
 
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
-  echo "usage: check_controls.sh REPO_ROOT [order]" >&2
+  echo "usage: check_controls.sh REPO_ROOT [order|order_self_test]" >&2
   exit 2
 fi
 repo=$(cd "$1" && pwd -P)
@@ -74,14 +75,110 @@ check_order() {
   echo "check_controls: order: ok"
 }
 
+# run_case NAME DIR EXPECTED_RC EXPECTED_STDOUT EXPECTED_STDERR: run check_order
+# on DIR in a subshell so its exit does not end this control, and require the
+# exact status and the exact output.
+run_case() {
+  run_case_name=$1
+  run_case_dir=$2
+  run_case_rc=$3
+  run_case_stdout=$4
+  run_case_stderr=$5
+  run_case_got=0
+  ( check_order "$run_case_dir" ) >"$selftest_work/$run_case_name.out" \
+    2>"$selftest_work/$run_case_name.err" || run_case_got=$?
+  if [ "$run_case_got" -ne "$run_case_rc" ]; then
+    cat "$selftest_work/$run_case_name.out" >&2
+    cat "$selftest_work/$run_case_name.err" >&2
+    fail "order_self_test: $run_case_name" "expected exit $run_case_rc, got $run_case_got"
+  fi
+  if [ "$(cat "$selftest_work/$run_case_name.out")" != "$run_case_stdout" ]; then
+    cat "$selftest_work/$run_case_name.out" >&2
+    fail "order_self_test: $run_case_name" "stdout is not: $run_case_stdout"
+  fi
+  if [ "$(cat "$selftest_work/$run_case_name.err")" != "$run_case_stderr" ]; then
+    cat "$selftest_work/$run_case_name.err" >&2
+    fail "order_self_test: $run_case_name" "stderr is not: $run_case_stderr"
+  fi
+  echo "check_controls: order_self_test: $run_case_name: ok"
+}
+
+# order_case SOURCE NAME: a fresh copy of check.sh under $selftest_work/NAME.
+order_case() {
+  order_case_dir=$selftest_work/$2
+  rm -rf "$order_case_dir"
+  mkdir -p "$order_case_dir/scripts"
+  cp "$1" "$order_case_dir/scripts/check.sh"
+}
+
+# check_order_self_test DIR: each planted mutation of DIR/scripts/check.sh fails
+# the order check at its named message, and the unchanged copy passes.
+check_order_self_test() {
+  selftest_root=$1
+  selftest_work=$work/order_self_test
+  rm -rf "$selftest_work"
+  mkdir -p "$selftest_work"
+  selftest_source=$selftest_root/scripts/check.sh
+
+  order_case "$selftest_source" drop_step
+  grep -v '^step claims ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case drop_step "$order_case_dir" 1 '' \
+    'check_controls: order: step list differs'
+
+  order_case "$selftest_source" gut_claims
+  awk '
+    /^run_claims\(\) \{/ { print "run_claims() {"; print "  :"; print "}"; skip = 1; next }
+    skip && /^\}/ { skip = 0; next }
+    !skip { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case gut_claims "$order_case_dir" 1 '' \
+    'check_controls: order: run_claims does not name scripts/check-claims.sh'
+
+  order_case "$selftest_source" swap_steps
+  awk '
+    $0 == "step claims run_claims" { held = $0; next }
+    $0 == "step manifests run_manifests" { print; print held; next }
+    { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case swap_steps "$order_case_dir" 1 '' \
+    'check_controls: order: step list differs'
+
+  order_case "$selftest_source" move_after_pins
+  awk '
+    /^step claims / { held = $0; next }
+    { print }
+    $0 == "step pins run_pins" && held != "" { print held; held = "" }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case move_after_pins "$order_case_dir" 1 '' \
+    'check_controls: order: step list differs'
+
+  order_case "$selftest_source" gut_manifests
+  awk '
+    /^run_manifests\(\) \{/ { print "run_manifests() {"; print "  :"; print "}"; skip = 1; next }
+    skip && /^\}/ { skip = 0; next }
+    !skip { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case gut_manifests "$order_case_dir" 1 '' \
+    'check_controls: order: run_manifests does not name scripts/check-manifests.sh'
+
+  order_case "$selftest_source" unchanged
+  run_case unchanged "$order_case_dir" 0 'check_controls: order: ok' ''
+
+  echo "check_controls: order_self_test: all cases passed"
+}
+
 case $mode in
   order)
     check_order "$repo"
     exit 0
     ;;
+  order_self_test)
+    check_order_self_test "$repo"
+    exit 0
+    ;;
   '') ;;
   *)
-    echo "usage: check_controls.sh REPO_ROOT [order]" >&2
+    echo "usage: check_controls.sh REPO_ROOT [order|order_self_test]" >&2
     exit 2
     ;;
 esac

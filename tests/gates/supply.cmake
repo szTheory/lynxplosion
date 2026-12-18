@@ -74,6 +74,19 @@ lynx_add_test(NAME fetch_pin.mismatch.self_test
   COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/fetch_pin_control.sh ${PROJECT_SOURCE_DIR}
   LABELS fetch_pin TIMEOUT 30)
 
+# The ordered step list of scripts/check.sh is a contract: the cheap claims and
+# manifests checks run before the long build, and each run_* body names its
+# script. The self-test plants a dropped step, a gutted body, a swap and a move.
+lynx_add_test(NAME policy.check_order
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/check_controls.sh
+    ${PROJECT_SOURCE_DIR} order
+  LABELS policy TIMEOUT 30)
+
+lynx_add_test(NAME policy.check_order.self_test
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/check_controls.sh
+    ${PROJECT_SOURCE_DIR} order_self_test
+  LABELS policy TIMEOUT 30)
+
 # Every fixture manifest is a complete, valid key = value file, no two share an
 # identity, and every file under fixtures/ is named by a manifest. The
 # self-test builds isolated trees and requires each fault to be reported.

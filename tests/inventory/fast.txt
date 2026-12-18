@@ -211,6 +211,8 @@ memory.map_matrix	memory
 memory.map_matrix.self_test	memory
 memory.rom_unavailable	memory
 memory.rom_unavailable.self_test	memory
+policy.check_order	policy
+policy.check_order.self_test	policy
 policy.no_network	policy
 policy.no_network.self_test	policy
 policy.no_skip	policy
