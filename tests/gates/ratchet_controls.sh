@@ -28,21 +28,39 @@ refuse_work() {
   exit 2
 }
 
-# Validate WORK before any recursive delete. It must not be empty, an alias or
-# the filesystem root, and must not sit inside a checked directory.
+# Validate WORK before any recursive delete. The caller-supplied path must
+# resolve to a scratch directory that is not the repository root, a checked
+# directory, the home directory or the filesystem root, and must not be an
+# ancestor of the repository. The parent must exist so aliases and symlinks
+# cannot hide the real target.
 case $requested_work in
   '' | / | . | .. | */ | *//* | ./* | ../* | */./* | */../* | */. | */..)
     refuse_work "path is empty, aliased, or contains traversal"
     ;;
 esac
 case $requested_work in
-  /*) work=$requested_work ;;
-  *) work=$(pwd -P)/$requested_work ;;
+  /*) work_abs=$requested_work ;;
+  *) work_abs=$(pwd -P)/$requested_work ;;
 esac
+work_parent=${work_abs%/*}
+work_leaf=${work_abs##*/}
+[ -n "$work_parent" ] && [ -n "$work_leaf" ] ||
+  refuse_work 'path has no final directory name'
+[ -d "$work_parent" ] || refuse_work 'parent directory does not exist'
+canonical_parent=$(CDPATH='' cd -P "$work_parent" 2>/dev/null && pwd -P) ||
+  refuse_work 'parent cannot be resolved'
+work=$canonical_parent/$work_leaf
 case $work/ in
+  "$repo"/) refuse_work 'the repository root is not scratch' ;;
   "$repo"/docs/* | "$repo"/scripts/* | "$repo"/tests/inventory/*)
     refuse_work "path is inside a checked directory"
     ;;
+esac
+if [ -n "${HOME:-}" ] && [ "$work" = "$HOME" ]; then
+  refuse_work 'the home directory is not scratch'
+fi
+case $repo/ in
+  "$work"/*) refuse_work 'path is an ancestor of the repository' ;;
 esac
 
 rm -rf "$work"
