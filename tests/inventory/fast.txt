@@ -10,6 +10,8 @@ api.bll_load	api
 api.bll_tracer	api
 api.build_id	api
 api.build_id.refresh	api
+api.cart_access	api
+api.cart_counter	api
 api.cart_io	api
 api.cart_overlay	api
 api.cost_model	api

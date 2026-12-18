@@ -710,6 +710,10 @@ static void case_build_id(void)
 
 static lynx_machine *init_in(void *mem, const lynx_config *cfg);
 
+/* Defined with the Suzy sprite cases below; the cart hold case reuses the same
+   SCB fixture. */
+static void install_suzy_sprite_fixture(lynx_machine *m);
+
 /* ---- Shared helpers for the contract cases (plan 01-06) ------------------
 
    Every refusal below is proven the same way: copy the whole instance buffer,
@@ -1868,6 +1872,230 @@ done:
         free(image);
     }
     printf("TAP version 13\n1..1\n%s 1 - api.cart_overlay\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+/* Loads a synthetic .lnx with the given declared block size and data into a
+   fresh instance in storage. Returns the instance, or NULL after a recorded
+   failure. */
+static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
+                                         const uint8_t *data, size_t data_len)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(storage, &cfg);
+    if (m == NULL) {
+        return NULL;
+    }
+    uint8_t *image = malloc(64u + data_len);
+    CHECK(image != NULL);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, block_size, 0u, 1u);
+    memcpy(image + 64u, data, data_len);
+    const lynx_status status = lynx_load_lnx(m, image, 64u + data_len);
+    free(image);
+    CHECK_EQ_U64(status, LYNX_OK);
+    if (status != LYNX_OK) {
+        return NULL;
+    }
+    return m;
+}
+
+static void case_cart_counter(void)
+{
+    const int failures_before = check_failures;
+    /* Five KiB is enough for every composed address in the matrix. */
+    static uint8_t data[5u * 1024u];
+    for (size_t i = 0u; i < sizeof data; i++) {
+        data[i] = (uint8_t)((i * 13u + 7u) & 0xFFu);
+    }
+
+    /* The address follows the header's declared block size, not a fixed
+       shift-11. Values: block 1 / counter 0x200 and block 2 / counter 0x123. */
+    static const struct {
+        uint16_t block_size;
+        uint8_t block;
+        uint16_t counter;
+        uint32_t address;
+    } matrix[] = {
+        {512u, 1u, 0x200u, 512u},
+        {1024u, 1u, 0x200u, 1536u},
+        {2048u, 1u, 0x200u, 2560u},
+        {512u, 2u, 0x123u, 1315u},
+        {1024u, 2u, 0x123u, 2339u},
+        {2048u, 2u, 0x123u, 4387u},
+    };
+    for (size_t i = 0u; i < sizeof matrix / sizeof matrix[0]; i++) {
+        lynx_machine *m = cart_image_instance(lnx_storage_a, matrix[i].block_size,
+                                              data, sizeof data);
+        if (m == NULL) {
+            goto done;
+        }
+        m->cart.block = matrix[i].block;
+        m->cart.counter = matrix[i].counter;
+        uint8_t value = 0u;
+        CHECK(lynx__cart_peek(m, LYNX__CART_RCART0, &value));
+        CHECK_EQ_HEX(value, data[matrix[i].address]);
+        CHECK(lynx__cart_peek(m, LYNX__CART_RCART1, &value));
+        CHECK_EQ_HEX(value, data[matrix[i].address]);
+        /* Neither port touches the counter. */
+        CHECK_EQ_U64(m->cart.counter, matrix[i].counter);
+        lynx_machine_deinit(m);
+    }
+
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
+    if (m == NULL) {
+        goto done;
+    }
+    m->cart.block = 1u;
+    m->cart.counter = 0x200u;
+    uint8_t value = 0u;
+
+    /* A granted read latches the composed byte and arms the trailing edge but
+       leaves the counter and block register unchanged until that edge. */
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0u, false, 100u, &value));
+    CHECK_EQ_HEX(value, data[1536u]);
+    CHECK_EQ_U64(m->cart.read_pending, 1u);
+    CHECK_EQ_U64(m->cart.release_tick, 100u);
+    CHECK_EQ_U64(m->cart.counter, 0x200u);
+    CHECK_EQ_U64(m->cart.block, 1u);
+    lynx__cart_event(m, 100u);
+    CHECK_EQ_U64(m->cart.counter, 0x201u);
+    CHECK_EQ_U64(m->cart.read_pending, 0u);
+    CHECK_EQ_U64(m->cart.release_tick, 0u);
+
+    /* A granted write is blind: it returns the written data, keeps the cart's
+       own read byte, and arms the 12-tick no-Suzy hold. */
+    const uint8_t read_data_before = m->cart.read_data;
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART1, 0xA5u, true, 200u, &value));
+    CHECK_EQ_HEX(value, 0xA5u);
+    CHECK_EQ_HEX(m->cart.read_data, read_data_before);
+    CHECK_EQ_U64(m->cart.blind_write, 1u);
+    CHECK_EQ_U64(m->cart.release_tick, 200u);
+    CHECK_EQ_U64(m->cart.ready_tick, 212u);
+    CHECK_EQ_U64(m->cart.block, 1u);
+    lynx__cart_event(m, 200u);
+    CHECK_EQ_U64(m->cart.counter, 0x202u);
+    CHECK_EQ_U64(m->cart.blind_write, 1u);
+    CHECK_EQ_U64(m->cart.ready_tick, 212u);
+    lynx__cart_event(m, 212u);
+    CHECK_EQ_U64(m->cart.blind_write, 0u);
+    CHECK_EQ_U64(m->cart.ready_tick, 0u);
+
+    /* 2048 trailing edges return the 11-bit counter to zero. */
+    m->cart.counter = 0u;
+    m->cart.read_pending = 0u;
+    m->cart.release_tick = 0u;
+    m->cart.blind_write = 0u;
+    m->cart.ready_tick = 0u;
+    for (uint32_t i = 0u; i < 2048u; i++) {
+        CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0u, false, (uint64_t)i, &value));
+        lynx__cart_event(m, (uint64_t)i);
+    }
+    CHECK_NAMED(m->cart.counter == 0u, "cart.fault.counter-width-is-11-bits");
+
+    /* A peek changes no cart field at all. */
+    m->cart.block = 3u;
+    m->cart.counter = 0x155u;
+    const lynx__cart_state cart_before = m->cart;
+    CHECK(lynx__cart_peek(m, LYNX__CART_RCART0, &value));
+    CHECK(memcmp(&cart_before, &m->cart, sizeof cart_before) == 0);
+
+    /* A SYSCTL1 bit-0 change resets the counter. */
+    m->cart.counter = (uint16_t)LYNX__CART_COUNTER_MASK;
+    m->cart.chip_enable_edge = 0u;
+    CHECK(lynx__cart_io_write(m, LYNX__CART_SYSCTL1, 0x01u));
+    CHECK_EQ_U64(m->cart.counter, 0u);
+    lynx_machine_deinit(m);
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_counter\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_cart_access(void)
+{
+    const int failures_before = check_failures;
+    static uint8_t data[5u * 1024u];
+    for (size_t i = 0u; i < sizeof data; i++) {
+        data[i] = (uint8_t)((i * 29u + 5u) & 0xFFu);
+    }
+
+    /* The composed address through a granted read, with a 512-byte block. */
+    lynx_machine *m = cart_image_instance(lnx_storage_b, 512u, data, sizeof data);
+    if (m == NULL) {
+        goto done;
+    }
+    m->cart.block = 2u;
+    m->cart.counter = 0x123u;
+    uint8_t value = 0u;
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0u, false, 50u, &value));
+    CHECK_EQ_HEX(value, data[1315u]);
+    CHECK(lynx__cart_peek(m, LYNX__CART_RCART1, &value));
+    CHECK_EQ_HEX(value, data[1315u]);
+    /* The write is blind and arms ready_tick = release_tick + 12. */
+    const uint8_t read_data_before = m->cart.read_data;
+    CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0x5Au, true, 60u, &value));
+    CHECK_EQ_HEX(value, 0x5Au);
+    CHECK_EQ_HEX(m->cart.read_data, read_data_before);
+    CHECK_EQ_U64(m->cart.blind_write, 1u);
+    CHECK_EQ_U64(m->cart.release_tick, 60u);
+    CHECK_EQ_U64(m->cart.ready_tick, 72u);
+    lynx_machine_deinit(m);
+
+    /* A 128 KiB cart whose top-512 program reads RCART0 and RCART1 through
+       the Suzy route and stores the bytes to RAM. The counter advances on
+       each trailing edge, so the two reads see consecutive cart bytes. */
+    const uint32_t capacity = 512u * 256u;
+    const size_t image_len = 64u + capacity;
+    uint8_t *image = malloc(image_len);
+    CHECK(image != NULL);
+    if (image == NULL) {
+        goto done;
+    }
+    memset(image, 0, image_len);
+    make_lnx_header(image, 512u, 0u, 1u);
+    uint8_t *cart_data = image + 64u;
+    cart_data[0] = 0x3Cu;
+    cart_data[1] = 0xC3u;
+    static const uint8_t program[] = {
+        0xADu, 0xB2u, 0xFCu, /* LDA $FCB2: RCART0 */
+        0x8Du, 0x00u, 0x04u, /* STA $0400 */
+        0xADu, 0xB3u, 0xFCu, /* LDA $FCB3: RCART1 */
+        0x8Du, 0x01u, 0x04u, /* STA $0401 */
+        0x4Cu, 0x00u, 0xFEu  /* JMP $FE00 */
+    };
+    memcpy(cart_data + capacity - LYNX__CART_ROM_WINDOW, program, sizeof program);
+    cart_data[capacity - 4u] = 0x00u;
+    cart_data[capacity - 3u] = 0xFEu;
+
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *guest = init_in(lnx_storage_a, &cfg);
+    if (guest == NULL) {
+        free(image);
+        goto done;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(guest, image, image_len), LYNX_OK);
+    free(image);
+    CHECK_EQ_U64(guest->entry_addr, 0xFE00u);
+    CHECK_EQ_U64(reg_of(guest, LYNX_REG_PC), 0xFE00u);
+    guest->ram[0x0400u] = 0u;
+    guest->ram[0x0401u] = 0u;
+    CHECK_EQ_U64(lynx_watch_configure(guest, 0x0401u, 1u), LYNX_OK);
+    uint64_t consumed = UINT64_MAX;
+    lynx_stop_reason stop = LYNX_STOP_UNAVAILABLE;
+    CHECK_EQ_U64(lynx_advance(guest, 2000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    CHECK_EQ_HEX(guest->ram[0x0400u], 0x3Cu);
+    CHECK_EQ_HEX(guest->ram[0x0401u], 0xC3u);
+    CHECK_EQ_U64(guest->cart.counter, 2u);
+    lynx_machine_deinit(guest);
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_access\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -13466,6 +13694,8 @@ static const struct {
     {"bll_load", case_bll_load},
     {"bll_tracer", case_bll_tracer},
     {"build_id", case_build_id},
+    {"cart_access", case_cart_access},
+    {"cart_counter", case_cart_counter},
     {"cart_io", case_cart_io},
     {"cart_overlay", case_cart_overlay},
     {"cost_model", case_cost_model},

@@ -54,6 +54,8 @@ find_program(LYNX_SH sh REQUIRED)
 lynx_add_test(NAME api.build_id.refresh
   COMMAND ${LYNX_SH} ${CMAKE_CURRENT_LIST_DIR}/build_id_refresh.sh ${PROJECT_SOURCE_DIR}
   LABELS api TIMEOUT 120)
+lynx_add_test(NAME api.cart_counter COMMAND lynx-test-api cart_counter LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_access COMMAND lynx-test-api cart_access LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_io COMMAND lynx-test-api cart_io LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.cart_overlay COMMAND lynx-test-api cart_overlay LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.identity COMMAND lynx-test-api identity LABELS api TIMEOUT 30)

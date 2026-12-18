@@ -1460,6 +1460,9 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         }
         return false;
     case LYNX__BUS_ROUTE_SUZY:
+        if (lynx__cart_data_available(m, addr)) {
+            return lynx__cart_peek(m, addr, result);
+        }
         if (addr == SUZY_SPRSYS) {
             *result = suzy_system_peek(m);
             return true;
@@ -1506,7 +1509,7 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
                lynx__audio_available(addr) || lynx__uart_available(m, addr);
     }
     if (route == LYNX__BUS_ROUTE_SUZY) {
-        return addr == SUZY_SPRSYS ||
+        return addr == SUZY_SPRSYS || lynx__cart_data_available(m, addr) ||
                (((flags & LYNX__CF_WRITE) != 0u) &&
                 suzy_sprite_control_write_available(m, addr)) ||
                lynx__input_available(addr) || lynx__suzy_available(addr);
@@ -1522,7 +1525,7 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
 /* Performs one granted CPU bus cycle through the same MAPCTL decoder used by
    the opcode precheck. Unsupported targets never read or write hidden RAM. */
 static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint8_t flags,
-                       uint64_t stamp, uint8_t *result,
+                       uint64_t stamp, uint64_t end_tick, uint8_t *result,
                        lynx__audio_event_sink *audio_events,
                        bool *output_full)
 {
@@ -1632,6 +1635,9 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         if (write && addr == 0xFD80u) lynx__uart_ack_irq(m, data);
         return true;
     case LYNX__BUS_ROUTE_SUZY:
+        if (lynx__cart_data_available(m, addr)) {
+            return lynx__cart_access(m, addr, data, write, end_tick, result);
+        }
         if (addr == SUZY_SPRSYS) {
             if (write) {
                 if (!suzy_system_write(m, data)) return false;
@@ -1836,6 +1842,29 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
                 has_event = true;
             }
         }
+        /* The cart release (trailing edge of a granted access) and the hold
+           expiry are ordered machine events. Both are below Suzy, CPU and the
+           sprite grant, so a same-tick release or hold expiry happens first. */
+        uint64_t cart_tick = 0u;
+        bool cart_pending = false;
+        if (m->cart.read_pending != 0u) {
+            cart_tick = m->cart.release_tick;
+            cart_pending = true;
+        }
+        if (m->cart.blind_write != 0u &&
+            (!cart_pending || m->cart.ready_tick < cart_tick)) {
+            cart_tick = m->cart.ready_tick;
+            cart_pending = true;
+        }
+        if (cart_pending && cart_tick < target) {
+            const lynx__machine_event cart_event = {
+                cart_tick, (uint8_t)LYNX__MACHINE_EVENT_CART_PRIORITY,
+                (uint8_t)LYNX__MACHINE_EVENT_SEQUENCE};
+            if (!has_event || lynx__machine_event_before(cart_event, next)) {
+                next = cart_event;
+                has_event = true;
+            }
+        }
         /* Sprite start and in-flight release are ordered machine events before
            the sample-only prefix can advance over them. CPU remains the third
            bus owner, ahead of a newly eligible Suzy request at an equal tick. */
@@ -1986,6 +2015,11 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             lynx__audio_mark_sample(&m->audio);
             continue;
         }
+        if (next.priority == (uint8_t)LYNX__MACHINE_EVENT_CART_PRIORITY) {
+            machine_set_guest_tick(m, next.tick);
+            lynx__cart_event(m, next.tick);
+            continue;
+        }
         if (next.priority == (uint8_t)LYNX__MACHINE_EVENT_SUZY_PRIORITY) {
             machine_set_guest_tick(m, next.tick);
             lynx__suzy_apply(&m->suzy, next.tick);
@@ -2049,6 +2083,12 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             price = lynx__bus_timing_of(m->cost_model, lynx__bus_region_of(addr),
                                         m->cpu.req_kind);
         }
+        /* A cart data access is priced through the named parameter and samples
+           at the grant; every other address keeps its existing price. */
+        if (addr == LYNX__CART_RCART0 || addr == LYNX__CART_RCART1) {
+            price.ticks = m->cart.cost_ticks;
+            price.sample = 0u;
+        }
         const uint8_t write_value = m->cpu.req_data;
         uint8_t data = 0u;
         if (capture != NULL && (flags & LYNX__CF_WRITE) != 0u &&
@@ -2061,7 +2101,7 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
         lynx__audio_event_sink *sink = capture != NULL ? &capture->events : NULL;
         bool output_full = false;
         if (!bus_access(m, addr, m->cpu.req_data, flags, grant + price.sample,
-                        &data, sink, &output_full)) {
+                        grant + price.ticks, &data, sink, &output_full)) {
             *stop = output_full ? LYNX_STOP_OUTPUT : LYNX_STOP_UNAVAILABLE;
             break;
         }
@@ -2425,7 +2465,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
                 lynx__video_available(current) ||
                 lynx__audio_available(current) || lynx__uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
-               (current == SUZY_SPRSYS || lynx__input_available(current) ||
+               (current == SUZY_SPRSYS || lynx__cart_data_available(m, current) ||
+                lynx__input_available(current) ||
                 lynx__suzy_available(current))) ||
               ((route == LYNX__BUS_ROUTE_ROM ||
                 route == LYNX__BUS_ROUTE_VECTOR) &&
@@ -2445,6 +2486,8 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         } else if (route == LYNX__BUS_ROUTE_SUZY) {
             if (current == SUZY_SPRSYS) {
                 out[i] = suzy_system_peek(m);
+            } else if (lynx__cart_data_available(m, current)) {
+                (void)lynx__cart_peek(m, current, &out[i]);
             } else if (lynx__input_available(current)) {
                 out[i] = lynx__input_peek(&m->video, current);
             } else {

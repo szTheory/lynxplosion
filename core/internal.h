@@ -118,12 +118,19 @@ extern const char lynx__build_id[];
 #define LYNX__CART_IODIR 0xFD8Au
 #define LYNX__CART_IODAT 0xFD8Bu
 
+/* Suzy-space cartridge data port. Both registers return the same composed
+   byte; the block-size-dependent address lives in core/cart.c. They already
+   decode to the Suzy route, so the cart predicate runs before the Suzy one. */
+#define LYNX__CART_RCART0 0xFCB2u
+#define LYNX__CART_RCART1 0xFCB3u
+
 _Static_assert(LYNX__CART_IMAGE_MAX == 524288u, "cart image bound is 512 KiB");
 _Static_assert(LYNX__CART_COUNTER_MASK == 0x7FFu, "cart offset counter is 11 bits");
 
-/* Cartridge device state. Only Plan 13-01's load/reset path is implemented in
-   this plan; the read/port functions arrive in Plans 13-02 and 13-03. The
-   snapshot record and the EEPROM region arrive in Plan 13-03. */
+/* Cartridge device state. The load/reset path is Plan 13-01, the Mikey I/O
+   and MAPCTL overlay are Plan 13-02, and the Suzy-space data port, cost and
+   hold are Plan 13-03. The snapshot record and the EEPROM region arrive in
+   Plan 13-04. */
 typedef struct lynx__cart_state {
     uint8_t present;
     uint32_t block_size;
@@ -230,9 +237,10 @@ enum {
     LYNX__MACHINE_EVENT_VIDEO_PRIORITY = 2u,
     LYNX__MACHINE_EVENT_REFRESH_PRIORITY = 3u,
     LYNX__MACHINE_EVENT_SAMPLE_PRIORITY = 4u,
-    LYNX__MACHINE_EVENT_SUZY_PRIORITY = 5u,
-    LYNX__MACHINE_EVENT_CPU_PRIORITY = 6u,
-    LYNX__MACHINE_EVENT_SPRITE_PRIORITY = 7u,
+    LYNX__MACHINE_EVENT_CART_PRIORITY = 5u,
+    LYNX__MACHINE_EVENT_SUZY_PRIORITY = 6u,
+    LYNX__MACHINE_EVENT_CPU_PRIORITY = 7u,
+    LYNX__MACHINE_EVENT_SPRITE_PRIORITY = 8u,
     LYNX__MACHINE_EVENT_SEQUENCE = 0u,
 };
 
@@ -796,6 +804,20 @@ bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value);
 bool lynx__cart_overlay_available(const struct lynx_machine *m, uint16_t addr);
 bool lynx__cart_overlay_peek(const struct lynx_machine *m, uint16_t addr,
                              uint8_t *result);
+
+/* Suzy-space cartridge data port. Availability requires a present cartridge.
+   The composed address is block * block_size + (counter & (block_size - 1)).
+   The peek is const and changes no cart field; only lynx__cart_access mutates.
+   A granted read latches the composed byte and a granted write is blind; both
+   arm a release at the cycle's trailing tick, and the write arms the 12-tick
+   no-Suzy hold. lynx__cart_event applies the pending release and hold expiry;
+   lynx__cart_hold_until reports the pending hold, or 0 when none is pending. */
+bool lynx__cart_data_available(const struct lynx_machine *m, uint16_t addr);
+bool lynx__cart_peek(const struct lynx_machine *m, uint16_t addr, uint8_t *result);
+bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
+                       bool write, uint64_t end_tick, uint8_t *result);
+void lynx__cart_event(struct lynx_machine *m, uint64_t tick);
+uint64_t lynx__cart_hold_until(const struct lynx_machine *m);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

@@ -106,6 +106,95 @@ bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value)
     return true;
 }
 
+/* The block-size-dependent data-port address. block is 8 bits and block_size
+   is at most 2048, so the result is at most 524287 and always inside the
+   512 KiB image. A fixed (block << 11) would be correct only for a 2048-byte
+   block and would misaddress the common 1024-byte cc65 cart. */
+static uint32_t cart_composed_address(const lynx__cart_state *cart)
+{
+    return (uint32_t)cart->block * cart->block_size +
+           ((uint32_t)cart->counter & (cart->block_size - 1u));
+}
+
+bool lynx__cart_data_available(const struct lynx_machine *m, uint16_t addr)
+{
+    if (m == NULL || m->cart.present == 0u) {
+        return false;
+    }
+    return addr == LYNX__CART_RCART0 || addr == LYNX__CART_RCART1;
+}
+
+/* Read-only view of the composed byte. A peek never advances the counter,
+   latches read data, arms the hold or touches any tick. */
+bool lynx__cart_peek(const struct lynx_machine *m, uint16_t addr, uint8_t *result)
+{
+    if (result == NULL || !lynx__cart_data_available(m, addr)) {
+        return false;
+    }
+    *result = m->cart_image[cart_composed_address(&m->cart)];
+    return true;
+}
+
+/* The only mutating cart data-port entry point. A granted read latches the
+   composed byte and a granted write is blind (it returns the written data and
+   keeps the cart's own byte). Both set read_pending and the release tick; the
+   write also arms the 12-tick no-Suzy hold. The counter advances only when
+   lynx__cart_event applies the trailing edge. */
+bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
+                       bool write, uint64_t end_tick, uint8_t *result)
+{
+    if (result == NULL || !lynx__cart_data_available(m, addr)) {
+        return false;
+    }
+    m->cart.read_pending = 1u;
+    m->cart.release_tick = end_tick;
+    if (write) {
+        m->cart.blind_write = 1u;
+        m->cart.ready_tick = end_tick > UINT64_MAX - LYNX__CART_HOLD_TICKS ?
+                                 UINT64_MAX : end_tick + LYNX__CART_HOLD_TICKS;
+        *result = data;
+        return true;
+    }
+    m->cart.read_data = m->cart_image[cart_composed_address(&m->cart)];
+    *result = m->cart.read_data;
+    return true;
+}
+
+/* The trailing edge of a granted access. The release advances the 11-bit
+   counter, clears read_pending and zeros release_tick, so a snapshot taken
+   after any granted access round-trips through the format-11 validator. The
+   hold expiry clears blind_write and zeros ready_tick. */
+void lynx__cart_event(struct lynx_machine *m, uint64_t tick)
+{
+    if (m == NULL) {
+        return;
+    }
+    if (m->cart.read_pending != 0u && m->cart.release_tick == tick) {
+        m->cart.counter = (uint16_t)((m->cart.counter + 1u) & LYNX__CART_COUNTER_MASK);
+        m->cart.read_pending = 0u;
+        m->cart.release_tick = 0u;
+    }
+    if (m->cart.blind_write != 0u && m->cart.ready_tick == tick) {
+        m->cart.blind_write = 0u;
+        m->cart.ready_tick = 0u;
+    }
+}
+
+uint64_t lynx__cart_hold_until(const struct lynx_machine *m)
+{
+    if (m == NULL) {
+        return 0u;
+    }
+    uint64_t hold = 0u;
+    if (m->cart.read_pending != 0u) {
+        hold = m->cart.release_tick;
+    }
+    if (m->cart.blind_write != 0u && m->cart.ready_tick > hold) {
+        hold = m->cart.ready_tick;
+    }
+    return hold;
+}
+
 /* The MAPCTL overlay serves the top 512 bytes of the cartridge image at the
    CPU's ROM ($FE00-$FFF7) and vector ($FFFA-$FFFF) windows. An absent
    cartridge keeps the named refusal; $FFF8/$FFF9 are not part of the window. */
