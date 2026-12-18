@@ -14,8 +14,10 @@ if(FAULT_ID STREQUAL "counter_width")
   set(API_CASE "cart_counter")
   set(API_TAP_CASE "cart_counter")
   set(MUTANT_SOURCE "core/cart.c")
-  set(anchor [=[LYNX__CART_COUNTER_MASK]=])
-  set(replacement [=[0xFFFu]=])
+  # The mask literal also bounds the format-11 record validator, so anchor the
+  # trailing-edge increment by its context to keep exactly one mutation site.
+  set(anchor [=[& LYNX__CART_COUNTER_MASK]=])
+  set(replacement [=[& 0xFFFu]=])
   set(assertion_id "cart.fault.counter-width-is-11-bits")
   set(assertion_pattern "cart\\.fault\\.counter-width-is-11-bits")
 elseif(FAULT_ID STREQUAL "early_grant")

@@ -1,7 +1,11 @@
 # Memory and direct-load startup
 
-This project currently accepts the measured BS93/BLL object subset for direct
-RAM startup. It does not implement a firmware or cartridge interface.
+This project accepts the measured BS93/BLL object subset for direct RAM
+startup and a strict `.lnx` cartridge image through `lynx_load_lnx`. The
+cartridge path copies the accepted bytes into instance-owned storage and
+serves them through the cartridge ROM/vector region described in
+[Cartridge substrate](cartridge.md). It does not implement a firmware or
+boot-ROM interface; the boot ROM remains out of scope and O3/O4 stay closed.
 
 ## Container and ownership
 

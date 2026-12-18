@@ -6235,6 +6235,21 @@ static void cart_same_state(lynx_machine *a, lynx_machine *b, const unsigned cha
     CHECK(memcmp(da, db, sizeof da) == 0);
 }
 
+/* True when needle appears anywhere in hay. Used by the content-byte scan. */
+static int blob_contains(const unsigned char *hay, size_t hay_len,
+                         const uint8_t *needle, size_t needle_len)
+{
+    if (needle_len == 0u || hay_len < needle_len) {
+        return 0;
+    }
+    for (size_t i = 0u; i + needle_len <= hay_len; i++) {
+        if (memcmp(hay + i, needle, needle_len) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void case_cart_snapshot(void)
 {
     const int failures_before = check_failures;
@@ -6244,6 +6259,15 @@ static void case_cart_snapshot(void)
     for (size_t i = 0u; i < sizeof data; i++) {
         data[i] = (uint8_t)((i * 7u + 3u) & 0xFFu);
     }
+    /* A distinctive 16-byte marker in the cartridge bank0 data proves the
+       snapshot carries no image byte. The only cart-derived byte in the blob
+       is the record's latched read_data field, which stays zero because this
+       save happens before any granted cart read. */
+    static const uint8_t cart_marker[16] = {
+        0xC7u, 0x3Au, 0x91u, 0x5Eu, 0x2Bu, 0xF4u, 0x68u, 0x0Du,
+        0xA6u, 0x47u, 0xE3u, 0x19u, 0x8Cu, 0x52u, 0xBFu, 0x70u
+    };
+    memcpy(data, cart_marker, sizeof cart_marker);
 
     lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
     if (m == NULL) {
@@ -6262,6 +6286,8 @@ static void case_cart_snapshot(void)
     CHECK_EQ_U64(get_le(cart_blob_v + 8u, 4u), 11u);
     CHECK_EQ_U64(get_le(cart_blob_v + 12u, 4u), 320u);
     CHECK_EQ_U64(get_le(cart_blob_v + 216u, 4u), 80776u);
+    /* The identity-only posture: no cartridge image byte is in the blob. */
+    CHECK(!blob_contains(cart_blob_v, CART_SNAP_TOTAL, cart_marker, sizeof cart_marker));
 
     /* Restore into a fresh instance loaded with the same cart: the whole
        instance and both state digests match. */

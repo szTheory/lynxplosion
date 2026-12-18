@@ -8,20 +8,24 @@ record or a new digest encoder.
 
 ## Compatibility and composition
 
-Every snapshot has a 256-byte header. The payload prefix through the original
-Suzy arithmetic state is 78,196 bytes. The format and digest version depend on
-the selected features:
+Formats 8/9/10 have a 256-byte header; format 11 has a 320-byte header. The
+payload prefix through the original Suzy arithmetic state is 78,196 bytes. The
+format and digest version depend on the selected features:
 
 | Snapshot format | Guest digest domain | Payload length | Selected features |
 | --- | --- | ---: | --- |
 | 8 | `lynxplosion.guest-state.v4` | 78,196 | No UART, Video Policy 2, or Suzy continuation feature |
 | 9 | `lynxplosion.guest-state.v5` | 78,296 | UART and/or Video Policy 2; no Suzy continuation |
 | 10 | `lynxplosion.guest-state.v6` | 78,472 | SUZY1 and Video Policy 2, with UART independently optional |
+| 11 | `lynxplosion.guest-state.v7` | 80,776 | CART present; UART, Video Policy 2 and Suzy independently optional |
 
 Format 9 appends the four-byte feature mask, 64-byte UART record and 32-byte
 Video Policy 2 record to format 8. Format 10 keeps that exact prefix and appends
 this 176-byte record. Its payload-relative offset is 78,296; its absolute
 snapshot offset is 78,552. The final format-10 snapshot is 78,728 bytes.
+Format 11 keeps the 78,472-byte format-10 prefix byte for byte and appends
+2,304 bytes: a 128-byte cart record and a 2,176-byte reserved EEPROM region.
+See [Cartridge snapshots](snapshot-cart.md).
 
 SUZY1 always selects the Video Policy 2 and Suzy feature bits. Enabling UART
 adds the UART bit without changing the record size or field order. Restore
