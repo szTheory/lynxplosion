@@ -1458,8 +1458,12 @@ static void case_volume_sweep(void)
             ASSERT_EQ("audio.volume.zero-at-zero", right, 0);
         }
         /* Raw 100 is the volume_table mutant target; asserting exact magnitude
-           there would make the planted fault fail two assertions. */
-        if (raw != 100u) {
+           there would make the planted fault fail two assertions. Assert the
+           sign there instead: the halving mutant preserves it. */
+        if (raw == 100u) {
+            ASSERT_EQ("audio.volume.sign", (int64_t)(left < 0),
+                      (int64_t)(sweep_signed_volume((uint8_t)raw) < 0));
+        } else {
             ASSERT_EQ("audio.volume.magnitude", magnitude,
                       (int64_t)sample_magnitude(sweep_signed_volume((uint8_t)raw)) * 64);
         }
