@@ -1,6 +1,6 @@
 #!/bin/sh
 # Negative controls for the step machinery of scripts/check.sh, run as
-#   tests/gates/check_controls.sh REPO_ROOT
+#   tests/gates/check_controls.sh REPO_ROOT [order]
 #
 # Fault prevented: a gate step that fails in the middle and still passes. set -e
 # is ignored inside a function whose status is tested, so a step run under
@@ -9,13 +9,20 @@
 # and the identities step is run with a tool that fails; both must stop the run
 # with a non-zero status and the message naming the step. Everything is built
 # under a temporary directory outside the repository.
+#
+# With the optional `order` mode, the exact ordered step list of check.sh is a
+# contract: the cheap claims and manifests checks run before the long build, and
+# their run_* bodies name their scripts. Only that mode's cases run.
 set -eu
+LC_ALL=C
+export LC_ALL
 
-if [ $# -ne 1 ]; then
-  echo "usage: check_controls.sh REPO_ROOT" >&2
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  echo "usage: check_controls.sh REPO_ROOT [order]" >&2
   exit 2
 fi
 repo=$(cd "$1" && pwd -P)
+mode=${2:-}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/lynx-checkctl.XXXXXX")
 work=$(cd "$work" && pwd -P)
@@ -35,6 +42,49 @@ fail() {
 ok() {
   echo "check_controls: $1: ok"
 }
+
+# check_order DIR: the ordered step list of DIR/scripts/check.sh is exactly the
+# contract below, and the two early checks' bodies name their scripts. A dropped
+# or moved step, a swapped pair or a gutted body fails at its named message.
+check_order() {
+  order_dir=$1
+  order_expected='identities public-index notices claims manifests pins cc65 probe cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
+  order_actual=$(awk '$1 == "step" { print $2 }' "$order_dir/scripts/check.sh" | tr '\n' ' ')
+  order_actual=${order_actual% }
+  if [ "$order_actual" != "$order_expected" ]; then
+    echo "check_controls: order: step list differs" >&2
+    return 1
+  fi
+  order_claims=$(sed -n '/^run_claims() {/,/^}/p' "$order_dir/scripts/check.sh")
+  case $order_claims in
+    *scripts/check-claims.sh*) ;;
+    *)
+      echo "check_controls: order: run_claims does not name scripts/check-claims.sh" >&2
+      return 1
+      ;;
+  esac
+  order_manifests=$(sed -n '/^run_manifests() {/,/^}/p' "$order_dir/scripts/check.sh")
+  case $order_manifests in
+    *scripts/check-manifests.sh*) ;;
+    *)
+      echo "check_controls: order: run_manifests does not name scripts/check-manifests.sh" >&2
+      return 1
+      ;;
+  esac
+  echo "check_controls: order: ok"
+}
+
+case $mode in
+  order)
+    check_order "$repo"
+    exit 0
+    ;;
+  '') ;;
+  *)
+    echo "usage: check_controls.sh REPO_ROOT [order]" >&2
+    exit 2
+    ;;
+esac
 
 # 1. The machinery, run as written. A step whose first command fails must stop
 # the run before its second command and before the next step.

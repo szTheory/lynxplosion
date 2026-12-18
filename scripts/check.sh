@@ -66,6 +66,17 @@ identities() {
     "${ImageOS:-not-provided}" "${ImageVersion:-not-provided}"
 }
 
+# Claim and manifest validation run before the long build, so a stale claim or an
+# uncovered fixture fails in milliseconds (scripts/check-claims.sh,
+# scripts/check-manifests.sh).
+run_claims() {
+  sh scripts/check-claims.sh --root "$PWD"
+}
+
+run_manifests() {
+  sh scripts/check-manifests.sh --root "$PWD"
+}
+
 # Fetches every pinned source into build/pins/NAME, verified by SHA-256 before it
 # is unpacked; a cached extraction is reused (scripts/fetch-pin.sh).
 run_pins() {
@@ -457,6 +468,8 @@ run_junit() {
 step identities identities
 step public-index sh scripts/check-public-tree.sh --index
 step notices sh scripts/generate-notices.sh --check
+step claims run_claims
+step manifests run_manifests
 
 # --- insertion point: nothing else goes between pins/cc65/probe and shellcheck ---
 step pins run_pins
