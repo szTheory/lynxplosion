@@ -13,7 +13,8 @@
 typedef enum {
     CAPTURE_OK = 0,
     CAPTURE_FRAME_DEGENERATE = 1,
-    CAPTURE_PCM_CLIPPED = 2
+    CAPTURE_PCM_CLIPPED = 2,
+    CAPTURE_FRAME_OVERSIZE = 3
 } capture_problem;
 
 enum {
@@ -30,6 +31,8 @@ static inline const char *capture_problem_assertion(capture_problem problem)
     switch (problem) {
     case CAPTURE_FRAME_DEGENERATE:
         return "capture.frame.nondegenerate";
+    case CAPTURE_FRAME_OVERSIZE:
+        return "capture.frame.oversize";
     case CAPTURE_PCM_CLIPPED:
         return "capture.pcm.clip-bound";
     default:
@@ -38,13 +41,18 @@ static inline const char *capture_problem_assertion(capture_problem problem)
 }
 
 /* Counts distinct pen nibbles across a complete frame. An empty frame
-   (row_count 0) is a legitimate budget artifact and always passes. */
-static inline capture_problem capture_frame_check(const uint8_t *pens, size_t row_count)
+   (row_count 0) is a legitimate budget artifact and always passes. A row count
+   that would read past capacity_bytes is refused rather than read. */
+static inline capture_problem capture_frame_check(const uint8_t *pens, size_t row_count,
+                                                  size_t capacity_bytes)
 {
     unsigned seen = 0u;
     size_t bytes;
     if (pens == NULL || row_count == 0u) {
         return CAPTURE_OK;
+    }
+    if (row_count > capacity_bytes / (size_t)LYNX_FRAME_ROW_BYTES) {
+        return CAPTURE_FRAME_OVERSIZE;
     }
     bytes = row_count * (size_t)LYNX_FRAME_ROW_BYTES;
     for (size_t i = 0u; i < bytes; i++) {

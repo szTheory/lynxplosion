@@ -2250,7 +2250,8 @@ static void av_trace_record_frame(const char *name, av_trace *trace,
        carry at least two distinct pen values. */
     if (result->row_count != 0u) {
         const capture_problem problem =
-            capture_frame_check(scratch->frame.pens, (size_t)result->row_count);
+            capture_frame_check(scratch->frame.pens, (size_t)result->row_count,
+                                sizeof scratch->frame.pens);
         if (problem != CAPTURE_OK) {
             fprintf(stderr, "ASSERT %s failed\n", capture_problem_assertion(problem));
             check_failures++;
@@ -3399,15 +3400,21 @@ static void case_capture_assertions(char **args)
     memset(two_thousand, 0, sizeof two_thousand);
 
     memset(scratch.frame.pens, 0x11, sizeof scratch.frame.pens);
-    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS) ==
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS,
+                                    sizeof scratch.frame.pens) ==
                     CAPTURE_FRAME_DEGENERATE,
                 "capture_assertions.uniform-frame-refused");
     scratch.frame.pens[0] = 0x01u;
     scratch.frame.pens[1] = 0x23u;
-    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS) == CAPTURE_OK,
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS,
+                                    sizeof scratch.frame.pens) == CAPTURE_OK,
                 "capture_assertions.two-pens-allowed");
-    CHECK_NAMED(capture_frame_check(scratch.frame.pens, 0u) == CAPTURE_OK,
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, 0u, sizeof scratch.frame.pens) ==
+                    CAPTURE_OK,
                 "capture_assertions.empty-frame-allowed");
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS + 1u,
+                                    sizeof scratch.frame.pens) == CAPTURE_FRAME_OVERSIZE,
+                "capture_assertions.oversize-frame-refused");
     CHECK_NAMED(capture_pcm_check(NULL, 0u, NULL, 0u) == CAPTURE_OK,
                 "capture_assertions.empty-pcm-allowed");
 
