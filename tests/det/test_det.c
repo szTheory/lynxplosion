@@ -63,21 +63,52 @@ static int read_golden(const char *path, char out[65])
     return found ? 0 : 1;
 }
 
-/* Reads a whole file; the caller frees *data. */
+/* Reads a whole file; the caller frees *data. A single fixed-size fread would
+   silently truncate a larger bundle file (obs.ram.hex is 133,120 bytes), so the
+   buffer grows until EOF and a read error is reported rather than masked. */
 static int read_file(const char *path, uint8_t **data, size_t *len)
 {
     FILE *f = fopen(path, "rb");
     uint8_t *buf;
-    size_t n;
+    size_t cap = 1u << 16;
+    size_t n = 0;
     if (f == NULL) {
         return 1;
     }
-    buf = malloc(1u << 16);
+    buf = malloc(cap);
     if (buf == NULL) {
         fclose(f);
         return 1;
     }
-    n = fread(buf, 1, 1u << 16, f);
+    for (;;) {
+        size_t got;
+        if (n == cap) {
+            uint8_t *grown;
+            if (cap > (size_t)-1 / 2u) {
+                free(buf);
+                fclose(f);
+                return 1;
+            }
+            grown = realloc(buf, cap * 2u);
+            if (grown == NULL) {
+                free(buf);
+                fclose(f);
+                return 1;
+            }
+            buf = grown;
+            cap *= 2u;
+        }
+        got = fread(buf + n, 1, cap - n, f);
+        n += got;
+        if (got == 0) {
+            break;
+        }
+    }
+    if (ferror(f)) {
+        free(buf);
+        fclose(f);
+        return 1;
+    }
     fclose(f);
     *data = buf;
     *len = n;
