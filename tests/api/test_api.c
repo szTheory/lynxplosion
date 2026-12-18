@@ -6331,6 +6331,25 @@ static void cart_mutate_expect(lynx_machine *m, const unsigned char *src, size_t
 #define CART_MUTATE(m, src, off, bytes, n, rehash, want, ref) \
     cart_mutate_expect((m), (src), (off), (bytes), (n), (rehash), (want), (ref), __LINE__)
 
+/* Two-field variant for rules that need a flag byte plus its tick field. */
+static void cart_mutate_two_expect(lynx_machine *m, const unsigned char *src,
+                                   size_t off1, const unsigned char *bytes1, size_t n1,
+                                   size_t off2, const unsigned char *bytes2, size_t n2,
+                                   int rehash, lynx_status want,
+                                   const unsigned char *ref, int line)
+{
+    memcpy(cart_blob_bad, src, CART_SNAP_TOTAL);
+    memcpy(cart_blob_bad + off1, bytes1, n1);
+    memcpy(cart_blob_bad + off2, bytes2, n2);
+    if (rehash) {
+        cart_rehash(cart_blob_bad);
+    }
+    restore_expect(m, cart_blob_bad, CART_SNAP_TOTAL, want, ref, line);
+}
+#define CART_MUTATE2(m, src, off1, bytes1, n1, off2, bytes2, n2, rehash, want, ref) \
+    cart_mutate_two_expect((m), (src), (off1), (bytes1), (n1), (off2), (bytes2), (n2), \
+                           (rehash), (want), (ref), __LINE__)
+
 /* Compares the whole instance and both state digests of two machines. */
 static void cart_same_state(lynx_machine *a, lynx_machine *b, const unsigned char *ref)
 {
@@ -6626,6 +6645,49 @@ static void case_cart_snapshot_refusal(void)
                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
     b = 1u;
     CART_MUTATE(m, cart_blob_v, eeprom, &b, 1u, 1, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+
+    /* The remaining cart-record rules, each with a repaired payload hash. */
+    const uint64_t cart_ticks =
+        get_le(cart_blob_v + (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART + 16u, 8u);
+    const uint64_t cart_ready =
+        get_le(cart_blob_v + (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART + 24u, 8u);
+    CHECK(cart_ticks > 0u);
+    unsigned char one = 1u;
+    unsigned char tick_bytes[8];
+    /* AUDIN is a zero placeholder and the edge byte mirrors sysctl1 bit 0. */
+    CART_MUTATE(m, cart_blob_v, cart_record + 4u, &one, 1u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    CART_MUTATE(m, cart_blob_v, cart_record + 5u, &one, 1u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    /* read_pending=1 must release at cpu_ready_at and not before the tick. */
+    put_le(tick_bytes, cart_ready + 1u, 8u);
+    CART_MUTATE2(m, cart_blob_v, cart_record + 6u, &one, 1u,
+                 cart_record + 16u, tick_bytes, 8u, 1,
+                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    put_le(tick_bytes, cart_ticks - 1u, 8u);
+    CART_MUTATE2(m, cart_blob_v, cart_record + 6u, &one, 1u,
+                 cart_record + 16u, tick_bytes, 8u, 1,
+                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    /* blind_write=1 must keep ready_tick inside [ticks, ticks + cost + 12]. */
+    put_le(tick_bytes, cart_ticks + (uint64_t)m->cart.cost_ticks +
+                           (uint64_t)LYNX__CART_HOLD_TICKS + 1u, 8u);
+    CART_MUTATE2(m, cart_blob_v, cart_record + 7u, &one, 1u,
+                 cart_record + 24u, tick_bytes, 8u, 1,
+                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    put_le(tick_bytes, cart_ticks - 1u, 8u);
+    CART_MUTATE2(m, cart_blob_v, cart_record + 7u, &one, 1u,
+                 cart_record + 24u, tick_bytes, 8u, 1,
+                 LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    /* A clear flag must leave its tick field zero. */
+    put_le(tick_bytes, 1u, 8u);
+    CART_MUTATE(m, cart_blob_v, cart_record + 16u, tick_bytes, 8u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    CART_MUTATE(m, cart_blob_v, cart_record + 24u, tick_bytes, 8u, 1,
+                LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+    /* CART without SUZY must carry an all-zero sprite record. */
+    CART_MUTATE(m, cart_blob_v,
+                (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART + LYNX__SNAPSHOT_SUZY_OFFSET,
+                &one, 1u, 1, LYNX_ERR_SNAPSHOT_INVALID, snap_a);
 
     /* A valid BLL blob whose format field says 11 is a VERSION refusal. */
     lynx_config bll_cfg;
