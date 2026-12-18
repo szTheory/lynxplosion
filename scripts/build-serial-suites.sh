@@ -91,6 +91,11 @@ sha256_stream() {
   fi
 }
 sha256() { sha256_stream "$1" | awk '{print $1}'; }
+manifest_value() {
+  key=$1
+  awk -F ' = ' -v key="$key" \
+    '$1 == key { print substr($0, length(key) + 4); found++ } END { if (found != 1) exit 1 }' "$MANIFEST"
+}
 pin_value() {
   awk -v name="$1" '$1 == name { print $4; found++ } END { if (found != 1) exit 1 }' "$ROOT/pins.txt"
 }
@@ -296,8 +301,17 @@ LD65_SHA=$(verify_tool bin/ld65)
 CC65_BUILD_SHA=$(sha256 "$CC65_DIR/.lynx-build")
 CC65_FILES_SHA=$(sha256 "$CC65_DIR/.lynx-build-files")
 LAYOUT_SHA=$(sha256 "$ROOT/fixtures/suites/bll.cfg")
+MANIFEST=$ROOT/fixtures/manifests/serial-tests.manifest
 WRAPPER_SHA=$(sha256 "$ROOT/fixtures/suites/serial-wrapper.s")
-MANIFEST_SHA=$(sha256 "$ROOT/fixtures/manifests/serial-tests.manifest")
+MANIFEST_SHA=$(sha256 "$MANIFEST")
+manifest_wrapper=$(manifest_value wrapper_sha256) || {
+  printf 'serial build: fixture manifest wrapper identity missing\n' >&2
+  exit 1
+}
+if [ "$manifest_wrapper" != "$WRAPPER_SHA" ]; then
+  printf 'serial build: fixture manifest wrapper identity mismatch\n' >&2
+  exit 1
+fi
 BUILDER_SHA=$(sha256 "$ROOT/scripts/build-serial-suites.sh")
 ORACLE_SCRIPT_SHA=$(sha256 "$ROOT/scripts/generate-serial-oracle.sh")
 LICENSE_SHA=$(verify_pinned_file LICENSE)
