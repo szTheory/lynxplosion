@@ -40,9 +40,24 @@ case ${1:-} in
       exit 1
     fi
     commits=$(git rev-list "$@" --not "$published")
+    # `git ls-tree --name-only` C-quotes a path holding a non-ASCII byte
+    # (core.quotePath default), wrapping the whole name in quotes so a .planning
+    # or .local component is no longer at the start or after a slash and the
+    # segment check misses it. -z emits the raw bytes. POSIX sh cannot read NUL
+    # records directly, so split on newlines and refuse a path that itself holds
+    # one rather than scan it wrongly (fail closed).
+    names_nul=$(mktemp "${TMPDIR:-/tmp}/lynx-public-tree.XXXXXX")
+    trap 'rm -f "$names_nul"' EXIT
     for commit in $commits; do
-      names=$(git ls-tree -r --name-only "$commit")
-      check_names "$names" "public commit $commit"
+      if ! git ls-tree -r -z --name-only "$commit" >"$names_nul"; then
+        printf 'public-tree: cannot list the tree of %s\n' "$commit" >&2
+        exit 1
+      fi
+      if [ "$(tr -cd '\n' <"$names_nul" | wc -c | tr -d ' ')" != 0 ]; then
+        printf 'public-tree: a path in %s contains a newline; refusing to scan\n' "$commit" >&2
+        exit 1
+      fi
+      check_names "$(tr '\0' '\n' <"$names_nul")" "public commit $commit"
     done
     ;;
   *) printf 'usage: check-public-tree.sh --index | --history [commit ...]\n' >&2; exit 2 ;;
