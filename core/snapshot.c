@@ -1889,6 +1889,14 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
          (ready > ticks && sprite_cand.grant_start_tick < ready))) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
+    /* Production clamps sprite grant issuance to lynx__cart_hold_until and
+       gives cart release/hold events lower priority than the sprite grant, so
+       no run reaches an active sprite grant together with a pending cart
+       access. A forged blob that claims both is malformed. */
+    if (sprite_cand.grant_kind != 0u &&
+        (cart_cand.read_pending != 0u || cart_cand.blind_write != 0u)) {
+        return LYNX_ERR_SNAPSHOT_INVALID;
+    }
     /* Apply: one step, field by field, no failure path. The pending bus
        request is recomputed from the restored state. */
     m->cpu.pc = cand.pc;

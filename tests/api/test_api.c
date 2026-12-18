@@ -540,6 +540,9 @@ static lynx_status load_bll_at(lynx_machine *m, const uint8_t *payload, size_t p
                                uint32_t load_addr);
 static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
                                          const uint8_t *data, size_t data_len);
+static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *cfg,
+                                             uint16_t block_size,
+                                             const uint8_t *data, size_t data_len);
 
 /* Instance memory for the tests: aligned for any type, sized from the core's
    own layout. */
@@ -1920,14 +1923,13 @@ done:
 }
 
 /* Loads a synthetic .lnx with the given declared block size and data into a
-   fresh instance in storage. Returns the instance, or NULL after a recorded
-   failure. */
-static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
-                                         const uint8_t *data, size_t data_len)
+   fresh instance in storage under cfg. Returns the instance, or NULL after a
+   recorded failure. */
+static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *cfg,
+                                             uint16_t block_size,
+                                             const uint8_t *data, size_t data_len)
 {
-    lynx_config cfg;
-    lynx_config_default(&cfg);
-    lynx_machine *m = init_in(storage, &cfg);
+    lynx_machine *m = init_in(storage, cfg);
     if (m == NULL) {
         return NULL;
     }
@@ -1945,6 +1947,14 @@ static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
         return NULL;
     }
     return m;
+}
+
+static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
+                                         const uint8_t *data, size_t data_len)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    return cart_image_instance_cfg(storage, &cfg, block_size, data, data_len);
 }
 
 static void case_cart_counter(void)
@@ -6628,6 +6638,50 @@ static void case_cart_snapshot_refusal(void)
         put_le(blob_c + 8u, 11u, 4u);
         RESTORE_EXPECT(bll, blob_c, SNAP_TOTAL, LYNX_ERR_SNAPSHOT_VERSION, snap_b);
         lynx_machine_deinit(bll);
+    }
+
+    /* A SUZY1 cartridge machine saves format 11 with a sprite record. A
+       forged blob that adds a pending cart access while a sprite grant is
+       active is malformed: production clamps sprite grant issuance to the
+       cart hold, so no run reaches both. */
+    lynx_config suzy_cfg;
+    lynx_config_default(&suzy_cfg);
+    suzy_cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    lynx_machine *suzy = cart_image_instance_cfg(lnx_storage_b, &suzy_cfg, 1024u,
+                                                 data, sizeof data);
+    if (suzy != NULL) {
+        install_suzy_sprite_fixture(suzy);
+        suzy->sprite.busy = 1u;
+        suzy->sprite.bus_enabled = 1u;
+        suzy->sprite.phase = 1u; /* SUZY_SPRITE_PHASE_SCB */
+        suzy->sprite.scb = 0x0300u;
+        suzy->sprite.scb_cursor = 0u;
+        suzy->sprite.scb_length = LYNX__SUZY_SPRITE_SCB_PREFIX_BYTES;
+        suzy->sprite.cpu_sleeping = 1u;
+        bool grant_active = false;
+        for (uint32_t step = 0u; step < 5000u; step++) {
+            uint64_t step_consumed = 0u;
+            lynx_stop_reason step_stop = LYNX_STOP_UNAVAILABLE;
+            CHECK_EQ_U64(lynx_advance(suzy, 1u, &step_consumed, &step_stop), LYNX_OK);
+            CHECK_EQ_U64(step_stop, LYNX_STOP_BUDGET);
+            CHECK_EQ_U64(step_consumed, 1u);
+            if (suzy->sprite.grant_kind != 0u) {
+                grant_active = true;
+                break;
+            }
+        }
+        CHECK(grant_active);
+        if (grant_active) {
+            CHECK_EQ_U64(cart_save_into(suzy, cart_blob_v), 0);
+            memcpy(snap_b, suzy, MSIZE);
+            memcpy(cart_blob_bad, cart_blob_v, CART_SNAP_TOTAL);
+            cart_blob_bad[cart_record + 7u] = 1u; /* blind_write */
+            put_le(cart_blob_bad + cart_record + 24u, suzy->guest_ticks, 8u);
+            cart_rehash(cart_blob_bad);
+            restore_expect(suzy, cart_blob_bad, CART_SNAP_TOTAL,
+                           LYNX_ERR_SNAPSHOT_INVALID, snap_b, __LINE__);
+        }
+        lynx_machine_deinit(suzy);
     }
 
     lynx_machine_deinit(m);

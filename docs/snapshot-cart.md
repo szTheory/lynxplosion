@@ -102,7 +102,7 @@ restore leaves the instance byte-identical.
 | Feature mask | `LYNX_ERR_SNAPSHOT_MISMATCH` |
 | Normalized payload digest | `LYNX_ERR_SNAPSHOT_INVALID` |
 | Cart image length, cart presence, EEPROM organization | `LYNX_ERR_SNAPSHOT_MISMATCH` |
-| Header-extension reserved bytes, nonzero EEPROM bytes, a nonzero sprite record when CART is set without SUZY, and every cart-record field rule | `LYNX_ERR_SNAPSHOT_INVALID` |
+| Header-extension reserved bytes, nonzero EEPROM bytes, a nonzero sprite record when CART is set without SUZY, an active sprite grant together with a pending cart access, and every cart-record field rule | `LYNX_ERR_SNAPSHOT_INVALID` |
 
 A valid-length blob whose format field is 10 restored into a cart machine, or
 whose format field is 11 restored into a BLL machine, is a
