@@ -120,7 +120,36 @@ run_gate() {
   ok "$label"
 }
 
+# run_gate_names LABEL DIR EXPECTED_RC EXPECTED_MESSAGE NAME...: feed raw
+# NUL-separated path names to the gate's test-only predicate mode, which applies
+# the same segment check the history scan uses. This exercises the detection
+# path without weakening the published-ref requirement of --history.
+run_gate_names() {
+  label=$1
+  dir=$2
+  expect_rc=$3
+  expect_msg=$4
+  shift 4
+  rc=0
+  (cd "$dir" && printf '%s\0' "$@" | sh "$gate" --names) >"$work/$label.log" 2>&1 || rc=$?
+  if [ "$rc" -ne "$expect_rc" ]; then
+    cat "$work/$label.log" >&2
+    fail "$label" "expected exit $expect_rc, got $rc"
+  fi
+  if [ -n "$expect_msg" ]; then
+    if ! grep -Fq -- "$expect_msg" "$work/$label.log"; then
+      cat "$work/$label.log" >&2
+      fail "$label" "output does not contain: $expect_msg"
+    fi
+  elif [ -s "$work/$label.log" ]; then
+    cat "$work/$label.log" >&2
+    fail "$label" "expected no output"
+  fi
+  ok "$label"
+}
+
 private_index='public-tree: private workspace path in the public index'
+private_path='public-tree: private workspace path'
 missing_ref='public-tree: published exclusion ref a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7 is missing; refusing to scan history'
 
 t=$work/repo
@@ -148,6 +177,12 @@ run_gate file_local "$t" 1 "$private_index" --index
 # with an opaque git fatal.
 make_repo "$t" README
 run_gate missing_published_ref "$t" 1 "$missing_ref" --history HEAD
+
+# The history scan applies the segment check to raw NUL-separated names, so a
+# non-ASCII private path (which git would C-quote) is still refused. The
+# near-miss public path is not a segment and stays public.
+run_gate_names names_private_nonascii "$t" 1 "$private_path" '.planning/café.md'
+run_gate_names names_public_near_miss "$t" 0 '' 'docs/planning.md'
 
 printf 'public_tree_control: all cases passed\n'
 rm -rf "$work"

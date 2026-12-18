@@ -60,5 +60,18 @@ case ${1:-} in
       check_names "$(tr '\0' '\n' <"$names_nul")" "public commit $commit"
     done
     ;;
-  *) printf 'usage: check-public-tree.sh --index | --history [commit ...]\n' >&2; exit 2 ;;
+  --names)
+    # Test-only predicate input: raw NUL-separated path names on stdin, checked
+    # with the same segment rule as the history scan. This exposes the predicate
+    # to a negative control without adding a way to bypass the published ref.
+    names_nul=$(mktemp "${TMPDIR:-/tmp}/lynx-public-tree.XXXXXX")
+    trap 'rm -f "$names_nul"' EXIT
+    cat >"$names_nul"
+    if [ "$(tr -cd '\n' <"$names_nul" | wc -c | tr -d ' ')" != 0 ]; then
+      printf 'public-tree: a path contains a newline; refusing to scan\n' >&2
+      exit 1
+    fi
+    check_names "$(tr '\0' '\n' <"$names_nul")" "the provided names"
+    ;;
+  *) printf 'usage: check-public-tree.sh --index | --history [commit ...] | --names\n' >&2; exit 2 ;;
 esac
