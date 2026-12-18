@@ -456,6 +456,7 @@ run_junit() {
 
 step identities identities
 step public-index sh scripts/check-public-tree.sh --index
+step notices sh scripts/generate-notices.sh --check
 
 # --- insertion point: nothing else goes between pins/cc65/probe and shellcheck ---
 step pins run_pins
