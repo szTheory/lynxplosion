@@ -1,0 +1,26 @@
+# Opt-in fuzz lane gates. LYNX_FUZZ is OFF in the check preset, so this build
+# never compiles or registers a fuzzer. These cases verify the opt-in surface
+# and drive the two harness entry points on a fixed input set under the same
+# ASan/UBSan warning set the core uses. The libFuzzer mutation loop itself is
+# run only through scripts/fuzz.sh on a host with an LLVM libFuzzer runtime.
+set(LYNX_FUZZ_GATE_SCRIPTS ${PROJECT_SOURCE_DIR}/tests/gates)
+
+lynx_add_test(NAME fuzz.surface
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_surface.cmake
+  LABELS fuzz TIMEOUT 30)
+
+# The load harness: arbitrary bytes are copied into an owned, length-clamped
+# buffer and, on acceptance, execute under a bounded guest budget. The driver
+# feeds the minimal BLL, truncation, an oversized declared length, and the
+# 65534-byte clamp. Any abort fails the case.
+lynx_add_test(NAME fuzz.load_smoke
+  COMMAND ${CMAKE_COMMAND}
+    -DROOT=${PROJECT_SOURCE_DIR}
+    -DCC=${CMAKE_C_COMPILER}
+    -DCORE_LIB=$<TARGET_FILE:lynx_core>
+    -DWORK=${LYNX_SCRATCH_DIR}/gates/fuzz-load
+    -DHARNESS=${PROJECT_SOURCE_DIR}/fuzz/fuzz_load_bll.c
+    -DMODE=load
+    -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
+  LABELS fuzz TIMEOUT 60)
