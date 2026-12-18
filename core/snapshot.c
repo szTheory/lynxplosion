@@ -1,11 +1,11 @@
-/* Snapshot save and restore, legacy format 8, feature format 9 and Suzy
-   continuation format 10.
+/* Snapshot save and restore, legacy format 8, feature format 9, Suzy
+   continuation format 10 and cartridge format 11.
 
    A snapshot is a header followed by a payload. Every integer is
    little-endian and is written and read one field at a time, never by copying
    a struct, so padding bytes and host byte order never reach the blob.
 
-   Header (256 bytes), in order:
+   Header (256 bytes for formats 8, 9 and 10), in order:
      0    magic          8 bytes  "LYNXSNAP"
      8    format_version u32      8
      12   header_len     u32      256
@@ -23,6 +23,14 @@
      216  payload_len    u32      78196
      220  payload_sha256 32       SHA-256 of the payload
      252  timing_policy  u32
+   Format 11 grows the header to 320 bytes: the unchanged 256-byte prefix
+   followed by a 64-byte identity extension at offsets 256-319:
+     256  normalized payload SHA-256 32  the instance's LNX1 descriptor hash
+     288  cart image length u32          the accepted .lnx file length
+     292  cart present      u32          1
+     296  EEPROM organization u32        0 while EEPROM is absent
+     300  cart cost         u8           priced cart access cost
+     301  reserved          19           zero
    Legacy payload (78196 bytes), offsets relative to its start:
      0  pc u16        2  a      3  x      4  y      5  s
      6  p (bits 4 and 5 set)    7  cpu latches (lynx__cpu.flags)
@@ -42,9 +50,12 @@
      78108 Suzy state: fieldwise 88-byte record
    Format 9 appends 100 bytes to that payload: u32 feature mask, 64-byte UART
    record, and 32-byte Video Policy 2 record. Format 10 retains that prefix
-   and appends the fixed 176-byte Suzy continuation. All fields are
-   little-endian; every unassigned byte is zero and validated as zero. The
-   fixed extensions keep prior formats stable as selected features gain state.
+   and appends the fixed 176-byte Suzy continuation. Format 11 retains the
+   unchanged format-10 prefix and appends the 128-byte cart record and the
+   2,176-byte EEPROM region, for an 80,776-byte payload and an 81,096-byte
+   total. All fields are little-endian; every unassigned byte is zero and
+   validated as zero. The fixed extensions keep prior formats stable as
+   selected features gain state.
    The profile is not in the payload: it is part of the header identity. The
    CPU request and wake_pending are derived state and are never stored; restore
    recomputes them from CPU state, timer pending bits and the serial IRQ latch.
@@ -64,9 +75,9 @@
    Formats 1 through 7 are refused as version errors.
 
    Reversibility: each format requires the same build and matching feature
-   selection. Format 8 is accepted only for legacy machines; formats 9 and 10
-   are accepted only for machines whose selected feature mask matches the blob.
-   No migration is attempted between formats or builds. */
+   selection. Format 8 is accepted only for legacy machines; formats 9, 10
+   and 11 are accepted only for machines whose selected feature mask matches
+   the blob. No migration is attempted between formats or builds. */
 
 #include <stddef.h>
 #include <stdint.h>
