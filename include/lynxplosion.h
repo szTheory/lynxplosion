@@ -602,6 +602,14 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out);
    bytes. Calls on one instance must be caller-serialized. */
 lynx_status lynx_state_digest(const lynx_machine *m, uint8_t out[32]);
 
+/* The public API version. It is an integer independent of the package semver
+   (the project VERSION used by the installed config and version files): it
+   changes only for an incompatible public API change, is append-only, and is
+   never renumbered. A consumer may assert it at compile time and compare it
+   with lynx_api_version() at run time. */
+#define LYNX_API_VERSION 1u
+uint32_t lynx_api_version(void);
+
 /* Identity of this core build, as a NUL-terminated string of the form
    "git=<rev>[+dirty] cc=<id>-<version> sys=<name>-<processor>" (git=nogit
    when the build had no git checkout). Fixed at configure time, shorter than

@@ -2328,3 +2328,8 @@ const char *lynx_build_id(void)
 {
     return lynx__build_id;
 }
+
+uint32_t lynx_api_version(void)
+{
+    return LYNX_API_VERSION;
+}

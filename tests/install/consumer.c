@@ -137,6 +137,7 @@ int main(void)
     }
 
     /* Refusals leave their outputs untouched. */
+    ticks = ticks_sentinel;
     if (lynx_guest_ticks(NULL, &ticks) != LYNX_ERR_ARGUMENT ||
         ticks != ticks_sentinel) {
         lynx_machine_deinit(machine);

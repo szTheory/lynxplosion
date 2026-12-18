@@ -46,6 +46,7 @@ _Static_assert(LYNX_REG_CPU_LATCH == 7, "register id CPU_LATCH");
 _Static_assert(LYNX_REG_MAPCTL == 8, "register id MAPCTL");
 _Static_assert(LYNX_REG_COUNT == 9, "register count");
 _Static_assert(LYNX_ADDRESS_SPACE == 0x10000u, "address space size");
+_Static_assert(LYNX_API_VERSION == 1u, "API version value");
 
 static void (*const config_default_fn)(lynx_config *) = lynx_config_default;
 static const char *(*const profile_name_fn)(uint32_t) = lynx_profile_name;
@@ -88,6 +89,7 @@ static lynx_status (*const get_identity_fn)(const lynx_machine *,
 static lynx_status (*const state_digest_fn)(const lynx_machine *, uint8_t[32]) =
     lynx_state_digest;
 static const char *(*const build_id_fn)(void) = lynx_build_id;
+static uint32_t (*const api_version_fn)(void) = lynx_api_version;
 static lynx_status (*const snapshot_size_fn)(const lynx_machine *, size_t *) = lynx_snapshot_size;
 static lynx_status (*const snapshot_save_fn)(const lynx_machine *, uint8_t *, size_t,
                                              size_t *) = lynx_snapshot_save;
@@ -137,6 +139,7 @@ int main(void)
     (void)get_identity_fn;
     (void)state_digest_fn;
     (void)build_id_fn;
+    (void)api_version_fn;
     (void)snapshot_size_fn;
     (void)snapshot_save_fn;
     (void)snapshot_restore_fn;
