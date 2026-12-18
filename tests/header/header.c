@@ -26,6 +26,16 @@ _Static_assert(sizeof(lynx_av_result) == 72, "A/V result layout");
 _Static_assert(sizeof(lynx_frame_buffers) == 56, "frame buffers layout");
 _Static_assert(sizeof(lynx_frame_result) == 48, "frame result layout");
 _Static_assert(sizeof(lynx_watch_event) == 32, "watch event layout");
+_Static_assert(sizeof(lynx_trace_record) == 16, "trace record is a fixed 16-byte ABI");
+_Static_assert(offsetof(lynx_trace_record, addr) == 8, "trace record addr offset");
+_Static_assert(offsetof(lynx_trace_record, value) == 10, "trace record value offset");
+_Static_assert(offsetof(lynx_trace_record, flags) == 11, "trace record flags offset");
+_Static_assert(offsetof(lynx_trace_record, kind) == 12, "trace record kind offset");
+_Static_assert(offsetof(lynx_trace_record, reserved) == 13, "trace record reserved offset");
+_Static_assert(sizeof(lynx_trace_state) == 40, "trace status layout");
+_Static_assert(LYNX_TRACE_KIND_CPU_FETCH == 1, "trace kind cpu fetch id");
+_Static_assert(LYNX_TRACE_KIND_BUS_READ == 2, "trace kind bus read id");
+_Static_assert(LYNX_TRACE_KIND_BUS_WRITE == 3, "trace kind bus write id");
 _Static_assert(LYNX_CONTENT_BS93 == 2, "BS93 content format id");
 _Static_assert(LYNX_STARTUP_A == 1, "tier A startup id");
 _Static_assert(LYNX_STOP_HALT == 3, "stop reason HALT value");
@@ -77,6 +87,13 @@ static lynx_status (*const watch_configure_fn)(lynx_machine *, uint32_t, size_t)
 static lynx_status (*const watch_clear_fn)(lynx_machine *) = lynx_watch_clear;
 static lynx_status (*const watch_get_fn)(const lynx_machine *, lynx_watch_event *) =
     lynx_watch_get;
+static lynx_status (*const trace_configure_fn)(lynx_machine *, lynx_trace_record *,
+                                                size_t) = lynx_trace_configure;
+static lynx_status (*const trace_disarm_fn)(lynx_machine *) = lynx_trace_disarm;
+static lynx_status (*const trace_drain_fn)(lynx_machine *, lynx_trace_record *, size_t,
+                                           size_t *) = lynx_trace_drain;
+static lynx_status (*const trace_status_fn)(const lynx_machine *, lynx_trace_state *) =
+    lynx_trace_status;
 static lynx_status (*const read_register_fn)(const lynx_machine *, uint32_t,
                                              uint32_t *) = lynx_read_register;
 static lynx_status (*const read_memory_fn)(const lynx_machine *, uint32_t, uint8_t *,
@@ -132,6 +149,10 @@ int main(void)
     (void)watch_configure_fn;
     (void)watch_clear_fn;
     (void)watch_get_fn;
+    (void)trace_configure_fn;
+    (void)trace_disarm_fn;
+    (void)trace_drain_fn;
+    (void)trace_status_fn;
     (void)read_register_fn;
     (void)read_memory_fn;
     (void)read_cpu_memory_fn;

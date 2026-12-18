@@ -525,6 +525,16 @@ static const uint8_t watch_last_address_program[] = {
     0x4Cu, 0x00u, 0x02u
 };
 
+/* Trace-friendly guest: one absolute read, one immediate load, one absolute
+   write, then an endless jump. At flat5 the grants are 0, 5, 10, ... so the
+   first ten accesses through the watched write are deterministic. */
+static const uint8_t trace_program[] = {
+    0xADu, 0x00u, 0x04u, /* LDA $0400: fetch, operand, operand, read */
+    0xA9u, 0x5Au,        /* LDA #$5A: fetch, operand */
+    0x8Du, 0x00u, 0x04u, /* STA $0400: fetch, operand, operand, write */
+    0x4Cu, 0x00u, 0x02u  /* JMP $0200 */
+};
+
 static void make_bll_header(uint8_t *object, size_t len, uint16_t load_addr);
 static lynx_status load_bll_at(lynx_machine *m, const uint8_t *payload, size_t payload_len,
                                uint32_t load_addr);
@@ -2071,6 +2081,79 @@ static void case_watch_post_write(void)
     CHECK_EQ_U64(event.value, 0x5Au);
     CHECK_EQ_U64(event.hit_tick, 25u);
     CHECK_EQ_U64(event.return_tick, 26u);
+    lynx_machine_deinit(m);
+}
+
+static void case_trace_tracer(void)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        return;
+    }
+    static lynx_trace_record ring[64];
+    memset(ring, 0xA5, sizeof ring);
+    CHECK_EQ_U64(lynx_trace_configure(m, ring, 64u), LYNX_OK);
+    CHECK_EQ_U64(load_bll_at(m, trace_program, sizeof trace_program, 0x0200u), LYNX_OK);
+
+    lynx_trace_state status;
+    memset(&status, 0xA5, sizeof status);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.armed, 1u);
+    CHECK_EQ_U64(status.capacity, 64u);
+    CHECK_EQ_U64(status.queued, 0u);
+    CHECK_EQ_U64(status.total_written, 0u);
+
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 50u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_BUDGET);
+    CHECK_EQ_U64(consumed, 50u);
+
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.armed, 1u);
+    CHECK_EQ_U64(status.queued, 10u);
+    CHECK_EQ_U64(status.total_written, 10u);
+    CHECK_EQ_U64(status.total_drained, 0u);
+    CHECK_EQ_U64(status.overwritten, 0u);
+
+    /* Record 0 is the opcode fetch, record 3 the data read, record 9 the write. */
+    CHECK_EQ_U64(ring[0].tick, 0u);
+    CHECK_EQ_U64(ring[0].addr, 0x0200u);
+    CHECK_EQ_HEX(ring[0].value, 0xADu);
+    CHECK_EQ_U64(ring[0].kind, LYNX_TRACE_KIND_CPU_FETCH);
+    CHECK_EQ_U64(ring[0].flags, 0u);
+    CHECK_EQ_U64(ring[1].tick, 5u);
+    CHECK_EQ_U64(ring[1].kind, LYNX_TRACE_KIND_CPU_FETCH);
+    CHECK_EQ_U64(ring[3].tick, 15u);
+    CHECK_EQ_U64(ring[3].addr, 0x0400u);
+    CHECK_EQ_U64(ring[3].kind, LYNX_TRACE_KIND_BUS_READ);
+    CHECK_EQ_U64(ring[9].tick, 45u);
+    CHECK_EQ_U64(ring[9].addr, 0x0400u);
+    CHECK_EQ_HEX(ring[9].value, 0x5Au);
+    CHECK_EQ_U64(ring[9].kind, LYNX_TRACE_KIND_BUS_WRITE);
+
+    /* Drain oldest first into a separate span; the ring empties. */
+    static lynx_trace_record drained[16];
+    memset(drained, 0xA5, sizeof drained);
+    size_t count = 999u;
+    CHECK_EQ_U64(lynx_trace_drain(m, drained, 16u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 10u);
+    CHECK_EQ_U64(drained[0].tick, 0u);
+    CHECK_EQ_HEX(drained[0].value, 0xADu);
+    CHECK_EQ_U64(drained[3].kind, LYNX_TRACE_KIND_BUS_READ);
+    CHECK_EQ_U64(drained[9].tick, 45u);
+    CHECK_EQ_U64(drained[9].kind, LYNX_TRACE_KIND_BUS_WRITE);
+    CHECK_EQ_U64(lynx_trace_status(m, &status), LYNX_OK);
+    CHECK_EQ_U64(status.queued, 0u);
+    CHECK_EQ_U64(status.total_drained, 10u);
+    CHECK_EQ_U64(status.total_written, 10u);
+    CHECK_EQ_U64(status.overwritten, 0u);
+
+    count = 999u;
+    CHECK_EQ_U64(lynx_trace_drain(m, drained, 16u, &count), LYNX_OK);
+    CHECK_EQ_U64(count, 0u);
     lynx_machine_deinit(m);
 }
 
@@ -12425,6 +12508,7 @@ static const struct {
     {"watch_controls", case_watch_controls},
     {"watch_independent", case_watch_independent},
     {"watch_post_write", case_watch_post_write},
+    {"trace_tracer", case_trace_tracer},
 };
 
 int main(int argc, char **argv)
