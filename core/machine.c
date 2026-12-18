@@ -2096,8 +2096,11 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
                                         m->cpu.req_kind);
         }
         /* A cart data access is priced through the named parameter and samples
-           at the grant; every other address keeps its existing price. */
-        if (addr == LYNX__CART_RCART0 || addr == LYNX__CART_RCART1) {
+           at the grant. The override follows the decoded route, so a MAPCTL
+           mapping that turns $FCB2/$FCB3 into ordinary RAM keeps the ordinary
+           price and result. */
+        if (lynx__bus_decode(m->mapctl, addr) == LYNX__BUS_ROUTE_SUZY &&
+            lynx__cart_data_available(m, addr)) {
             price.ticks = m->cart.cost_ticks;
             price.sample = 0u;
         }

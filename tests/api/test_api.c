@@ -2214,6 +2214,59 @@ static void case_cart_cost(void)
     lynx_machine_deinit(slow);
     lynx_machine_deinit(fast);
 
+    /* MAPCTL bit 0 maps Suzy space to RAM, so $FCB2 is an ordinary RAM byte.
+       The cart price override follows the decoded route: two cart costs
+       consume identical ticks, the stored byte is ordinary RAM and no cart
+       access is armed. */
+    uint8_t *ram_data = calloc(capacity, 1u);
+    CHECK(ram_data != NULL);
+    if (ram_data != NULL) {
+        static const uint8_t ram_program[] = {
+            0xA9u, 0x01u,             /* LDA #$01 */
+            0x8Du, 0xF9u, 0xFFu,      /* STA $FFF9: Suzy space becomes RAM */
+            0xA9u, 0x5Au,             /* LDA #$5A */
+            0x8Du, 0xB2u, 0xFCu,      /* STA $FCB2: ordinary RAM */
+            0xADu, 0xB2u, 0xFCu,      /* LDA $FCB2: ordinary RAM */
+            0x8Du, 0x00u, 0x04u,      /* STA $0400: the watched store */
+            0x4Cu, 0x00u, 0xFEu       /* JMP $FE00 */
+        };
+        memcpy(ram_data + capacity - LYNX__CART_ROM_WINDOW, ram_program,
+               sizeof ram_program);
+        ram_data[capacity - 4u] = 0x00u;
+        ram_data[capacity - 3u] = 0xFEu;
+        lynx_machine *ram_slow = cart_image_instance(lnx_storage_a, 512u,
+                                                     ram_data, capacity);
+        lynx_machine *ram_fast = cart_image_instance(lnx_storage_b, 512u,
+                                                     ram_data, capacity);
+        free(ram_data);
+        if (ram_slow != NULL && ram_fast != NULL) {
+            CHECK_EQ_U64(lynx__machine_set_cart_cost(ram_slow, 5u), LYNX_OK);
+            CHECK_EQ_U64(lynx__machine_set_cart_cost(ram_fast, 9u), LYNX_OK);
+            CHECK_EQ_U64(lynx_watch_configure(ram_slow, 0x0400u, 1u), LYNX_OK);
+            CHECK_EQ_U64(lynx_watch_configure(ram_fast, 0x0400u, 1u), LYNX_OK);
+            uint64_t ram_slow_consumed = 0u;
+            uint64_t ram_fast_consumed = 0u;
+            stop = LYNX_STOP_BUDGET;
+            CHECK_EQ_U64(lynx_advance(ram_slow, 4000u, &ram_slow_consumed, &stop),
+                         LYNX_OK);
+            CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+            stop = LYNX_STOP_BUDGET;
+            CHECK_EQ_U64(lynx_advance(ram_fast, 4000u, &ram_fast_consumed, &stop),
+                         LYNX_OK);
+            CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+            CHECK_EQ_U64(ram_fast_consumed, ram_slow_consumed);
+            CHECK_EQ_HEX(ram_slow->ram[0x0400u], 0x5Au);
+            CHECK_EQ_U64(ram_slow->cart.counter, 0u);
+            CHECK_EQ_U64(ram_slow->cart.read_pending, 0u);
+            CHECK_EQ_U64(ram_slow->cart.blind_write, 0u);
+            lynx_machine_deinit(ram_slow);
+            lynx_machine_deinit(ram_fast);
+        } else {
+            if (ram_slow != NULL) lynx_machine_deinit(ram_slow);
+            if (ram_fast != NULL) lynx_machine_deinit(ram_fast);
+        }
+    }
+
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.cart_cost\n",
            check_failures == failures_before ? "ok" : "not ok");
