@@ -11,9 +11,11 @@
 # under a temporary directory outside the repository.
 #
 # With the optional `order` mode, the exact ordered step list of check.sh is a
-# contract: the cheap claims and manifests checks run before the long build, and
-# their run_* bodies name their scripts. `order_self_test` plants each mutation
-# of that contract and requires its named failure. Only that mode's cases run.
+# contract: the cheap claims and manifests checks run before the long build, the
+# gate steps keep their commands (a bare name does not pin what a step runs), and
+# the run_* bodies invoke their scripts on a live line rather than mentioning
+# them in a comment. `order_self_test` plants each mutation of that contract and
+# requires its named failure. Only that mode's cases run.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -45,8 +47,10 @@ ok() {
 }
 
 # check_order DIR: the ordered step list of DIR/scripts/check.sh is exactly the
-# contract below, and the two early checks' bodies name their scripts. A dropped
-# or moved step, a swapped pair or a gutted body fails at its named message.
+# contract below, each gate step keeps its exact command, and the two early
+# checks' bodies invoke their scripts. A dropped or moved step, a swapped pair,
+# a step whose command was replaced (for example `step ratchet true`), a gutted
+# body or a comment that only mentions the script fails at its named message.
 check_order() {
   order_dir=$1
   order_expected='identities public-index notices claims manifests ratchet pins cc65 probe cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
@@ -56,7 +60,26 @@ check_order() {
     echo "check_controls: order: step list differs" >&2
     return 1
   fi
-  order_claims=$(sed -n '/^run_claims() {/,/^}/p' "$order_dir/scripts/check.sh")
+  # The step name alone does not pin what the step runs: `step ratchet true`
+  # keeps the name and silently disables the gate. Require the exact command of
+  # every step whose loss would otherwise pass unnoticed.
+  for order_step_line in \
+    'step claims run_claims' \
+    'step manifests run_manifests' \
+    'step ratchet sh scripts/check-gate-ratchet.sh' \
+    'step shellcheck run_shellcheck' \
+    'step workflow run_workflow' \
+    'step artifacts run_artifacts' \
+    'step history run_history'; do
+    if ! grep -qxF -- "$order_step_line" "$order_dir/scripts/check.sh"; then
+      echo "check_controls: order: step command differs: $order_step_line" >&2
+      return 1
+    fi
+  done
+  # Strip comment lines before matching: a comment that names the script does
+  # not run it.
+  order_claims=$(sed -n '/^run_claims() {/,/^}/p' "$order_dir/scripts/check.sh" |
+    sed '/^[[:space:]]*#/d')
   case $order_claims in
     *scripts/check-claims.sh*) ;;
     *)
@@ -64,7 +87,8 @@ check_order() {
       return 1
       ;;
   esac
-  order_manifests=$(sed -n '/^run_manifests() {/,/^}/p' "$order_dir/scripts/check.sh")
+  order_manifests=$(sed -n '/^run_manifests() {/,/^}/p' "$order_dir/scripts/check.sh" |
+    sed '/^[[:space:]]*#/d')
   case $order_manifests in
     *scripts/check-manifests.sh*) ;;
     *)
@@ -134,6 +158,15 @@ check_order_self_test() {
   run_case gut_claims "$order_case_dir" 1 '' \
     'check_controls: order: run_claims does not name scripts/check-claims.sh'
 
+  order_case "$selftest_source" comment_claims
+  awk '
+    /^run_claims\(\) \{/ { print "run_claims() {"; print "  # scripts/check-claims.sh"; print "  :"; print "}"; skip = 1; next }
+    skip && /^\}/ { skip = 0; next }
+    !skip { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case comment_claims "$order_case_dir" 1 '' \
+    'check_controls: order: run_claims does not name scripts/check-claims.sh'
+
   order_case "$selftest_source" swap_steps
   awk '
     $0 == "step claims run_claims" { held = $0; next }
@@ -160,6 +193,16 @@ check_order_self_test() {
   ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
   run_case gut_manifests "$order_case_dir" 1 '' \
     'check_controls: order: run_manifests does not name scripts/check-manifests.sh'
+
+  # The name stays; only the command changes. The ordered list still matches, so
+  # only the command contract can catch a disabled gate.
+  order_case "$selftest_source" change_ratchet_command
+  awk '
+    $0 == "step ratchet sh scripts/check-gate-ratchet.sh" { print "step ratchet true"; next }
+    { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case change_ratchet_command "$order_case_dir" 1 '' \
+    'check_controls: order: step command differs: step ratchet sh scripts/check-gate-ratchet.sh'
 
   order_case "$selftest_source" unchanged
   run_case unchanged "$order_case_dir" 0 'check_controls: order: ok' ''
