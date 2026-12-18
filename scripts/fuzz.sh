@@ -9,6 +9,8 @@
 #
 # Set LYNX_FUZZ_CC to a Clang whose libFuzzer runtime is installed when the
 # default `clang` on PATH has none (common for Apple's command-line Clang).
+# Set LYNX_FUZZ_SANITIZERS to lower the instrumentation set on a host whose
+# compiler-rt AddressSanitizer cannot initialise; docs/fuzzing.md records why.
 set -eu
 
 cd "$(dirname "$0")/.."
