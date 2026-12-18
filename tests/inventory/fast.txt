@@ -87,6 +87,7 @@ audio.fault.ring_return	audio
 audio.fault.snapshot_phase	audio
 audio.fault.stereo_left	audio
 audio.fault.stereo_right	audio
+audio.fault.volume_table	audio
 audio.integrator	audio
 audio.lfsr	audio
 audio.links	audio
@@ -100,6 +101,7 @@ audio.span_alias	audio
 audio.span_refusal	audio
 audio.stereo	audio
 audio.stops	audio
+audio.volume_sweep	audio
 consumer.av_benchmark	consumer
 consumer.av_benchmark_controls	consumer
 consumer.av_benchmark_plain	consumer
