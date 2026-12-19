@@ -148,6 +148,7 @@ consumer.frame_publication_controls	consumer
 consumer.frame_replay	consumer
 consumer.frame_response_controls	consumer
 consumer.frame_tracer	consumer
+consumer.path_benchmark	consumer
 consumer.public_api	consumer
 consumer.refusal_controls	consumer
 consumer.replay_controls	consumer

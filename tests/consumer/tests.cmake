@@ -17,6 +17,17 @@ lynx_sanitize(lynx-consume-test)
 set_target_properties(lynx-consume-test PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/tests)
 
+# The Phase 17 non-gating throughput baseline. It links the uninstrumented
+# lynx_core_plain twin and is never sanitized, so every printed rate describes
+# the shipped -O2 core rather than an ASan/UBSan-instrumented build. The check
+# and release presets differ only in this driver's own CMAKE_BUILD_TYPE flags.
+add_executable(lynx-path-benchmark ${CMAKE_CURRENT_LIST_DIR}/path_benchmark.c)
+target_link_libraries(lynx-path-benchmark PRIVATE lynx_core_plain)
+target_compile_definitions(lynx-path-benchmark PRIVATE _POSIX_C_SOURCE=200809L)
+lynx_warnings(lynx-path-benchmark)
+set_target_properties(lynx-path-benchmark PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/consumer)
+
 function(lynx_consumer_test name scenario profile timeout)
   set(work "${LYNX_SCRATCH_DIR}/consumer/${name}")
   lynx_add_test(NAME ${name}
@@ -71,6 +82,16 @@ lynx_av_test(consumer.av_benchmark_plain 720)
 lynx_av_test(consumer.av_benchmark_controls 720)
 lynx_av_test(consumer.av_response_controls 240)
 lynx_av_test(consumer.av_restore 180)
+
+# Five fresh runs over the Phase 17 paths. The fixture paths are the pinned
+# check shim-fixtures outputs; a missing one is a named failure in the
+# benchmark, never a skip. No rate is asserted and no comparison against a
+# previous run exists.
+lynx_add_test(NAME consumer.path_benchmark
+  COMMAND lynx-path-benchmark
+    ${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx
+    ${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx
+  LABELS consumer TIMEOUT 720)
 function(lynx_frame_test name scenario timeout)
   lynx_add_test(NAME ${name}
     COMMAND ${CMAKE_COMMAND}
