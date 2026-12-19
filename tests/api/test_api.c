@@ -2925,17 +2925,20 @@ static void drive_block(lynx_machine *m, uint8_t block)
    distinct at the sampled offsets. The offset term's high byte times 101
    distinguishes offsets that are page0/2 apart: the * 29 term alone is
    periodic with page0/2 for every supported page size, so the size/2 probe
-   would otherwise alias offset 0. The bank-index term (absolute /
-   capacity0) * 101u keeps bank 1 from aliasing bank 0 at the same page and
-   offset; it is zero throughout bank 0, so it does not disturb the page
-   bijection. */
+   would otherwise alias offset 0. The bank-index term is multiplied by
+   (101 + the offset's high byte) rather than a constant: a constant could
+   always be absorbed by some bank-0 page shift, but a term that varies with
+   the offset cannot, so a bank-1 byte differs from every bank-0 page at the
+   same offset. It is zero throughout bank 0, so it does not disturb the
+   page bijection. */
 static uint8_t bank_pattern(uint32_t absolute, uint16_t page0)
 {
     const uint32_t capacity0 = (uint32_t)page0 * 256u;
     return (uint8_t)((((absolute / page0) * 73u) +
                       ((absolute % page0) * 29u) +
                       (((absolute % page0) >> 8) * 101u) +
-                      ((absolute / capacity0) * 101u) + 11u) & 0xFFu);
+                      ((absolute / capacity0) *
+                       (101u + ((absolute % page0) >> 8))) + 11u) & 0xFFu);
 }
 
 /* Builds a full-capacity .lnx with every data byte from bank_pattern and the
@@ -3144,6 +3147,33 @@ static void case_cart_bank1_compose(void)
                 tick++;
             }
         }
+        /* The bank-1 bytes must be distinct from every bank-0 page at the
+           same offsets. A contrived bug that read bank 1 from a bank-0 page
+           shift would then produce a different byte and fail the composition
+           check above. */
+        bool distinct_ok = true;
+        for (size_t b = 0u; b < sizeof blocks / sizeof blocks[0]; b++) {
+            uint32_t bank1_signature = 0u;
+            for (size_t o = 0u; o < sizeof offsets / sizeof offsets[0]; o++) {
+                const uint32_t absolute = expected_bank_address(
+                    true, blocks[b], offsets[o], page0, page1, capacity0);
+                bank1_signature = (bank1_signature << 8) |
+                                  (uint32_t)bank_pattern(absolute, page0);
+            }
+            for (uint32_t page = 0u; page < 256u; page++) {
+                uint32_t bank0_signature = 0u;
+                for (size_t o = 0u; o < sizeof offsets / sizeof offsets[0]; o++) {
+                    const uint32_t absolute = expected_bank_address(
+                        false, (uint8_t)page, offsets[o], page0, page1, capacity0);
+                    bank0_signature = (bank0_signature << 8) |
+                                      (uint32_t)bank_pattern(absolute, page0);
+                }
+                if (bank1_signature == bank0_signature) {
+                    distinct_ok = false;
+                }
+            }
+        }
+        CHECK_NAMED(distinct_ok, "cart.fault.bank1-distinct-from-bank0");
         lynx_machine_deinit(m);
     }
     free(image);
@@ -3251,7 +3281,7 @@ static void render_sha256_hex(const uint8_t digest[32], char out[65])
 static const char BANK_128K_SHA256[] = "662d28cd93de2db5881b11a4ebe42241254307f0413c1c9474ee66157d906d31";
 static const char BANK_256K_SHA256[] = "262ed475041d37682c6046068452b2b678792964f2795f7305afd9c713f73ef3";
 static const char BANK_512K_SHA256[] = "34b96deb46c6ad510e93b46aff4b438b5fb02779ff1e49cc97afefd12858454e";
-static const char BANK_CS1_SHA256[] = "249090faaf1ee922c6f3cc748f7a1ea6ac0a69da44e65beb1ef947536cf20554";
+static const char BANK_CS1_SHA256[] = "31b59f11fb565560818fb8465e13ebe91aca6413085e730779b062f7d9483fb9";
 static const char BANK_1MB_REFUSED_SHA256[] = "aef298cb2ce5a8cbd417d5e9de0fd4cc24c74f3598532aa7b7e1d2ddba1ed663";
 
 /* Regenerates the five synthetic banking fixtures and pins each whole-image

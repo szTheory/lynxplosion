@@ -1,6 +1,6 @@
 claim = Bank 1 selected by RCART1 and the absent-CS1 open-bus policy are a synthetic software model (R), not hardware accuracy
 profile = none
-content_sha256 = 249090faaf1ee922c6f3cc748f7a1ea6ac0a69da44e65beb1ef947536cf20554
+content_sha256 = 31b59f11fb565560818fb8465e13ebe91aca6413085e730779b062f7d9483fb9
 startup_tier = cart
 evidence_tier = R
 inventory_sha256 = 6cf94931a03a28f24af61d9ae8ce3688a88b1faeeb274f17f0755c5a9086eb9e
