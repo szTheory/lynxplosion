@@ -53,7 +53,7 @@ ok() {
 # body or a comment that only mentions the script fails at its named message.
 check_order() {
   order_dir=$1
-  order_expected='identities public-index notices claims manifests ratchet pins cc65 probe cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
+  order_expected='identities public-index notices claims manifests ratchet pins cc65 probe shim-fixtures cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
   order_actual=$(awk '$1 == "step" { print $2 }' "$order_dir/scripts/check.sh" | tr '\n' ' ')
   order_actual=${order_actual% }
   if [ "$order_actual" != "$order_expected" ]; then

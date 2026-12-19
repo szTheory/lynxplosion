@@ -14,6 +14,10 @@
 #define BUNDLE_STATE_LEN 32u
 #define BUNDLE_HEX_PER_LINE 32u
 #define BUNDLE_MAX_CONTENT (1u << 20)
+/* The largest accepted .lnx object: the 64-byte container header plus the
+   512 KiB cartridge image bound. The reader caps there and lets the core
+   validate the container. */
+#define BUNDLE_LNX_MAX (64u + 524288u)
 #define BUNDLE_MAX_NAME 16u
 #define BUNDLE_MANIFEST_CAP 1024u
 #define BUNDLE_DIGESTS_CAP 512u
@@ -167,12 +171,28 @@ static const char *policy_text(uint32_t v)
 
 static const char *content_format_text(uint32_t v)
 {
-    return v == LYNX_CONTENT_BS93 ? "bs93" : NULL;
+    switch (v) {
+    case LYNX_CONTENT_BS93:
+        return "bs93";
+    case LYNX_CONTENT_LNX:
+        return "lnx";
+    default:
+        return NULL;
+    }
 }
 
 static const char *startup_text(uint32_t v)
 {
-    return v == LYNX_STARTUP_A ? "A" : NULL;
+    switch (v) {
+    case LYNX_STARTUP_A:
+        return "A";
+    case LYNX_STARTUP_CART:
+        return "cart";
+    case LYNX_STARTUP_SHIM:
+        return "shim";
+    default:
+        return NULL;
+    }
 }
 
 static const char *stop_text(lynx_stop_reason v)
@@ -497,6 +517,41 @@ int bundle_read_bll(const char *path, uint8_t **bytes, size_t *len)
         failed = 1;
     }
     if (!failed && n != 0u && n <= UINT16_MAX) {
+        *bytes = out;
+        *len = n;
+        return 0;
+    }
+    free(out);
+    return 1;
+}
+
+int bundle_read_lnx(const char *path, uint8_t **bytes, size_t *len)
+{
+    FILE *f;
+    uint8_t *out;
+    size_t n;
+    int failed;
+
+    if (path == NULL || bytes == NULL || len == NULL) {
+        return 1;
+    }
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        return 1;
+    }
+    /* One byte beyond the .lnx limit detects an oversized file without ever
+       growing memory according to an untrusted file. */
+    out = malloc((size_t)BUNDLE_LNX_MAX + 1u);
+    if (out == NULL) {
+        fclose(f);
+        return 1;
+    }
+    n = fread(out, 1u, (size_t)BUNDLE_LNX_MAX + 1u, f);
+    failed = ferror(f);
+    if (fclose(f) != 0) {
+        failed = 1;
+    }
+    if (!failed && n != 0u && n <= (size_t)BUNDLE_LNX_MAX) {
         *bytes = out;
         *len = n;
         return 0;

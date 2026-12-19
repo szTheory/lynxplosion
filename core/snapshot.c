@@ -1095,6 +1095,10 @@ static void audio_snapshot_write(uint8_t *out, const lynx__audio_state *audio)
         record[9] = (uint8_t)channel->integrator;
     }
     out[40] = audio->stereo_disable;
+    /* MPAN occupies the last byte of the former 114..117 reserved group. A
+       pre-MPAN snapshot carries zero there, which is the reset value, so no
+       format bump is needed and every existing snapshot restores unchanged. */
+    out[117] = audio->mpan;
     out[41] = audio->ring_cursor;
     memcpy(out + 42, audio->ring_debt, sizeof audio->ring_debt);
     put_u32(out + 106, audio->ring_debt_high);
@@ -1265,6 +1269,7 @@ static void audio_snapshot_read(lynx__audio_state *audio, const uint8_t *in)
         channel->integrator = decode_i8(record[9]);
     }
     audio->stereo_disable = in[40];
+    audio->mpan = in[117];
     audio->ring_cursor = in[41];
     memcpy(audio->ring_debt, in + 42, sizeof audio->ring_debt);
     audio->ring_debt_high = get_u32(in + 106);
@@ -1295,7 +1300,7 @@ static int audio_state_valid(const lynx__audio_state *audio, const uint8_t *raw,
         audio->same_tick_sample_cursor > 1u || audio->event_cursor_valid > 1u ||
         audio->ring_defer_valid > 1u ||
         audio->event_sequence > LYNX__AUDIO_MAX_EVENTS_PER_TICK ||
-        !bytes_zero(raw + 114, 4u) || !bytes_zero(raw + 154, 6u)) return 0;
+        !bytes_zero(raw + 114, 3u) || !bytes_zero(raw + 154, 6u)) return 0;
     for (size_t i = 0u; i < LYNX__AUDIO_CHANNEL_COUNT; i++) {
         const lynx__audio_channel *channel = &audio->channels[i];
         if (channel->shift > 0x0FFFu || (channel->control_b & 0xF0u) != 0u) {

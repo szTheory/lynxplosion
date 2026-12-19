@@ -868,10 +868,10 @@ lynx__work_status lynx__timer_audio_write(lynx__timer_bank *bank,
     }
     const bool old_debt_remains = ring_has_debt(&next_audio);
 
-    if ((addr >= 0xFD20u && addr <= 0xFD3Fu) || addr == 0xFD50u) {
-        const uint8_t channel = addr == 0xFD50u ? UINT8_MAX :
+    if ((addr >= 0xFD20u && addr <= 0xFD3Fu) || addr == 0xFD44u || addr == 0xFD50u) {
+        const uint8_t channel = (addr == 0xFD44u || addr == 0xFD50u) ? UINT8_MAX :
                                 (uint8_t)((addr - 0xFD20u) / 8u);
-        const uint8_t reg = addr == 0xFD50u ? UINT8_MAX :
+        const uint8_t reg = (addr == 0xFD44u || addr == 0xFD50u) ? UINT8_MAX :
                             (uint8_t)((addr - 0xFD20u) % 8u);
         const bool forced_borrow = channel != UINT8_MAX && reg == 7u &&
                                    (value & 0x02u) != 0u &&

@@ -308,12 +308,13 @@ uint64_t lynx__audio_advance_sample_phase_before(lynx__audio_state *audio,
 
 bool lynx__audio_available(uint16_t addr)
 {
-    return (addr >= 0xFD20u && addr <= 0xFD3Fu) || addr == 0xFD50u;
+    return (addr >= 0xFD20u && addr <= 0xFD3Fu) || addr == 0xFD44u || addr == 0xFD50u;
 }
 
 uint8_t lynx__audio_peek(const lynx__audio_state *audio, uint16_t addr)
 {
     if (audio == NULL) return 0u;
+    if (addr == 0xFD44u) return audio->mpan;
     if (addr == 0xFD50u) return audio->stereo_disable;
     uint8_t index = 0u;
     uint8_t reg = 0u;
@@ -337,6 +338,10 @@ bool lynx__audio_write(lynx__audio_state *audio, uint16_t addr, uint8_t value,
                        uint64_t tick, lynx__audio_event_sink *sink)
 {
     if (audio == NULL) return false;
+    if (addr == 0xFD44u) {
+        audio->mpan = value;
+        return true;
+    }
     if (addr == 0xFD50u) {
         audio->stereo_disable = value;
         return true;

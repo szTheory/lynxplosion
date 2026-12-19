@@ -186,6 +186,7 @@ det.manifest_fields.self_test	det
 det.profile_agreement	det
 det.sensitivity	det
 det.sensitivity_state	det
+det.shim_lynx1	det
 det.suzy_paths	det
 det.suzy_sensitivity	det
 det.timer_paths	det
@@ -344,6 +345,8 @@ timer_evidence.matrix	timer
 timer_evidence.tracer	timer
 toolchain.probe	toolchain
 toolchain.probe.self_test	toolchain
+toolchain.shim_cart	toolchain
+toolchain.shim_cart.self_test	toolchain
 toolchain.shim_image	toolchain
 toolchain.shim_image.self_test	toolchain
 video.fault.dma_cost_zero	api

@@ -178,3 +178,20 @@ lynx_add_test(NAME det.manifest_fields.self_test
   COMMAND ${LYNX_SH} ${CMAKE_CURRENT_LIST_DIR}/manifest_controls.sh
     ${LYNX_SCRATCH_DIR}/det/manifest_controls
   LABELS det TIMEOUT 30)
+
+# The project-authored cc65 cartridge booted through the shim, as two fresh
+# runner processes per profile. The .lnx is built by the shim-fixtures step of
+# scripts/check.sh and its SHA-256 must equal the shim-cart manifest.
+set(LYNX_SHIM_CART_CONTENT ${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx)
+set(LYNX_SHIM_CART_MANIFEST ${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-cart.manifest)
+lynx_add_test(NAME det.shim_lynx1
+  COMMAND ${CMAKE_COMMAND}
+    -DRUNNER=$<TARGET_FILE:lynx-run>
+    -DCONTENT=${LYNX_SHIM_CART_CONTENT}
+    -DMANIFEST=${LYNX_SHIM_CART_MANIFEST}
+    -DPROFILE=lynx1
+    -DSH=${LYNX_SH}
+    -DVALIDATE=${PROJECT_SOURCE_DIR}/scripts/validate-kv.sh
+    -DWORK=${LYNX_SCRATCH_DIR}/det/shim_lynx1
+    -P ${CMAKE_CURRENT_LIST_DIR}/shim.cmake
+  LABELS det TIMEOUT 60)

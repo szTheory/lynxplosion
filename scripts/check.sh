@@ -320,6 +320,16 @@ run_workflow() {
   cmake --workflow --preset check
 }
 
+# The project-authored shim image and the project-authored cc65 cartridge
+# fixture are reproducible from the pinned tools: the shim header and manifest
+# are checked, and the cartridge is built into build/toolchain/shim-cart.lnx
+# with its SHA-256 printed (scripts/build-shim-image.sh,
+# scripts/build-shim-cart.sh). The shim-cart manifest gate compares the SHA.
+run_shim_fixtures() {
+  sh scripts/build-shim-image.sh --check --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
+  sh scripts/build-shim-cart.sh --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
+}
+
 # Assembles the two CPU fixture programs with the pinned ca65/ld65 and the
 # committed linker config. The compare against the committed hex runs in the
 # fixtures.cpu_asm gate (tests/cmake/cpu_fixtures.cmake); this step only builds
@@ -476,6 +486,7 @@ step ratchet sh scripts/check-gate-ratchet.sh
 step pins run_pins
 step cc65 run_cc65
 step probe run_probe
+step shim-fixtures run_shim_fixtures
 step cpu-fixtures run_cpu_fixtures
 step diagnostic-fixtures run_diagnostic_fixtures
 

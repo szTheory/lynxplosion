@@ -212,3 +212,32 @@ lynx_add_test(NAME toolchain.shim_image.self_test
     "-DREGEX=differs from the assembled image"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS toolchain TIMEOUT 60)
+
+# The project-authored cc65 cartridge built by the pinned cl65 (the
+# shim-fixtures step of scripts/check.sh) has the SHA-256 its manifest records.
+# The self-test points the same script at a manifest copy whose identity is 64
+# zeros and requires the mismatch message.
+lynx_add_test(NAME toolchain.shim_cart
+  COMMAND ${CMAKE_COMMAND}
+    -DLNX=${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx
+    -DMANIFEST=${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-cart.manifest
+    -P ${LYNX_TEST_SCRIPTS}/toolchain_shim_cart.cmake
+  LABELS toolchain TIMEOUT 30)
+
+set(lynx_shim_cart_wrong ${LYNX_SCRATCH_DIR}/gates/toolchain_shim_cart)
+file(REMOVE_RECURSE ${lynx_shim_cart_wrong})
+file(READ ${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-cart.manifest lynx_shim_cart_text)
+string(REGEX REPLACE "(^|\n)sha256 = [0-9a-f]+" "\\1sha256 = 0000000000000000000000000000000000000000000000000000000000000000"
+  lynx_shim_cart_text "${lynx_shim_cart_text}")
+file(WRITE ${lynx_shim_cart_wrong}/shim-cart.manifest "${lynx_shim_cart_text}")
+set(lynx_shim_cart_cmd
+  ${CMAKE_COMMAND}
+    -DLNX=${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx
+    -DMANIFEST=${lynx_shim_cart_wrong}/shim-cart.manifest
+    -P ${LYNX_TEST_SCRIPTS}/toolchain_shim_cart.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_shim_cart_cmd "${lynx_shim_cart_cmd}")
+lynx_add_test(NAME toolchain.shim_cart.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_shim_cart_cmd}" -DCODE=1
+    "-DREGEX=differs from"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS toolchain TIMEOUT 30)

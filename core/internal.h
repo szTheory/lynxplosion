@@ -249,6 +249,10 @@ typedef struct lynx__audio_channel {
 typedef struct lynx__audio_state {
     lynx__audio_channel channels[LYNX__AUDIO_CHANNEL_COUNT];
     uint8_t stereo_disable;
+    /* MPAN ($FD44): the stereo multiplexer panning byte the pinned cc65
+       runtime writes during its Mikey init. It is mixer configuration, stored
+       and snapshotted so a guest write is never silently dropped. */
+    uint8_t mpan;
     uint8_t ring_cursor;
     uint64_t ring_debt[LYNX__AUDIO_RING_NODE_COUNT];
     uint32_t ring_debt_high;
