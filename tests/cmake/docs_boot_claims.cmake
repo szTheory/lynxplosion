@@ -40,8 +40,10 @@ endif()
 
 # 1. A boot-ROM term must share its clause with a whole-word negation marker.
 # The clause boundary is `;`, `.` or `:`: a negation elsewhere on the line (for
-# example after a semicolon) does not negate this claim.
-set(boot_terms "boot rom" "boot-rom" "bootrom" "$ff80" "ff80")
+# example after a semicolon) does not negate this claim. The $FF80 reset-vector
+# address is matched as a standalone token, so a hash that ends in ff80 is not
+# a boot-ROM claim.
+set(boot_terms "boot rom" "boot-rom" "bootrom" "ff80")
 foreach(file IN LISTS scan_files)
   file(RELATIVE_PATH rel "${ROOT}" "${file}")
   file(STRINGS "${file}" lines)
@@ -54,8 +56,12 @@ foreach(file IN LISTS scan_files)
     foreach(clause IN LISTS clause_list)
       set(has_term FALSE)
       foreach(term IN LISTS boot_terms)
-        string(FIND "${clause}" "${term}" pos)
-        if(NOT pos EQUAL -1)
+        if(term STREQUAL "ff80")
+          string(REGEX MATCH "(^|[^a-z0-9_])ff80([^a-z0-9_]|$)" hit "${clause}")
+        else()
+          string(REGEX MATCH "(^|[^a-z0-9])${term}([^a-z0-9]|$)" hit "${clause}")
+        endif()
+        if(NOT hit STREQUAL "")
           set(has_term TRUE)
         endif()
       endforeach()

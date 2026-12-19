@@ -151,6 +151,8 @@ lynx_add_test(NAME docs.suzy_drift.self_test
 # must catch: a positive boot-ROM sentence that also contains the word
 # substitute, two clause-scoped bypasses (a marker that describes the boundary
 # and a negation in a later clause), the removed label and a rights-clean claim.
+# A 64-hex digest ending in ff80 is planted first and must not be flagged, so a
+# false finding there would displace the anchored first match.
 # It requires all findings, in the order reported.
 lynx_add_test(NAME docs.boot_claims
   COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
@@ -170,8 +172,12 @@ foreach(lynx_boot_rel IN LISTS lynx_boot_docs ITEMS
 endforeach()
 
 file(READ ${lynx_boot_fixture}/docs/shim-boot.md lynx_boot_before)
+# A 64-hex digest that ends in ff80 must not be read as the $FF80 address. It
+# is planted first, so a false finding would displace the anchored first match.
+string(REPEAT "a" 60 lynx_boot_hash)
+set(lynx_boot_hash "${lynx_boot_hash}ff80")
 set(lynx_boot_after
-  "${lynx_boot_before}\nThe shim boots the cart through the boot ROM via the substitute loader.\nThe boot ROM is closed.\nThe shim boots the cart through the boot ROM; it does not use HLE.\n")
+  "${lynx_boot_before}\ncontent_sha256 = ${lynx_boot_hash}\nThe shim boots the cart through the boot ROM via the substitute loader.\nThe boot ROM is closed.\nThe shim boots the cart through the boot ROM; it does not use HLE.\n")
 if(lynx_boot_after STREQUAL lynx_boot_before)
   message(FATAL_ERROR "docs.boot_claims.self_test: planting a positive boot-ROM sentence changed nothing")
 endif()
