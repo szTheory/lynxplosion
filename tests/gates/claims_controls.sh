@@ -63,7 +63,7 @@ write_claim() {
     printf 'startup_tier = A\n'
     printf 'evidence_tier = R\n'
     printf 'inventory_sha256 = %s\n' "$2"
-    printf 'evidence = control.evidence\n'
+    printf 'evidence = a.one\n'
   } >"$1"
 }
 
@@ -77,7 +77,7 @@ write_shim_claim() {
     printf 'boot_path = shim\n'
     printf 'evidence_tier = R\n'
     printf 'inventory_sha256 = %s\n' "$2"
-    printf 'evidence = control.evidence\n'
+    printf 'evidence = a.one\n'
   } >"$1"
 }
 
@@ -150,6 +150,19 @@ reject duplicate_key "$t" 'duplicate key'
 make_tree "$t"
 sed 's/^evidence = .*$/evidence = /' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
 reject empty_value "$t" 'empty value'
+
+# --- the evidence binding --------------------------------------------------
+# A token must name an inventory test or an existing bundle file under the root.
+make_tree "$t"
+sed 's/^evidence = .*$/evidence = a.one missing.test/' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
+reject evidence_unknown "$t" 'check-claims: good.claim: evidence missing.test names no test in tests/inventory/fast.txt and no file under the root'
+
+make_tree "$t"
+mkdir -p "$t/tests/golden"
+: >"$t/tests/golden/bundle.digest"
+sed 's|^evidence = .*$|evidence = tests/golden/bundle.digest|' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
+grep -q '^evidence = tests/golden/bundle.digest$' "$t/docs/claims/good.claim" || fail evidence_bundle_file "the evidence rewrite changed nothing"
+accept evidence_bundle_file "$t"
 
 make_tree "$t"
 grep -v '^inventory_sha256 = ' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"

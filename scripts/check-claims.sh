@@ -20,12 +20,15 @@
 #   - profile is one of ALLOWED_PROFILES (default "none lynx1 lynx2");
 #   - inventory_sha256 equals the SHA-256 of ROOT/tests/inventory/fast.txt, computed
 #     over its exact bytes, so a change to the inventory (a test added or removed,
-#     or the order or format touched) makes every existing claim stale.
+#     or the order or format touched) makes every existing claim stale;
+#   - every token in evidence names a test in that inventory or an existing file
+#     under ROOT, so a claim cannot cite evidence that does not exist.
 # Findings are printed as "check-claims: <file>: ..." on standard error.
 # Exit status: 0 clean, 1 findings, 2 usage error.
 #
-# Fault prevented: a claim that no longer describes its evidence inventory or
-# omits the specific profile that produced the observation.
+# Fault prevented: a claim that no longer describes its evidence inventory,
+# omits the specific profile that produced the observation, or cites a test or
+# bundle file that does not exist.
 LC_ALL=C
 export LC_ALL
 
@@ -169,5 +172,19 @@ for claim in "$claims_dir"/*.claim; do
     printf 'check-claims: %s: inventory_sha256 is stale (re-run the evidence and update inventory_sha256; sh scripts/check-claims.sh --inventory-sha256 prints the current value)\n' "$name" >&2
     status=1
   fi
+  # Every evidence token must name a test in the inventory or an existing bundle
+  # file under ROOT. A token is split on whitespace; the inventory row format is
+  # "name<TAB>labels", so the name must lead the row.
+  claimed_evidence=$(awk 'index($0, "evidence = ") == 1 { print substr($0, 12) }' "$claim")
+  for token in $claimed_evidence; do
+    if awk -v name="$token" 'index($0, name "\t") == 1 { found = 1 } END { exit !found }' "$inventory"; then
+      continue
+    fi
+    if [ -f "$root/$token" ]; then
+      continue
+    fi
+    printf 'check-claims: %s: evidence %s names no test in tests/inventory/fast.txt and no file under the root\n' "$name" "$token" >&2
+    status=1
+  done
 done
 exit "$status"
