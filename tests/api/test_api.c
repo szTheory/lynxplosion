@@ -1926,6 +1926,82 @@ static void case_lnx_shim_refusal(void)
     const size_t base_len = 64u + 530u;
     CHECK_EQ_U64(lynx_load_lnx_shim(m, base, base_len), LYNX_OK);
 
+    /* The shim entry point duplicates the plain loader's argument, state,
+       range, container and size checks. Each refusal must leave the loaded
+       baseline byte-identical. */
+    CHECK_EQ_U64(lynx_load_lnx_shim(NULL, base, base_len), LYNX_ERR_ARGUMENT);
+    expect_shim_refusal(m, NULL, base_len, LYNX_ERR_ARGUMENT);
+    expect_shim_refusal(m, base, 0u, LYNX_ERR_ARGUMENT);
+
+    CHECK_EQ_U64(lynx_load_lnx_shim((lynx_machine *)(void *)lnx_invalid_instance,
+                                    base, base_len), LYNX_ERR_STATE);
+    lynx_machine *dead = init_in(lnx_legacy_machine_storage, &cfg);
+    if (dead != NULL) {
+        lynx_machine_deinit(dead);
+        CHECK_EQ_U64(lynx_load_lnx_shim(dead, base, base_len), LYNX_ERR_STATE);
+    }
+
+    /* A pointer into the machine and a one-byte partial overlap at its last
+       byte are aliasing refusals. */
+    expect_shim_refusal(m, (const uint8_t *)(const void *)m, base_len,
+                        LYNX_ERR_ARGUMENT);
+    expect_shim_refusal(m, (const uint8_t *)(const void *)m + MSIZE - 1u, base_len,
+                        LYNX_ERR_ARGUMENT);
+
+    /* A short header is a size refusal. */
+    uint8_t short_header[63];
+    memset(short_header, 0, sizeof short_header);
+    expect_shim_refusal(m, short_header, sizeof short_header, LYNX_ERR_LNX_SIZE);
+
+    /* An image over 64 + 512 KiB is a range refusal. The claimed span is
+       disjoint from the instance and the bound is checked before any read. */
+    const size_t oversized_len = 64u + (size_t)LYNX__CART_IMAGE_MAX + 1u;
+    uint8_t *oversized = malloc(oversized_len);
+    CHECK(oversized != NULL);
+    if (oversized != NULL) {
+        expect_shim_refusal(m, oversized, oversized_len, LYNX_ERR_RANGE);
+        free(oversized);
+    }
+
+    /* Malformed headers. */
+    uint8_t bad[66];
+    memcpy(bad, base, sizeof bad);
+    bad[0] = 'X';
+    expect_shim_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_MAGIC);
+    memcpy(bad, base, sizeof bad);
+    bad[8] = 0x00u;
+    bad[9] = 0x00u;
+    expect_shim_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_VERSION);
+    memcpy(bad, base, sizeof bad);
+    bad[8] = 0x02u;
+    bad[9] = 0x00u;
+    expect_shim_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_VERSION);
+
+    /* Invalid bank0 and nonzero bank1 block sizes. */
+    const uint16_t bad_page0[3] = {0u, 256u, 4096u};
+    for (size_t i = 0u; i < 3u; i++) {
+        memcpy(bad, base, sizeof bad);
+        make_lnx_header(bad, bad_page0[i], 0u, 1u);
+        expect_shim_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_PAGE);
+    }
+    const uint16_t bad_page1[2] = {256u, 4096u};
+    for (size_t i = 0u; i < 2u; i++) {
+        memcpy(bad, base, sizeof bad);
+        make_lnx_header(bad, 1024u, bad_page1[i], 1u);
+        expect_shim_refusal(m, bad, sizeof bad, LYNX_ERR_LNX_PAGE);
+    }
+
+    /* Data one byte over the declared capacity is a size refusal. */
+    const size_t over_capacity_len = 64u + 131072u + 1u;
+    uint8_t *over_capacity = malloc(over_capacity_len);
+    CHECK(over_capacity != NULL);
+    if (over_capacity != NULL) {
+        make_lnx_header(over_capacity, 512u, 0u, 1u);
+        memset(over_capacity + 64u, 0x22, 131072u + 1u);
+        expect_shim_refusal(m, over_capacity, over_capacity_len, LYNX_ERR_LNX_SIZE);
+        free(over_capacity);
+    }
+
     /* A one-byte mutation at data offset 0. */
     base[64u] ^= 0xFFu;
     expect_shim_refusal(m, base, base_len, LYNX_ERR_LNX_STAGE1);
