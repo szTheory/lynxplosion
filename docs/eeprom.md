@@ -127,9 +127,11 @@ The unused tail beyond the device size is zero.
 Format 11 carries a 2,176-byte EEPROM region: 2,048 data bytes, a 64-byte
 validated device-state record and 64 spare zero bytes. The header organization
 field at offset 296 stores the raw accepted selector and distinguishes absent
-from present. There is no new feature bit and no format or digest bump; Phase 13
-blobs (organization 0, zero region) still restore into no-EEPROM machines, and an
-organization mismatch is `LYNX_ERR_SNAPSHOT_MISMATCH`.
+from present. The region adds no further feature bit or format bump: it rides
+the existing CART feature bit `0x08`, snapshot format 11 and digest v7, which
+already reserve it. Phase 13 blobs (organization 0, zero region) still restore
+into no-EEPROM machines, and an organization mismatch is
+`LYNX_ERR_SNAPSHOT_MISMATCH`.
 
 The device-state record carries the config, phase, bit count, shift register,
 address, EWEN latch, pin levels and `busy_until`. Restore validates every state
