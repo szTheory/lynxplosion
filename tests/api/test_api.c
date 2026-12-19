@@ -1901,7 +1901,11 @@ static void case_lnx_shim_load(void)
     memset(&event, 0, sizeof event);
     CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
     CHECK_EQ_HEX(event.value & 0xFFu, 0x53u);
-    CHECK_NAMED(m->cart.counter == 52u, "shim.fault.counter-is-52-at-jump");
+    /* The guest loop exits at the assembly's `cpx #<LYNX__SHIM_READ_COUNT>`,
+       so the counter at the jump is the assembly literal. This assertion
+       therefore binds the assembly, the constant and the test together. */
+    CHECK_NAMED(m->cart.counter == LYNX__SHIM_READ_COUNT,
+                "shim.fault.counter-is-52-at-jump");
     CHECK_EQ_U64(m->cart.block, 0u);
     CHECK_EQ_HEX(m->ram[0x8000u], 0x53u);
     for (size_t i = 0u; i < LYNX__SHIM_PLAINTEXT_LEN; i++) {
