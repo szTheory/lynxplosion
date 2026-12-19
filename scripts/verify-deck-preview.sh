@@ -9,11 +9,12 @@
 #   3. the extracted payload passes sha256sum -c SHA256SUMS;
 #   4. SHA256SUMS lists every payload file except itself exactly once and
 #      names no unknown member;
-#   5. on Linux x86-64 (unless --archive-only) the extracted .so is compiled
+#   5. the extracted lynxplosion_libretro.so is a non-empty regular file;
+#   6. on Linux x86-64 (unless --archive-only) the extracted .so is compiled
 #      with frontend/libretro/smoke.c and run on all three extracted demos.
-# Other hosts perform the archive checks and print that the extracted-core
-# re-run is Linux x86-64 only. WORK defaults to a fresh temporary directory;
-# a caller-supplied WORK is created but never removed.
+# Other hosts perform checks 1-5 and print that the extracted-core re-run is
+# Linux x86-64 only. WORK defaults to a fresh temporary directory; a
+# caller-supplied WORK is created but never removed.
 set -eu
 
 usage() {
@@ -152,7 +153,15 @@ while IFS= read -r name; do
   fi
 done <"$work/sums-names"
 
-# 5. Re-run the shipped core, never the build-tree copy.
+# 5. No build-tree fallback: the extracted core must be a non-empty regular
+# file on every host, before the platform branch.
+lib=$payload/lynxplosion_libretro.so
+if [ ! -f "$lib" ] || [ -L "$lib" ] || [ ! -s "$lib" ]; then
+  printf 'verify-deck-preview: extracted lynxplosion_libretro.so is missing or empty\n' >&2
+  exit 1
+fi
+
+# 6. Re-run the shipped core, never the build-tree copy.
 case $(uname -s):$(uname -m) in
   Linux:x86_64)
     if [ "$archive_only" = true ]; then
@@ -162,14 +171,16 @@ case $(uname -s):$(uname -m) in
     cc=${CC:-cc}
     smoke=$work/smoke
     if ! "$cc" -std=c17 -I "$repo/third_party/libretro" -I "$repo/frontend/libretro" \
-      "$repo/frontend/libretro/smoke.c" "$payload/lynxplosion_libretro.so" -o "$smoke" \
+      -Wl,-rpath,"$payload" \
+      "$repo/frontend/libretro/smoke.c" "$lib" -o "$smoke" \
       >"$work/compile.log" 2>&1; then
       cat "$work/compile.log" >&2
       printf 'verify-deck-preview: could not compile the smoke harness against the extracted core\n' >&2
       exit 1
     fi
     for demo in av_probe.bll audio_probe.bll shim-cart.lnx; do
-      if ! "$smoke" "$payload/$demo" >"$work/smoke-$demo.log" 2>&1; then
+      if ! LD_LIBRARY_PATH="$payload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        "$smoke" "$payload/$demo" >"$work/smoke-$demo.log" 2>&1; then
         cat "$work/smoke-$demo.log" >&2
         printf 'verify-deck-preview: extracted core failed on %s\n' "$demo" >&2
         exit 1

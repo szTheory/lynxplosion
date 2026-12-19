@@ -6,8 +6,10 @@
 #   sidecar passes the verifier with --archive-only.
 # controls: one fault at a time is derived from that baseline and the verifier
 #   must fail at its named diagnostic: a removed member, one appended archive
-#   byte, an unexpected member and a removed SHA256SUMS line (the completeness
-#   check, because sha256sum -c alone ignores unlisted files).
+#   byte, an unexpected member, a removed SHA256SUMS line (the completeness
+#   check, because sha256sum -c alone ignores unlisted files) and a zero-length
+#   extracted lynxplosion_libretro.so (the no-build-tree-fallback guard, which
+#   runs on every host).
 #
 # No network, no build and no production fault switch is used. WORK is removed
 # on success and preserved on failure.
@@ -117,23 +119,8 @@ make_sums() {
   done
 }
 
-make_payload() {
-  root=$1
-  mkdir -p "$root/lynxplosion"
-  for name in \
-    lynxplosion_libretro.so \
-    lynxplosion_libretro.info \
-    av_probe.bll \
-    audio_probe.bll \
-    shim-cart.lnx \
-    LICENSE \
-    deck-preview.md \
-    muhtari-MIT.txt \
-    libretro-MIT.txt \
-    SOURCE-COMMIT; do
-    printf 'deck round-trip control fixture: %s\n' "$name" >"$root/lynxplosion/$name"
-  done
-  make_sums "$root/lynxplosion" <<'EOF'
+payload_names() {
+  cat <<'EOF'
 lynxplosion_libretro.so
 lynxplosion_libretro.info
 av_probe.bll
@@ -145,6 +132,15 @@ muhtari-MIT.txt
 libretro-MIT.txt
 SOURCE-COMMIT
 EOF
+}
+
+make_payload() {
+  root=$1
+  mkdir -p "$root/lynxplosion"
+  payload_names | while IFS= read -r name; do
+    printf 'deck round-trip control fixture: %s\n' "$name" >"$root/lynxplosion/$name"
+  done
+  payload_names | make_sums "$root/lynxplosion"
 }
 
 make_archive() {
@@ -234,6 +230,16 @@ mv "$variant/lynxplosion/SHA256SUMS.new" "$variant/lynxplosion/SHA256SUMS"
 archive=$work/variant-sums.tar.gz
 make_archive "$variant" "$archive"
 expect_fail completeness "$archive" 'SHA256SUMS does not list shim-cart.lnx' --archive-only
+
+# A zero-length extracted .so fails on every host, before the platform branch,
+# so no build-tree copy can stand in for the shipped artifact.
+variant=$work/variant-empty-so
+cp -R "$baseline" "$variant"
+: >"$variant/lynxplosion/lynxplosion_libretro.so"
+payload_names | make_sums "$variant/lynxplosion"
+archive=$work/variant-empty-so.tar.gz
+make_archive "$variant" "$archive"
+expect_fail empty-so "$archive" 'extracted lynxplosion_libretro.so is missing or empty'
 
 # The Deck package step must run on pull requests while the artifact upload
 # stays push-only. Read the step blocks from the workflow, not a rendered YAML.
