@@ -2087,8 +2087,9 @@ done:
    lynx_load_lnx requires a nonzero vector inside that window, so a direct-load
    image can never carry the shim's content SHA. The refusal is therefore named
    by identity (content SHA, startup tier and entry) rather than by content
-   alone. Format 11 already writes and compares startup_tier and entry_addr
-   (core/snapshot.c:1594-1595 and 1669-1670), so no format bump is made. */
+   alone. Format 11 already writes and compares the OFF_STARTUP_TIER and
+   OFF_ENTRY_ADDR header fields in lynx_snapshot_save and
+   lynx_snapshot_restore, so no format bump is made. */
 static void case_lnx_shim_snapshot(void)
 {
     const int failures_before = check_failures;
