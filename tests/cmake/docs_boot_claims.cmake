@@ -4,7 +4,8 @@
 # omits its evidence tier or boot path, a missing public shim label, and a
 # rights-clean claim while owner decision O6 remains a draft. Findings are
 # reported in a fixed order, then the gate fails:
-#   1. every boot-ROM term must share its line with a whole-word negation marker;
+#   1. every boot-ROM term must share its clause with a whole-word negation
+#      marker; a negation elsewhere on the line does not count;
 #   2. a shim claim carries evidence_tier = R and boot_path = shim;
 #   3. the public header carries the label cc65-stage1-substitute;
 #   4. no claim says rights-clean while O6 is a draft.
@@ -15,7 +16,9 @@ if(NOT DEFINED ROOT OR "${ROOT}" STREQUAL "")
 endif()
 
 set(findings "")
-set(NEGATION_MARKERS not never without closed refused refuse "out of scope" "does not" "do not")
+# `closed` is deliberately absent: it describes the boundary (O3/O4 stay
+# closed) rather than negating the boot-ROM claim.
+set(NEGATION_MARKERS not never without refused refuse "out of scope" "does not" "do not")
 
 file(GLOB_RECURSE doc_files "${ROOT}/docs/*.md")
 file(GLOB claim_files "${ROOT}/docs/claims/*.claim")
@@ -35,32 +38,40 @@ if(NOT doc_files OR NOT claim_files OR NOT EXISTS "${header_file}"
   string(APPEND findings "docs_boot_claims: the scan set is empty\n")
 endif()
 
-# 1. A boot-ROM term must share its line with a whole-word negation marker.
+# 1. A boot-ROM term must share its clause with a whole-word negation marker.
+# The clause boundary is `;`, `.` or `:`: a negation elsewhere on the line (for
+# example after a semicolon) does not negate this claim.
 set(boot_terms "boot rom" "boot-rom" "bootrom" "$ff80" "ff80")
 foreach(file IN LISTS scan_files)
   file(RELATIVE_PATH rel "${ROOT}" "${file}")
   file(STRINGS "${file}" lines)
   foreach(line IN LISTS lines)
     string(TOLOWER "${line}" lower)
-    set(has_term FALSE)
-    foreach(term IN LISTS boot_terms)
-      string(FIND "${lower}" "${term}" pos)
-      if(NOT pos EQUAL -1)
-        set(has_term TRUE)
-      endif()
-    endforeach()
-    if(has_term)
-      set(negated FALSE)
-      foreach(marker IN LISTS NEGATION_MARKERS)
-        string(REGEX MATCH "(^|[^a-z0-9_])${marker}([^a-z0-9_]|$)" hit "${lower}")
-        if(NOT hit STREQUAL "")
-          set(negated TRUE)
+    string(REPLACE ";" "\n" clauses "${lower}")
+    string(REPLACE "." "\n" clauses "${clauses}")
+    string(REPLACE ":" "\n" clauses "${clauses}")
+    string(REPLACE "\n" ";" clause_list "${clauses}")
+    foreach(clause IN LISTS clause_list)
+      set(has_term FALSE)
+      foreach(term IN LISTS boot_terms)
+        string(FIND "${clause}" "${term}" pos)
+        if(NOT pos EQUAL -1)
+          set(has_term TRUE)
         endif()
       endforeach()
-      if(NOT negated)
-        string(APPEND findings "docs_boot_claims: ${rel}: boot-ROM claim without a negation: ${line}\n")
+      if(has_term)
+        set(negated FALSE)
+        foreach(marker IN LISTS NEGATION_MARKERS)
+          string(REGEX MATCH "(^|[^a-z0-9_])${marker}([^a-z0-9_]|$)" hit "${clause}")
+          if(NOT hit STREQUAL "")
+            set(negated TRUE)
+          endif()
+        endforeach()
+        if(NOT negated)
+          string(APPEND findings "docs_boot_claims: ${rel}: boot-ROM claim without a negation: ${line}\n")
+        endif()
       endif()
-    endif()
+    endforeach()
   endforeach()
 endforeach()
 
