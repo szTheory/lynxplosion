@@ -150,7 +150,8 @@ lynx_add_test(NAME docs.suzy_drift.self_test
 # documents, README, header and claims, then plants exactly one fault per rule it
 # must catch: a positive boot-ROM sentence that also contains the word
 # substitute, two clause-scoped bypasses (a marker that describes the boundary
-# and a negation in a later clause), the removed label and a rights-clean claim.
+# and a negation in a later clause), a shim claim without boot_path, the removed
+# label and a rights-clean claim.
 # A 64-hex digest ending in ff80 is planted first and must not be flagged, so a
 # false finding there would displace the anchored first match.
 # It requires all findings, in the order reported.
@@ -191,6 +192,13 @@ endif()
 file(WRITE ${lynx_boot_fixture}/include/lynxplosion.h "${lynx_boot_after}")
 
 file(READ ${lynx_boot_fixture}/docs/claims/shim-boot-lynx1.claim lynx_boot_before)
+string(REPLACE "boot_path = shim\n" "" lynx_boot_after "${lynx_boot_before}")
+if(lynx_boot_after STREQUAL lynx_boot_before)
+  message(FATAL_ERROR "docs.boot_claims.self_test: removing boot_path changed nothing")
+endif()
+file(WRITE ${lynx_boot_fixture}/docs/claims/shim-boot-lynx1.claim "${lynx_boot_after}")
+
+file(READ ${lynx_boot_fixture}/docs/claims/shim-boot-lynx1.claim lynx_boot_before)
 set(lynx_boot_after "${lynx_boot_before}\nThe evidence is rights-clean.\n")
 if(lynx_boot_after STREQUAL lynx_boot_before)
   message(FATAL_ERROR "docs.boot_claims.self_test: planting a rights-clean claim changed nothing")
@@ -202,7 +210,7 @@ set(lynx_boot_cmd
 string(REPLACE ";" "$<SEMICOLON>" lynx_boot_cmd "${lynx_boot_cmd}")
 lynx_add_test(NAME docs.boot_claims.self_test
   COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_boot_cmd}" -DCODE=1
-    "-DREGEX=^docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation: The shim boots the cart through the boot ROM via the substitute loader[.].*docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation: The boot ROM is closed[.].*docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation: The shim boots the cart through the boot ROM.*docs_boot_claims: the shim label cc65-stage1-substitute is missing.*docs_boot_claims: docs/claims/shim-boot-lynx1[.]claim: a claim must not say rights-clean while O6 is a draft"
+    "-DREGEX=^docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation: The shim boots the cart through the boot ROM via the substitute loader[.].*docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation: The boot ROM is closed[.].*docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation: The shim boots the cart through the boot ROM.*docs_boot_claims: docs/claims/shim-boot-lynx1[.]claim: shim claim must carry evidence_tier = R and boot_path = shim.*docs_boot_claims: the shim label cc65-stage1-substitute is missing.*docs_boot_claims: docs/claims/shim-boot-lynx1[.]claim: a claim must not say rights-clean while O6 is a draft"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS docs TIMEOUT 30)
 
