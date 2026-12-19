@@ -68,6 +68,34 @@ elseif(FAULT_ID STREQUAL "constant_pattern")
   set(replacement [=[0u * 73u]=])
   set(assertion_id "cart.fault.bank-map-distinct-pages")
   set(assertion_pattern "cart\\.fault\\.bank-map-distinct-pages")
+elseif(FAULT_ID STREQUAL "bank1_ignored")
+  set(API_CASE "cart_bank1_compose")
+  set(API_TAP_CASE "cart_bank1_compose")
+  set(MUTANT_SOURCE "core/cart.c")
+  # The full bank-1 composition prefix matches exactly once: the supplied-end
+  # helper returns capacity + data_len1 and bank 0 has no capacity term.
+  set(anchor [=[return cart->capacity + (uint32_t)cart->block * cart->block_size1 +]=])
+  set(replacement [=[return 0u +]=])
+  set(assertion_id "cart.fault.bank1-address-composition")
+  set(assertion_pattern "cart\\.fault\\.bank1-address-composition")
+elseif(FAULT_ID STREQUAL "cs1_no_advance")
+  set(API_CASE "cart_bank_cs1")
+  set(API_TAP_CASE "cart_bank_cs1")
+  set(MUTANT_SOURCE "core/cart.c")
+  # The absent-CS1 if line is unique even though the two assignment lines
+  # also appear in the beyond-supplied branch.
+  set(anchor [=[    if (bank1 && m->cart.capacity1 == 0u) {
+        m->cart.read_addr = LYNX__CART_READ_ADDR_NONE;
+        m->cart.read_data = LYNX__CART_OPEN_BUS;
+]=])
+  set(replacement [=[    if (bank1 && m->cart.capacity1 == 0u) {
+        m->cart.read_addr = LYNX__CART_READ_ADDR_NONE;
+        m->cart.read_data = LYNX__CART_OPEN_BUS;
+        m->cart.read_pending = 0u;
+        m->cart.release_tick = 0u;
+]=])
+  set(assertion_id "cart.fault.cs1-absent-read-advances")
+  set(assertion_pattern "cart\\.fault\\.cs1-absent-read-advances")
 else()
   message(FATAL_ERROR "cart fault control: unsupported fault '${FAULT_ID}'")
 endif()

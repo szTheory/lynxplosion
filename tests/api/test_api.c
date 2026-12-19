@@ -3070,6 +3070,81 @@ static void case_cart_bank_map(void)
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* Proves bank-1 address composition for a 512+512 image: RCART1 reads
+   capacity0 + block * page1 + (counter & (page1 - 1)) at offsets 0, 256 and
+   511 for blocks 0 and 255, and a granted bank-1 read latches the expected
+   absolute address at or above capacity0. One aggregated named assertion so
+   the bank1_ignored mutant fails exactly once. */
+static void case_cart_bank1_compose(void)
+{
+    const int failures_before = check_failures;
+    const uint16_t page0 = 512u;
+    const uint16_t page1 = 512u;
+    const uint32_t capacity0 = (uint32_t)page0 * 256u;
+    const uint32_t capacity1 = (uint32_t)page1 * 256u;
+    uint8_t *image = make_pattern_lnx(page0, page1);
+    bool bank1_ok = true;
+    bool latch_ok = true;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    uint64_t tick = 1u;
+    lynx_machine *m = NULL;
+    if (image == NULL) {
+        bank1_ok = false;
+    } else {
+        m = init_in(lnx_storage_a, &cfg);
+        if (m == NULL) {
+            bank1_ok = false;
+        } else if (lynx_load_lnx(m, image, 64u + capacity0 + capacity1) !=
+                   LYNX_OK) {
+            bank1_ok = false;
+            lynx_machine_deinit(m);
+            m = NULL;
+        }
+    }
+    if (m != NULL) {
+        static const uint8_t blocks[] = {0u, 255u};
+        static const uint16_t offsets[] = {0u, 256u, 511u};
+        for (size_t b = 0u; b < sizeof blocks / sizeof blocks[0]; b++) {
+            for (size_t o = 0u; o < sizeof offsets / sizeof offsets[0]; o++) {
+                const uint8_t block = blocks[b];
+                const uint16_t offset = offsets[o];
+                drive_block(m, block);
+                for (uint16_t k = 0u; k < offset; k++) {
+                    uint8_t granted = 0u;
+                    bool ok = lynx__cart_access(m, LYNX__CART_RCART1, 0u, false,
+                                                tick, &granted);
+                    lynx__cart_event(m, tick);
+                    tick++;
+                    bank1_ok = bank1_ok && ok;
+                }
+                uint8_t observed = 0u;
+                bool peeked = lynx__cart_peek(m, LYNX__CART_RCART1, &observed);
+                const uint32_t expected = expected_bank_address(
+                    true, block, offset, page0, page1, capacity0);
+                bank1_ok = bank1_ok && peeked &&
+                           observed == image[64u + expected];
+                /* One more granted read at the current counter latches the
+                   same absolute bank-1 address. */
+                uint8_t latched = 0u;
+                bool ok = lynx__cart_access(m, LYNX__CART_RCART1, 0u, false,
+                                            tick, &latched);
+                latch_ok = latch_ok && ok &&
+                           latched == image[64u + expected] &&
+                           m->cart.read_addr == expected &&
+                           m->cart.read_addr >= capacity0;
+                lynx__cart_event(m, tick);
+                tick++;
+            }
+        }
+        lynx_machine_deinit(m);
+    }
+    free(image);
+    CHECK_NAMED(bank1_ok && latch_ok, "cart.fault.bank1-address-composition");
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_bank1_compose\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 /* A declared total over 512 KiB is refused with the appended LYNX_ERR_LNX_1MB
    in both loaders, before the zero-vector and stage-1 signature checks, while
    the exact 512 KiB boundary loads in both shapes. Every refusal leaves the
@@ -7764,6 +7839,175 @@ static void case_cart_snapshot_refusal(void)
 
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.cart_snapshot_refusal\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+/* Proves the CS1 policy: a declared but empty bank 1 and an absent bank 1
+   both read LYNX__CART_OPEN_BUS and latch no address, an absent-CS1 read
+   still advances the counter, and a bank-1 read address round-trips through
+   the format-11 snapshot into a fresh instance loaded with the same image. */
+static void case_cart_bank_cs1(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    uint64_t tick = 1u;
+    bool snapshot_ok = true;
+    bool empty_ok = true;
+    bool absent_ok = true;
+    bool counter_ok = true;
+
+    /* (a) A 512+512 banked snapshot with a latched bank-1 read address. */
+    {
+        const uint16_t page0 = 512u;
+        const uint16_t page1 = 512u;
+        const uint32_t capacity0 = (uint32_t)page0 * 256u;
+        const uint32_t capacity1 = (uint32_t)page1 * 256u;
+        uint8_t *image = make_pattern_lnx(page0, page1);
+        lynx_machine *source = NULL;
+        if (image == NULL) {
+            snapshot_ok = false;
+        } else {
+            source = init_in(lnx_storage_a, &cfg);
+            if (source == NULL ||
+                lynx_load_lnx(source, image, 64u + capacity0 + capacity1) !=
+                    LYNX_OK) {
+                snapshot_ok = false;
+                if (source != NULL) {
+                    lynx_machine_deinit(source);
+                    source = NULL;
+                }
+            }
+        }
+        if (source != NULL) {
+            drive_block(source, 0u);
+            for (uint16_t k = 0u; k < 511u; k++) {
+                uint8_t granted = 0u;
+                lynx__cart_access(source, LYNX__CART_RCART1, 0u, false, tick,
+                                  &granted);
+                lynx__cart_event(source, tick);
+                tick++;
+            }
+            uint8_t value = 0u;
+            const uint64_t end_tick = source->guest_ticks + 4u;
+            bool granted = lynx__cart_access(source, LYNX__CART_RCART1, 0u, false,
+                                             end_tick, &value);
+            source->cpu_ready_at = end_tick;
+            lynx__cart_event(source, end_tick);
+            tick++;
+            snapshot_ok = snapshot_ok && granted &&
+                          source->cart.read_addr >= capacity0 &&
+                          source->cart.read_pending == 0u &&
+                          source->cart.release_tick == 0u;
+            if (snapshot_ok && cart_save_into(source, cart_blob_v) == 0) {
+                memcpy(snap_a, source, MSIZE);
+                lynx_machine *restored = cart_image_instance_cfg(
+                    lnx_storage_b, &cfg, page0, page1, image + 64u,
+                    capacity0 + capacity1);
+                if (restored != NULL) {
+                    if (cart_restore_into(restored, cart_blob_v) == 0) {
+                        cart_same_state(source, restored, snap_a);
+                        const size_t record_off =
+                            (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART +
+                            (size_t)LYNX__SNAPSHOT_CART_OFFSET;
+                        snapshot_ok = snapshot_ok &&
+                                      get_le(cart_blob_v + record_off + 10u,
+                                             4u) >= (uint64_t)capacity0;
+                    } else {
+                        snapshot_ok = false;
+                    }
+                    lynx_machine_deinit(restored);
+                } else {
+                    snapshot_ok = false;
+                }
+            } else {
+                snapshot_ok = false;
+            }
+            lynx_machine_deinit(source);
+        }
+        free(image);
+    }
+
+    /* (b) A declared but empty bank 1 reads open bus and latches no
+       address: page1 is nonzero so the CS1 signal is present, but no bank-1
+       bytes were supplied. */
+    {
+        const uint16_t page0 = 1024u;
+        const uint16_t page1 = 512u;
+        const uint32_t capacity0 = (uint32_t)page0 * 256u;
+        uint8_t *image = make_pattern_lnx(page0, page1);
+        if (image == NULL) {
+            empty_ok = false;
+        } else {
+            lynx_machine *m = init_in(lnx_storage_a, &cfg);
+            if (m == NULL || lynx_load_lnx(m, image, 64u + capacity0) != LYNX_OK) {
+                empty_ok = false;
+                if (m != NULL) {
+                    lynx_machine_deinit(m);
+                    m = NULL;
+                }
+            }
+            if (m != NULL) {
+                drive_block(m, 0u);
+                uint8_t value = 0xAAu;
+                bool granted = lynx__cart_access(m, LYNX__CART_RCART1, 0u, false,
+                                                 tick, &value);
+                empty_ok = empty_ok && granted &&
+                           value == LYNX__CART_OPEN_BUS &&
+                           m->cart.read_addr == LYNX__CART_READ_ADDR_NONE &&
+                           m->cart.read_data == LYNX__CART_OPEN_BUS;
+                lynx__cart_event(m, tick);
+                tick++;
+                lynx_machine_deinit(m);
+            }
+        }
+        free(image);
+    }
+
+    /* (c) page1 == 0: RCART1 is an absent CS1; it returns open bus, latches
+       no address and still advances the counter. */
+    {
+        const uint16_t page0 = 1024u;
+        const uint32_t capacity0 = (uint32_t)page0 * 256u;
+        uint8_t *image = make_pattern_lnx(page0, 0u);
+        if (image == NULL) {
+            absent_ok = false;
+            counter_ok = false;
+        } else {
+            lynx_machine *m = init_in(lnx_storage_a, &cfg);
+            if (m == NULL || lynx_load_lnx(m, image, 64u + capacity0) != LYNX_OK) {
+                absent_ok = false;
+                counter_ok = false;
+                if (m != NULL) {
+                    lynx_machine_deinit(m);
+                    m = NULL;
+                }
+            }
+            if (m != NULL) {
+                drive_block(m, 0u);
+                const uint16_t before = m->cart.counter;
+                uint8_t value = 0xAAu;
+                bool granted = lynx__cart_access(m, LYNX__CART_RCART1, 0u, false,
+                                                 tick, &value);
+                absent_ok = absent_ok && granted &&
+                            value == LYNX__CART_OPEN_BUS &&
+                            m->cart.read_addr == LYNX__CART_READ_ADDR_NONE &&
+                            m->cart.read_data == LYNX__CART_OPEN_BUS;
+                lynx__cart_event(m, tick);
+                tick++;
+                counter_ok = counter_ok &&
+                             m->cart.counter == (uint16_t)(before + 1u) &&
+                             m->cart.read_pending == 0u;
+                lynx_machine_deinit(m);
+            }
+        }
+        free(image);
+    }
+
+    CHECK_NAMED(empty_ok && absent_ok, "cart.fault.cs1-open-bus-value");
+    CHECK_NAMED(counter_ok, "cart.fault.cs1-absent-read-advances");
+    CHECK_NAMED(snapshot_ok, "cart.fault.bank1-snapshot-round-trip");
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_bank_cs1\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -15424,7 +15668,9 @@ static const struct {
     {"bll_tracer", case_bll_tracer},
     {"build_id", case_build_id},
     {"cart_access", case_cart_access},
+    {"cart_bank1_compose", case_cart_bank1_compose},
     {"cart_bank_1mb", case_cart_bank_1mb},
+    {"cart_bank_cs1", case_cart_bank_cs1},
     {"cart_bank_map", case_cart_bank_map},
     {"cart_cost", case_cart_cost},
     {"cart_counter", case_cart_counter},
