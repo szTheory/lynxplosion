@@ -29,6 +29,8 @@
    machine buffers live at file scope. */
 static _Alignas(max_align_t) unsigned char eeprom_storage[sizeof(struct lynx_machine)];
 static _Alignas(max_align_t) unsigned char plain_storage[sizeof(struct lynx_machine)];
+/* A byte-for-byte copy of a loaded instance, for whole-instance refusal checks. */
+static _Alignas(max_align_t) unsigned char baseline_storage[sizeof(struct lynx_machine)];
 
 /* A synthetic .lnx 64-byte header, modeled on tests/api/test_api.c. */
 static void make_lnx_header(uint8_t *image, uint16_t page0, uint16_t page1,
@@ -66,6 +68,33 @@ static uint8_t *make_lnx_image(uint8_t selector)
     image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
     image[64u + capacity - 4u] = 0x00u;                        /* vector 0xFE00 */
     image[64u + capacity - 3u] = 0xFEu;
+    return image;
+}
+
+/* The pinned 52-byte cc65 stage-1 signature, repeated here so the tests pin the
+   bytes rather than read back the table they are meant to pin. */
+static const uint8_t shim_signature[LYNX__SHIM_SIGNATURE_LEN] = {
+    0xFF, 0xB6, 0xBB, 0x82, 0xD5, 0x9F, 0x48, 0xCF,
+    0x23, 0x37, 0x8E, 0x07, 0x38, 0xF5, 0xB6, 0x30,
+    0xD6, 0x2F, 0x12, 0x29, 0x9F, 0x43, 0x5B, 0x2E,
+    0xF5, 0x66, 0x5C, 0xDB, 0x93, 0x1A, 0x78, 0x55,
+    0x5E, 0xC9, 0x0D, 0x72, 0x1B, 0xE9, 0xD8, 0x4D,
+    0x2F, 0xE4, 0x95, 0xC0, 0x4F, 0x7F, 0x1B, 0x66,
+    0x8B, 0xA7, 0xFC, 0x21,
+};
+
+/* The pinned-cc65 shim image shape: a 1024-byte block header and a 530-byte
+   data region whose first 52 bytes are the stage-1 signature. The top of the
+   declared capacity is the zero-filled tail, so the shim window is free. */
+static uint8_t *make_shim_image(void)
+{
+    const size_t data_len = 530u;
+    uint8_t *image = calloc(64u + data_len, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, 1024u, 0u, 1u);
+    memcpy(image + 64u, shim_signature, LYNX__SHIM_SIGNATURE_LEN);
     return image;
 }
 
@@ -510,6 +539,212 @@ static void case_commands(void)
     cs_low(m4);
 }
 
+/* Every refused byte-60 selector is a named refusal in both loaders, before
+   hashing and power-on, and leaves the whole instance byte-identical. The
+   refusal order is pinned: 1 MB wins first, then the selector, then the
+   zero-vector and stage-1 checks. */
+static void case_select(void)
+{
+    static const uint8_t refused[] = {2u, 4u, 6u, 7u, 0x40u, 0x42u, 0x80u, 0xFFu};
+    uint8_t *baseline = (uint8_t *)(void *)baseline_storage;
+
+    /* A byte 60 = 0 baseline loads with no device. */
+    lynx_machine *m = init_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    uint8_t *image = make_lnx_image(0u);
+    if (image == NULL) {
+        CHECK(0 && "cannot allocate the synthetic .lnx");
+        return;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+    CHECK_EQ_U64(m->eeprom.config, 0u);
+    CHECK_EQ_U64(m->cart.present, 1u);
+    memcpy(baseline, m, sizeof *m);
+
+    for (size_t i = 0u; i < sizeof refused / sizeof refused[0]; i++) {
+        image[60] = refused[i];
+        CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + EEPROM_LNX_CAPACITY),
+                     LYNX_ERR_LNX_EEPROM);
+        CHECK_NAMED(memcmp(m, baseline, sizeof *m) == 0, "eeprom.select.identical");
+        CHECK_EQ_U64(m->eeprom.config, 0u);
+        CHECK_EQ_U64(m->cart.present, 1u);
+    }
+    image[60] = 0u;
+
+    /* A no-device machine refuses the save surface. */
+    uint8_t key[32] = {0};
+    uint8_t out[128];
+    CHECK_EQ_U64(lynx_eeprom_key(m, key), LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_U64(lynx_eeprom_save(m, key, out, sizeof out), LYNX_ERR_UNAVAILABLE);
+    CHECK_EQ_U64(lynx_eeprom_load(m, key, out, sizeof out), LYNX_ERR_UNAVAILABLE);
+
+    /* The same refused matrix through the shim loader. */
+    lynx_machine *ms = init_machine(plain_storage);
+    if (ms == NULL) {
+        free(image);
+        return;
+    }
+    uint8_t *shim = make_shim_image();
+    if (shim == NULL) {
+        free(image);
+        CHECK(0 && "cannot allocate the synthetic shim .lnx");
+        return;
+    }
+    CHECK_EQ_U64(lynx_load_lnx_shim(ms, shim, 64u + 530u), LYNX_OK);
+    memcpy(baseline, ms, sizeof *ms);
+    for (size_t i = 0u; i < sizeof refused / sizeof refused[0]; i++) {
+        shim[60] = refused[i];
+        CHECK_EQ_U64(lynx_load_lnx_shim(ms, shim, 64u + 530u),
+                     LYNX_ERR_LNX_EEPROM);
+        CHECK_NAMED(memcmp(ms, baseline, sizeof *ms) == 0,
+                    "eeprom.select.shim_identical");
+    }
+    free(shim);
+
+    /* The 1 MB refusal runs before the selector in both loaders. */
+    uint8_t header_1mb[64];
+    make_lnx_header(header_1mb, 2048u, 2048u, 1u);
+    header_1mb[60] = 2u;
+    CHECK_EQ_U64(lynx_load_lnx(m, header_1mb, sizeof header_1mb), LYNX_ERR_LNX_1MB);
+    CHECK_EQ_U64(lynx_load_lnx_shim(ms, header_1mb, sizeof header_1mb),
+                 LYNX_ERR_LNX_1MB);
+
+    /* A zero-vector image with a refused selector is the EEPROM refusal. */
+    uint8_t *zero_vector = make_lnx_image(2u);
+    if (zero_vector != NULL) {
+        zero_vector[64u + EEPROM_LNX_CAPACITY - 4u] = 0u;
+        zero_vector[64u + EEPROM_LNX_CAPACITY - 3u] = 0u;
+        CHECK_EQ_U64(lynx_load_lnx(m, zero_vector, 64u + EEPROM_LNX_CAPACITY),
+                     LYNX_ERR_LNX_EEPROM);
+        free(zero_vector);
+    } else {
+        CHECK(0 && "cannot allocate the zero-vector .lnx");
+    }
+
+    /* A stage-1-mismatch shim image with a refused selector is the EEPROM
+       refusal, before the signature check. */
+    uint8_t *bad_shim = make_shim_image();
+    if (bad_shim != NULL) {
+        bad_shim[60] = 2u;
+        bad_shim[64u] = (uint8_t)(bad_shim[64u] ^ 0xFFu);
+        CHECK_EQ_U64(lynx_load_lnx_shim(ms, bad_shim, 64u + 530u),
+                     LYNX_ERR_LNX_EEPROM);
+        free(bad_shim);
+    } else {
+        CHECK(0 && "cannot allocate the corrupted shim .lnx");
+    }
+
+    free(image);
+}
+
+/* The save surface: the key covers the normalized payload identity and the
+   accepted config, so a header edit keeps the key and a byte-60 change moves
+   it. Loads zero-fill, refusals change nothing, and a save written under one
+   key is never returned under another. */
+static void case_save(void)
+{
+    lynx_machine *m1 = init_machine(eeprom_storage);
+    lynx_machine *m3 = init_machine(plain_storage);
+    if (m1 == NULL || m3 == NULL) {
+        return;
+    }
+    uint8_t *image1 = make_lnx_image(LYNX__EEPROM_93C46);
+    uint8_t *image3 = make_lnx_image(LYNX__EEPROM_93C66);
+    if (image1 == NULL || image3 == NULL) {
+        free(image1);
+        free(image3);
+        CHECK(0 && "cannot allocate the synthetic .lnx");
+        return;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m1, image1, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+    CHECK_EQ_U64(lynx_load_lnx(m3, image3, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+
+    /* Same data bytes, different byte 60: the keys differ by config alone. */
+    uint8_t key1[32];
+    uint8_t key3[32];
+    CHECK_EQ_U64(lynx_eeprom_key(m1, key1), LYNX_OK);
+    CHECK_EQ_U64(lynx_eeprom_key(m3, key3), LYNX_OK);
+    CHECK_NAMED(memcmp(key1, key3, sizeof key1) != 0, "eeprom.key.config");
+
+    /* A name/manufacturer edit is outside the normalized payload identity. */
+    image1[10] = 'Z';
+    image1[42] = 'Q';
+    CHECK_EQ_U64(lynx_load_lnx(m1, image1, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+    uint8_t key_edited[32];
+    CHECK_EQ_U64(lynx_eeprom_key(m1, key_edited), LYNX_OK);
+    CHECK_NAMED(memcmp(key1, key_edited, sizeof key1) == 0, "eeprom.key.header");
+
+    /* Wrong key, wrong length and overlap refusals. */
+    uint8_t wrong[32];
+    memcpy(wrong, key1, sizeof wrong);
+    wrong[0] = (uint8_t)(wrong[0] ^ 0xFFu);
+    uint8_t out[2048];
+    CHECK_EQ_U64(lynx_eeprom_save(m1, wrong, out, 128u), LYNX_ERR_SAVE_KEY);
+    CHECK_EQ_U64(lynx_eeprom_load(m1, wrong, out, 128u), LYNX_ERR_SAVE_KEY);
+    CHECK_EQ_U64(lynx_eeprom_save(m1, key1, out, 127u), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_eeprom_load(m1, key1, out, 127u), LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_eeprom_save(m1, key1, (uint8_t *)(void *)m1, 128u),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_eeprom_load(m1, key1, (const uint8_t *)(const void *)m1, 128u),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_eeprom_key(m1, (uint8_t *)(void *)m1), LYNX_ERR_ARGUMENT);
+
+    /* A save under one config is refused under another. */
+    uint8_t bytes512[512];
+    memset(bytes512, 0, sizeof bytes512);
+    CHECK_EQ_U64(lynx_eeprom_load(m3, key1, bytes512, sizeof bytes512),
+                 LYNX_ERR_SAVE_KEY);
+    CHECK_EQ_U64(lynx_eeprom_save(m3, key1, bytes512, sizeof bytes512),
+                 LYNX_ERR_SAVE_KEY);
+    CHECK_EQ_U64(lynx_eeprom_save(m3, key3, bytes512, sizeof bytes512), LYNX_OK);
+
+    /* A committed write leaves the device busy: a save is still allowed, a
+       load is not and changes nothing. */
+    uint64_t tick = 0u;
+    begin_command(m1, &tick);
+    send_command(m1, &tick, 0u, 0x3Fu);
+    cs_low(m1);
+    begin_command(m1, &tick);
+    send_command(m1, &tick, 1u, 0u);
+    send_data(m1, &tick, 0x1234u);
+    cs_low(m1);
+    CHECK_NAMED(m1->eeprom.busy_until != 0u, "eeprom.busy.live");
+    uint8_t saved[128];
+    CHECK_EQ_U64(lynx_eeprom_save(m1, key1, saved, sizeof saved), LYNX_OK);
+    CHECK_EQ_HEX(saved[0], 0x34u);
+    uint8_t input[128];
+    memset(input, 0x5A, sizeof input);
+    CHECK_EQ_U64(lynx_eeprom_load(m1, key1, input, sizeof input), LYNX_ERR_STATE);
+    CHECK_EQ_HEX(m1->eeprom.data[0], 0x34u);
+
+    /* A mid-command load is refused too. */
+    poll_busy(m1, &tick);
+    begin_command(m1, &tick);
+    send_bit(m1, &tick, 1u);
+    CHECK_EQ_U64(m1->eeprom.phase, LYNX__EEPROM_PHASE_COMMAND);
+    CHECK_EQ_U64(lynx_eeprom_load(m1, key1, input, sizeof input), LYNX_ERR_STATE);
+    cs_low(m1);
+
+    /* A load zero-fills the whole 2,048-byte array before copying. */
+    memset(m1->eeprom.data, 0xAA, sizeof m1->eeprom.data);
+    uint8_t fill[128];
+    for (size_t i = 0u; i < sizeof fill; i++) {
+        fill[i] = (uint8_t)i;
+    }
+    CHECK_EQ_U64(lynx_eeprom_load(m1, key1, fill, sizeof fill), LYNX_OK);
+    for (size_t i = 0u; i < sizeof fill; i++) {
+        CHECK_EQ_U64(m1->eeprom.data[i], fill[i]);
+    }
+    for (size_t i = sizeof fill; i < LYNX__EEPROM_DATA_MAX; i++) {
+        CHECK_EQ_U64(m1->eeprom.data[i], 0u);
+    }
+
+    free(image1);
+    free(image3);
+}
+
 /* ---- Dispatch ------------------------------------------------------------ */
 
 struct eeprom_case {
@@ -520,6 +755,8 @@ struct eeprom_case {
 static const struct eeprom_case cases[] = {
     {"roundtrip", case_roundtrip},
     {"commands", case_commands},
+    {"select", case_select},
+    {"save", case_save},
 };
 
 int main(int argc, char **argv)

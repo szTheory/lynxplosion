@@ -33,6 +33,8 @@ api.cost_model.self_test	api
 api.cpu_program	api
 api.eeprom_commands	api
 api.eeprom_roundtrip	api
+api.eeprom_save	api
+api.eeprom_select	api
 api.frame_edges	api
 api.frame_refusal	api
 api.frame_stops	api
