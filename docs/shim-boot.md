@@ -65,8 +65,10 @@ caught.
 ## Limits
 
 The shim never uses boot-ROM, firmware or HLE bytes, never enters at `$FF80`
-and never decrypts. Banking for 128-512 KiB and bank 1, and EEPROM devices and
-saves, remain out of scope for this phase.
+and never decrypts. Banking for 128-512 KiB and bank 1 is implemented in Phase
+15. EEPROM devices and saves are implemented in Phase 16 and exercised by a
+project-authored bit-bang guest built through the same shim; see
+[EEPROM](eeprom.md).
 
 ## Evidence
 

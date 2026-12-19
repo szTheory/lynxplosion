@@ -80,7 +80,7 @@ format bump.
 | `$FD8A` | `IODIR` | storage latch, resets to 0 |
 | `$FD8B` | `IODAT` | storage latch, resets to 0; bit 1 feeds the shift register |
 | `$FD87` | `SYSCTL1` | storage plus the bit-0 strobe behavior, resets to 0 |
-| `$FD86` | `AUDIN` | read-only placeholder returning 0; writes are accepted and ignored until Phase 16 |
+| `$FD86` | `AUDIN` | read-only placeholder returning 0; writes are accepted and ignored |
 
 The four registers are cart-backed: available only when a cartridge is
 present, matching the other cart devices. A machine with no cartridge refuses
@@ -88,6 +88,9 @@ them on every CPU path, so its latches can never change and formats 8/9/10
 have no cart latch state to lose. A cartridge machine uses format 11, whose
 cart record carries the latches. A peek is side-effect free; only a granted
 bus write latches or strobes.
+
+The EEPROM uses `IODAT` bit 4 gated by `IODIR` bit 4; `AUDIN` is not the EEPROM
+pin. See [EEPROM](eeprom.md).
 
 ### Data port
 
@@ -154,7 +157,7 @@ supplies the `$FE00` entry; a supplied image byte there is refused.
   unverified software policy, not a hardware measurement.
 - 1 MB/`AUDIN` second-strobe banking is refused with `LYNX_ERR_LNX_1MB` and is
   never implemented; `AUDIN` stays a zero placeholder.
-- EEPROM devices and saves are deferred to Phase 16.
+- EEPROM devices and saves are implemented in Phase 16; see [EEPROM](eeprom.md).
 
 ## Rights
 

@@ -18,6 +18,17 @@
 #include "lynxplosion.h"
 #include "sha256.h"
 
+/* Pinned guest-image identities. The docs.eeprom_claims gate reads these lines
+   as the single source, and each eeprom-*.claim content_sha256 must equal the
+   matching constant. The 16-bit constants bind to the 93c46-16/93c66-16/
+   93c86-16 images, the 8-bit constant to 93c46-8, and the refusal constant to
+   the synthetic byte-60 = 2 image. */
+static const char EEPROM_93C46_SHA256[] = "6a7c6a80f1a7b765913d53fe58ca9de636bb36483ec4256e8558c3025d8ad1bf";
+static const char EEPROM_93C66_SHA256[] = "70be34fb72b0bd292bbe24c05e73f15fd5db71cc991c67fa62cabb8f0bc5deb1";
+static const char EEPROM_93C86_SHA256[] = "a90ea6d5707f62b1b4536a7ae3335488c7df2d82c32724b194196119b281741b";
+static const char EEPROM_8BIT_SHA256[] = "ad637d4a35d100bd9754ade4a19b6a56a3dcb3054201fa52acee5f16762f1f80";
+static const char EEPROM_REFUSAL_SHA256[] = "856d0ff0e25da8b1213df70224a634682b5089ef67febee6081810d0420ffa46";
+
 #define CHECK_NAMED(cond, name)                                                                     \
     do {                                                                                           \
         if (!(cond)) {                                                                             \
@@ -25,6 +36,37 @@
             check_failures++;                                                                      \
         }                                                                                          \
     } while (0)
+
+/* Hashes one buffer and writes 64 lowercase hex digits. */
+static void sha256_hex_buffer(const void *bytes, size_t len, char out[65])
+{
+    lynx__sha256 hash;
+    uint8_t digest[32];
+    lynx__sha256_init(&hash);
+    lynx__sha256_update(&hash, bytes, len);
+    lynx__sha256_final(&hash, digest);
+    lynx__sha256_hex(digest, out);
+}
+
+/* Reads one built guest image and asserts its SHA-256 equals the pinned
+   constant the matching claim binds to. */
+static void assert_image_sha(const char *path, const char *expected,
+                             const char *name)
+{
+    uint8_t *bytes = NULL;
+    size_t len = 0u;
+    if (bundle_read_lnx(path, &bytes, &len) != 0) {
+        CHECK_NAMED(0, name);
+        return;
+    }
+    char hex[65];
+    sha256_hex_buffer(bytes, len, hex);
+    free(bytes);
+    if (strcmp(hex, expected) != 0) {
+        fprintf(stderr, "ASSERT %s failed: %s\n", name, hex);
+        check_failures++;
+    }
+}
 
 /* The instance owns a 512 KiB cart image and a 2,048-byte EEPROM array, so the
    machine buffers live at file scope. */
@@ -1089,6 +1131,16 @@ static void case_select(void)
         CHECK_EQ_U64(m->eeprom.config, 0u);
         CHECK_EQ_U64(m->cart.present, 1u);
     }
+    /* The synthetic refused image (byte 60 = 2) identity is pinned; the
+       eeprom-refusal claim binds to it. */
+    image[60] = 2u;
+    char refusal_hex[65];
+    sha256_hex_buffer(image, 64u + EEPROM_LNX_CAPACITY, refusal_hex);
+    if (strcmp(refusal_hex, EEPROM_REFUSAL_SHA256) != 0) {
+        fprintf(stderr, "ASSERT eeprom.select.refusal_sha failed: %s\n",
+                refusal_hex);
+        check_failures++;
+    }
     image[60] = 0u;
 
     /* A no-device machine refuses the save surface. */
@@ -1559,6 +1611,12 @@ static void case_transcript(int argc, char **argv)
         LYNX__EEPROM_93C46, LYNX__EEPROM_93C66, LYNX__EEPROM_93C86,
         0x81u,              0x83u,              0x85u,
     };
+    /* The pinned constants cover 93c46-16, 93c66-16, 93c86-16 and 93c46-8;
+       the two remaining 8-bit variants have no separate claim. */
+    static const char *const image_shas[6] = {
+        EEPROM_93C46_SHA256, EEPROM_93C66_SHA256, EEPROM_93C86_SHA256,
+        EEPROM_8BIT_SHA256,  NULL,                NULL,
+    };
     if (argc != 5) {
         fprintf(stderr,
                 "usage: lynx-test-eeprom transcript <lnx> <transcript> "
@@ -1566,6 +1624,7 @@ static void case_transcript(int argc, char **argv)
         check_failures++;
         return;
     }
+    assert_image_sha(argv[2], image_shas[0], "eeprom.transcript.image_sha");
 
     /* The committed transcript is the 93C46 16-bit variant. */
     lynx_machine *m = init_guest_machine(eeprom_storage);
@@ -1614,6 +1673,10 @@ static void case_transcript(int argc, char **argv)
     for (size_t v = 1u; v < 6u; v++) {
         char path[1024];
         snprintf(path, sizeof path, "%s/%s.lnx", argv[4], names[v]);
+        if (image_shas[v] != NULL) {
+            assert_image_sha(path, image_shas[v],
+                             "eeprom.transcript.image_sha");
+        }
         lynx_machine *mv = init_guest_machine(eeprom_storage);
         if (mv == NULL) {
             return;

@@ -26,7 +26,7 @@ snapshot offset is 78,552. The final format-10 snapshot is 78,728 bytes.
 Format 11 keeps the 78,472-byte format-10 prefix byte for byte and appends
 2,304 bytes: a 128-byte cart record and a 2,176-byte EEPROM region (2,048 data
 bytes, a 64-byte validated state record and 64 spare bytes).
-See [Cartridge snapshots](snapshot-cart.md).
+See [Cartridge snapshots](snapshot-cart.md) and [EEPROM](eeprom.md).
 
 SUZY1 always selects the Video Policy 2 and Suzy feature bits. Enabling UART
 adds the UART bit without changing the record size or field order. Restore

@@ -1,0 +1,8 @@
+claim = Save bytes are host-owned and keyed by SHA-256 of lynxplosion.save-key.v1, the normalized payload identity and the accepted selector, with no file path in the core, proven as a deterministic software model (R), not hardware accuracy
+profile = none
+content_sha256 = 6a7c6a80f1a7b765913d53fe58ca9de636bb36483ec4256e8558c3025d8ad1bf
+startup_tier = shim
+boot_path = shim
+evidence_tier = R
+inventory_sha256 = 2a85e32598c6353aff430cfe35e5af267713921f1b42c11a8e2275d55e8b4cf6
+evidence = api.eeprom_save api.eeprom_select

@@ -1,0 +1,8 @@
+claim = The 93C86 16-bit Microwire device implements READ, WRITE, ERASE, EWEN and EWDS on the cart-counter pin seam, proven as a deterministic software model (R), not hardware accuracy
+profile = none
+content_sha256 = a90ea6d5707f62b1b4536a7ae3335488c7df2d82c32724b194196119b281741b
+startup_tier = shim
+boot_path = shim
+evidence_tier = R
+inventory_sha256 = 2a85e32598c6353aff430cfe35e5af267713921f1b42c11a8e2275d55e8b4cf6
+evidence = det.eeprom_transcript api.eeprom_commands toolchain.eeprom_guest

@@ -1,0 +1,8 @@
+claim = The 8-bit organization adds one address bit and uses 8-bit data on 93C46, 93C66 and 93C86, proven as a deterministic software model (R), not hardware accuracy
+profile = none
+content_sha256 = ad637d4a35d100bd9754ade4a19b6a56a3dcb3054201fa52acee5f16762f1f80
+startup_tier = shim
+boot_path = shim
+evidence_tier = R
+inventory_sha256 = 2a85e32598c6353aff430cfe35e5af267713921f1b42c11a8e2275d55e8b4cf6
+evidence = det.eeprom_transcript api.eeprom_commands toolchain.eeprom_guest

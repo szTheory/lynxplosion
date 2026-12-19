@@ -82,7 +82,9 @@ and every unused byte must be zero. A machine with no EEPROM device
 (`config == 0`) writes the whole region zero and restore requires it zero, so
 every Phase 13 blob still restores into a no-EEPROM machine. EEPROM save bytes
 are carried in the region as EEP-04 requires, so a snapshot may contain the
-caller's own save data; no third-party content bytes are ever carried.
+caller's own save data; no third-party content bytes are ever carried. See
+[EEPROM](eeprom.md) for the save-byte meaning, the little-endian word order and
+the selector. No format or digest bump is needed.
 
 ### Device-state record (64 bytes, region offset 2,048)
 
