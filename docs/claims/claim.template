@@ -17,7 +17,9 @@
 #                   Each profile has its own evidence and there is no single baseline.
 # content_sha256    SHA-256 (64 lowercase hex digits) of the content bytes run,
 #                   from the content_sha256 line of the run's run.manifest.
-# startup_tier      the startup route, from the run manifest (A: direct load; none for a software-model vector).
+# startup_tier      the startup route, from the run manifest (A: direct load; cart: cartridge boot;
+#                   shim: the project-authored cc65-stage1-substitute; none for a software-model vector).
+# boot_path         optional; shim for a shim claim, omitted for a direct-load claim.
 # evidence_tier     T1 to T7, or R for repeatability.
 # inventory_sha256  SHA-256 of tests/inventory/fast.txt, over its exact bytes and
 #                   order. Any change to the inventory makes the claim stale.
@@ -35,6 +37,7 @@ claim = <one sentence>
 profile = <none|lynx1|lynx2>
 content_sha256 = <64 hex>
 startup_tier = <A>
+# boot_path = <shim>
 evidence_tier = <T1..T7 or R>
 inventory_sha256 = <sha256 of tests/inventory/fast.txt>
 evidence = <bundle or test names>

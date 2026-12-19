@@ -18,6 +18,7 @@
 #   - startup_tier is one of the --startup-tiers list (default "A"; fixture
 #     manifests and claims pass "A none cart shim", run manifests keep the
 #     default); evidence_tier is one of T1 T2 T3 T4 T5 T6 T7 R;
+#   - boot_path is an optional key whose only value is shim, for a shim claim;
 #   - with --no-host-data, a value must not start with "/" or "~", contain a
 #     home-directory path, or contain a YYYY-MM-DD date.
 #   - the optional input-probe provenance extension is all-or-none, names the
@@ -206,6 +207,9 @@ for file in "$@"; do
       if (key == "startup_tier") { startup_tier_value = value }
       if (key == "evidence_tier" && value !~ /^(T[1-7]|R)$/) {
         bad(NR, key, "bad evidence_tier")
+      }
+      if (key == "boot_path" && value != "shim") {
+        bad(NR, key, "bad boot_path")
       }
       if (nohost) {
         first = substr(value, 1, 1)
