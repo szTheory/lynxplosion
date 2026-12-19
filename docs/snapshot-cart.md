@@ -58,10 +58,13 @@ is refused rather than silently repriced.
 | 32 | 96 | reserved | Must be zero; banking is load-time identity and `CS1` is per-access stateless, so no bank field is stored here. |
 
 The read address is guest state, not image content: it must be either
-`0xFFFFFFFF` or below `capacity0 + capacity1` (the loaded image bound).
-Restore recomputes the latched `read_data` byte from this instance's image,
-which the content identity already proved identical, so a blob never carries
-an image byte.
+`0xFFFFFFFF` or below the supplied data length (the loader's `data_len`,
+which is `capacity0 + data_len1` for a banked image). A declared bank 1 may
+be larger than the bytes actually supplied; an address in that unpopulated
+tail is refused because the access path would have returned open bus and
+latched no address. Restore recomputes the latched `read_data` byte from
+this instance's image, which the content identity already proved identical,
+so a blob never carries an image byte.
 
 With `read_pending = 1`, `release_tick` must be at least the guest tick and
 must equal the saved `cpu_ready_at`; with `read_pending = 0` it must be zero.

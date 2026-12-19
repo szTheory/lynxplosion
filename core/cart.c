@@ -377,10 +377,13 @@ bool lynx__cart_valid(const struct lynx__cart_state *cart, uint64_t ticks,
     if (cart->counter > LYNX__CART_COUNTER_MASK) {
         return false;
     }
-    /* The composed read address must stay inside the loaded image so restore
-       can recompute read_data without reading outside the instance region. */
+    /* The composed read address must stay inside the supplied image so restore
+       can recompute read_data without reading outside the instance region. The
+       bound is the supplied data length, not the declared capacity: a banked
+       cart may declare a bank 1 larger than the bytes actually supplied, and a
+       read in that unpopulated tail is a state the guest could never latch. */
     if (cart->read_addr != LYNX__CART_READ_ADDR_NONE &&
-        (cart->read_addr >= cart->capacity + cart->capacity1 ||
+        (cart->read_addr >= cart->data_len ||
          cart->read_addr >= LYNX__CART_IMAGE_MAX)) {
         return false;
     }

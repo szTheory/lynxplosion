@@ -7928,11 +7928,11 @@ static void case_cart_snapshot_refusal(void)
         lynx_machine_deinit(suzy);
     }
 
-    /* A banked instance bounds the read address by capacity0 + capacity1.
-       page0 = 1024 gives capacity0 = 262144 and page1 = 512 gives
-       capacity1 = 131072, so the exact bound is 393216. The payload hash is
-       repaired so the field validator is what refuses the forged address.
-       This runs last because it overwrites cart_blob_v and snap_a. */
+    /* A fully supplied banked instance bounds the read address by its data
+       length. page0 = 1024 gives capacity0 = 262144 and page1 = 512 gives
+       capacity1 = 131072, so the exact supplied bound is 393216. The payload
+       hash is repaired so the field validator is what refuses the forged
+       address. This overwrites cart_blob_v and snap_a. */
     lynx_machine *bm = cart_image_instance(lnx_storage_b, 1024u, 512u,
                                            data, sizeof data);
     if (bm != NULL) {
@@ -7942,6 +7942,40 @@ static void case_cart_snapshot_refusal(void)
         CART_MUTATE(bm, cart_blob_v, cart_record + 10u, v, 4u, 1,
                     LYNX_ERR_SNAPSHOT_INVALID, snap_a);
         lynx_machine_deinit(bm);
+    }
+
+    /* A banked instance whose bank 1 is only partly supplied: data_len is
+       capacity0 + 1, so a read address in the unpopulated tail
+       [data_len, capacity0 + capacity1) is an impossible guest state. The
+       old declared-capacity bound accepted it; the supplied-data bound
+       refuses it. The payload hash is repaired so the field validator is
+       what refuses the forged address. */
+    {
+        const uint16_t page0 = 512u;
+        const uint16_t page1 = 512u;
+        const uint32_t capacity0 = (uint32_t)page0 * 256u;
+        const size_t partial_len = 64u + (size_t)capacity0 + 1u;
+        uint8_t *partial = calloc(partial_len, 1u);
+        CHECK(partial != NULL);
+        if (partial != NULL) {
+            make_lnx_header(partial, page0, page1, 1u);
+            partial[64u + capacity0 - 4u] = 0x00u;
+            partial[64u + capacity0 - 3u] = 0xFEu;
+            lynx_config partial_cfg;
+            lynx_config_default(&partial_cfg);
+            lynx_machine *pm = init_in(lnx_storage_b, &partial_cfg);
+            if (pm != NULL) {
+                CHECK_EQ_U64(lynx_load_lnx(pm, partial, partial_len), LYNX_OK);
+                CHECK_EQ_U64(pm->cart.data_len, capacity0 + 1u);
+                CHECK_EQ_U64(cart_save_into(pm, cart_blob_v), 0);
+                memcpy(snap_a, pm, MSIZE);
+                put_le(v, capacity0 + 1u, 4u);
+                CART_MUTATE(pm, cart_blob_v, cart_record + 10u, v, 4u, 1,
+                            LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+                lynx_machine_deinit(pm);
+            }
+            free(partial);
+        }
     }
 
     lynx_machine_deinit(m);
