@@ -43,7 +43,8 @@ enum {
     LYNX_ERR_LNX_SIZE = 14,         /* .lnx header or data length is out of bounds */
     LYNX_ERR_LNX_NO_ENTRY = 15,     /* the cart reset vector is zero; a pinned-cc65 image needs lynx_load_lnx_shim */
     LYNX_ERR_LNX_STAGE1 = 16,       /* the 52-byte stage-1 signature does not match */
-    LYNX_ERR_LNX_WINDOW = 17        /* the shim ROM window is not free */
+    LYNX_ERR_LNX_WINDOW = 17,       /* the shim ROM window is not free */
+    LYNX_ERR_LNX_1MB = 18           /* the declared (page0 + page1) * 256 exceeds 512 KiB */
 };
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH

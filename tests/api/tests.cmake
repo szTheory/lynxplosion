@@ -56,6 +56,7 @@ lynx_add_test(NAME api.build_id.refresh
   LABELS api TIMEOUT 120)
 lynx_add_test(NAME api.cart_counter COMMAND lynx-test-api cart_counter LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_access COMMAND lynx-test-api cart_access LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_bank_1mb COMMAND lynx-test-api cart_bank_1mb LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.cart_cost COMMAND lynx-test-api cart_cost LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_hold COMMAND lynx-test-api cart_hold LABELS api TIMEOUT 60)
 # Plan 13-03 seeds the counter width and the sprite grant clamp. Each control

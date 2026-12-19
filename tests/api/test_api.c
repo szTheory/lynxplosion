@@ -2135,6 +2135,17 @@ static void case_lnx_shim_refusal(void)
         free(over_capacity);
     }
 
+    /* A declared total over 512 KiB is a named 1 MB refusal, before the
+       stage-1 signature check. */
+    uint8_t shim_1mb_a[594];
+    memset(shim_1mb_a, 0, sizeof shim_1mb_a);
+    make_lnx_header(shim_1mb_a, 2048u, 2048u, 1u);
+    expect_shim_refusal(m, shim_1mb_a, sizeof shim_1mb_a, LYNX_ERR_LNX_1MB);
+    uint8_t shim_1mb_b[594];
+    memset(shim_1mb_b, 0, sizeof shim_1mb_b);
+    make_lnx_header(shim_1mb_b, 1024u, 2048u, 1u);
+    expect_shim_refusal(m, shim_1mb_b, sizeof shim_1mb_b, LYNX_ERR_LNX_1MB);
+
     /* A one-byte mutation at data offset 0. */
     base[64u] ^= 0xFFu;
     expect_shim_refusal(m, base, base_len, LYNX_ERR_LNX_STAGE1);
@@ -2867,6 +2878,87 @@ static void case_cart_access(void)
 
 done:
     printf("TAP version 13\n1..1\n%s 1 - api.cart_access\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+/* A declared total over 512 KiB is refused with the appended LYNX_ERR_LNX_1MB
+   in both loaders, before the zero-vector and stage-1 signature checks, while
+   the exact 512 KiB boundary loads in both shapes. Every refusal leaves the
+   loaded baseline byte-identical. */
+static void case_cart_bank_1mb(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* A loaded baseline: every 1 MB refusal must leave it byte-identical. */
+    uint8_t *baseline = make_padded_lnx(512u, 0u, 0x5Au);
+    CHECK(baseline != NULL);
+    if (baseline == NULL) {
+        goto done;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m, baseline, 64u + 131072u), LYNX_OK);
+    free(baseline);
+
+    /* (a) A small image declaring 1 MB is a named 1 MB refusal, not a
+       zero-vector NO_ENTRY. */
+    uint8_t probe[594];
+    memset(probe, 0, sizeof probe);
+    make_lnx_header(probe, 2048u, 2048u, 1u);
+    for (size_t i = 0u; i < 530u; i++) {
+        probe[64u + i] = (uint8_t)((i * 7u + 3u) & 0xFFu);
+    }
+    expect_lnx_refusal(m, probe, sizeof probe, LYNX_ERR_LNX_1MB);
+
+    /* (b) and (c): a declared total over 512 KiB in either split. */
+    uint8_t split_b[594];
+    memset(split_b, 0, sizeof split_b);
+    make_lnx_header(split_b, 1024u, 2048u, 1u);
+    expect_lnx_refusal(m, split_b, sizeof split_b, LYNX_ERR_LNX_1MB);
+    uint8_t split_c[594];
+    memset(split_c, 0, sizeof split_c);
+    make_lnx_header(split_c, 2048u, 1024u, 1u);
+    expect_lnx_refusal(m, split_c, sizeof split_c, LYNX_ERR_LNX_1MB);
+
+    /* (d) The 512 KiB boundary loads: 2048 * 256 with no bank 1. */
+    uint8_t *boundary_a = make_padded_lnx(2048u, 0u, 0x33u);
+    CHECK(boundary_a != NULL);
+    if (boundary_a != NULL) {
+        CHECK_EQ_U64(lynx_load_lnx(m, boundary_a, 64u + 524288u), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.content_len, 524288u);
+        free(boundary_a);
+    }
+
+    /* (e) The 512 KiB boundary loads as two 256 KiB banks. */
+    uint8_t *boundary_b = make_banked_lnx(1024u, 1024u, 0x44u, 0x55u);
+    CHECK(boundary_b != NULL);
+    if (boundary_b != NULL) {
+        CHECK_EQ_U64(lynx_load_lnx(m, boundary_b, 64u + 524288u), LYNX_OK);
+        CHECK_EQ_U64(m->cart.capacity1, 262144u);
+        CHECK_EQ_U64(m->cart.data_len1, 262144u);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.content_len, 524288u);
+        free(boundary_b);
+    }
+
+    /* (f) A file over 64 + 512 KiB is still a range refusal. */
+    const size_t oversized_len = 64u + (size_t)LYNX__CART_IMAGE_MAX + 1u;
+    uint8_t *oversized = malloc(oversized_len);
+    CHECK(oversized != NULL);
+    if (oversized != NULL) {
+        expect_lnx_refusal(m, oversized, oversized_len, LYNX_ERR_RANGE);
+        free(oversized);
+    }
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_bank_1mb\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -15127,6 +15219,7 @@ static const struct {
     {"bll_tracer", case_bll_tracer},
     {"build_id", case_build_id},
     {"cart_access", case_cart_access},
+    {"cart_bank_1mb", case_cart_bank_1mb},
     {"cart_cost", case_cart_cost},
     {"cart_counter", case_cart_counter},
     {"cart_hold", case_cart_hold},
