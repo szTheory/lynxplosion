@@ -187,6 +187,8 @@ det.profile_agreement	det
 det.sensitivity	det
 det.sensitivity_state	det
 det.shim_lynx1	det
+det.shim_lynx2	det
+det.shim_state	det
 det.suzy_paths	det
 det.suzy_sensitivity	det
 det.timer_paths	det

@@ -195,3 +195,23 @@ lynx_add_test(NAME det.shim_lynx1
     -DWORK=${LYNX_SCRATCH_DIR}/det/shim_lynx1
     -P ${CMAKE_CURRENT_LIST_DIR}/shim.cmake
   LABELS det TIMEOUT 60)
+
+lynx_add_test(NAME det.shim_lynx2
+  COMMAND ${CMAKE_COMMAND}
+    -DRUNNER=$<TARGET_FILE:lynx-run>
+    -DCONTENT=${LYNX_SHIM_CART_CONTENT}
+    -DMANIFEST=${LYNX_SHIM_CART_MANIFEST}
+    -DPROFILE=lynx2
+    -DSH=${LYNX_SH}
+    -DVALIDATE=${PROJECT_SOURCE_DIR}/scripts/validate-kv.sh
+    -DWORK=${LYNX_SCRATCH_DIR}/det/shim_lynx2
+    -P ${CMAKE_CURRENT_LIST_DIR}/shim.cmake
+  LABELS det TIMEOUT 60)
+
+# Two fresh in-process instances per profile: the post-boot checkpoint hashes
+# identically and every field is pinned; a planted state-byte mutation must
+# change the digest.
+lynx_add_test(NAME det.shim_state
+  COMMAND lynx-test-det shim_state ${LYNX_SHIM_CART_CONTENT}
+    ${LYNX_SCRATCH_DIR}/det/shim_state
+  LABELS det TIMEOUT 60)
