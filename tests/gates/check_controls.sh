@@ -47,10 +47,11 @@ ok() {
 }
 
 # check_order DIR: the ordered step list of DIR/scripts/check.sh is exactly the
-# contract below, each gate step keeps its exact command, and the two early
-# checks' bodies invoke their scripts. A dropped or moved step, a swapped pair,
-# a step whose command was replaced (for example `step ratchet true`), a gutted
-# body or a comment that only mentions the script fails at its named message.
+# contract below, each gate step keeps its exact command, and the claims,
+# manifests and shim-fixtures bodies invoke their scripts. A dropped or moved
+# step, a swapped pair, a step whose command was replaced (for example
+# `step ratchet true` or `step shim-fixtures true`), a gutted body or a comment
+# that only mentions the script fails at its named message.
 check_order() {
   order_dir=$1
   order_expected='identities public-index notices claims manifests ratchet pins cc65 probe shim-fixtures cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
@@ -67,6 +68,7 @@ check_order() {
     'step claims run_claims' \
     'step manifests run_manifests' \
     'step ratchet sh scripts/check-gate-ratchet.sh' \
+    'step shim-fixtures run_shim_fixtures' \
     'step shellcheck run_shellcheck' \
     'step workflow run_workflow' \
     'step artifacts run_artifacts' \
@@ -93,6 +95,22 @@ check_order() {
     *scripts/check-manifests.sh*) ;;
     *)
       echo "check_controls: order: run_manifests does not name scripts/check-manifests.sh" >&2
+      return 1
+      ;;
+  esac
+  order_shim_fixtures=$(sed -n '/^run_shim_fixtures() {/,/^}/p' "$order_dir/scripts/check.sh" |
+    sed '/^[[:space:]]*#/d')
+  case $order_shim_fixtures in
+    *scripts/build-shim-image.sh*) ;;
+    *)
+      echo "check_controls: order: run_shim_fixtures does not name scripts/build-shim-image.sh" >&2
+      return 1
+      ;;
+  esac
+  case $order_shim_fixtures in
+    *scripts/build-shim-cart.sh*) ;;
+    *)
+      echo "check_controls: order: run_shim_fixtures does not name scripts/build-shim-cart.sh" >&2
       return 1
       ;;
   esac
@@ -193,6 +211,23 @@ check_order_self_test() {
   ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
   run_case gut_manifests "$order_case_dir" 1 '' \
     'check_controls: order: run_manifests does not name scripts/check-manifests.sh'
+
+  order_case "$selftest_source" gut_shim_fixtures
+  awk '
+    /^run_shim_fixtures\(\) \{/ { print "run_shim_fixtures() {"; print "  :"; print "}"; skip = 1; next }
+    skip && /^\}/ { skip = 0; next }
+    !skip { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case gut_shim_fixtures "$order_case_dir" 1 '' \
+    'check_controls: order: run_shim_fixtures does not name scripts/build-shim-image.sh'
+
+  order_case "$selftest_source" change_shim_fixtures_command
+  awk '
+    $0 == "step shim-fixtures run_shim_fixtures" { print "step shim-fixtures true"; next }
+    { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case change_shim_fixtures_command "$order_case_dir" 1 '' \
+    'check_controls: order: step command differs: step shim-fixtures run_shim_fixtures'
 
   # The name stays; only the command changes. The ordered list still matches, so
   # only the command contract can catch a disabled gate.
