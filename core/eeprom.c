@@ -393,11 +393,12 @@ void lynx__eeprom_snapshot_write(uint8_t out[LYNX__SNAPSHOT_EEPROM_LEN],
    region zero and leaves the candidate all zero. Otherwise the data bytes and
    the 64-byte state record are decoded and validated before the caller's single
    apply step. Every state the writer produces is accepted: phase IDLE with
-   bit_count 0, phase COMMAND with bit_count 0 (a busy-ignore window), phase
-   WRITE_DATA with bit_count at most the data width (the commit falling edge is
-   still pending), and an expired raw busy_until. busy_until has no lower bound
-   because the state machine clears an expired value without clearing
-   busy_ignore. */
+   bit_count 0, phase COMMAND with bit_count below the command length (a
+   busy-ignore window is a COMMAND frame with bit_count 0 and CS high), phase
+   READ or WRITE_DATA with bit_count at most the data width (the commit falling
+   edge is still pending), and an expired raw busy_until. Unreachable states are
+   refused. busy_until has no lower bound because the state machine clears an
+   expired value without clearing busy_ignore. */
 bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
                                 const uint8_t in[LYNX__SNAPSHOT_EEPROM_LEN],
                                 uint8_t config,
@@ -445,9 +446,10 @@ bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
         return false;
     }
     /* A CS rising edge while busy starts a COMMAND frame that ignores every bit
-       until CS falls. */
+       until CS falls; the writer sets busy_ignore only on that rising edge, so
+       the stored CS is high and the frame has not shifted a bit yet. */
     if (busy_ignore != 0u &&
-        (phase != LYNX__EEPROM_PHASE_COMMAND || bit_count != 0u)) {
+        (phase != LYNX__EEPROM_PHASE_COMMAND || bit_count != 0u || cs != 1u)) {
         return false;
     }
     if (ewen > 1u || cs > 1u || clk > 1u || di > 1u) {
@@ -472,7 +474,9 @@ bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
         break;
     case LYNX__EEPROM_PHASE_COMMAND: {
         const uint8_t command_len = (uint8_t)(1u + 2u + addr_bits);
-        if (bit_count > command_len) {
+        /* The writer decodes on the rising edge that reaches command_len, so a
+           stored frame never holds that many bits. */
+        if (bit_count >= command_len) {
             return false;
         }
         /* A partial frame shifts in from zero, so it cannot set a bit above its

@@ -1618,6 +1618,25 @@ static void case_snapshot_refusal(void)
     /* busy_ignore outside 0/1. */
     mutate_expect(m, snapshot_blob, state + EE_S_BUSY_IGNORE, &b, 1u, 1,
                   LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* A COMMAND frame at the full command length: the writer decodes on that
+       edge, so the stored state is unreachable. */
+    {
+        unsigned char pb[2];
+        pb[0] = LYNX__EEPROM_PHASE_COMMAND;
+        pb[1] = (unsigned char)(1u + 2u + lynx__eeprom_addr_bits(m->eeprom.config));
+        mutate_expect(m, snapshot_blob, state + EE_S_PHASE, pb, 2u, 1,
+                      LYNX_ERR_SNAPSHOT_INVALID, ref);
+    }
+    /* A busy-ignore window with CS low: the writer sets busy_ignore only on a
+       CS rising edge. */
+    {
+        unsigned char pb[3];
+        pb[0] = LYNX__EEPROM_PHASE_COMMAND;
+        pb[1] = 0u;
+        pb[2] = 1u;
+        mutate_expect(m, snapshot_blob, state + EE_S_PHASE, pb, 3u, 1,
+                      LYNX_ERR_SNAPSHOT_INVALID, ref);
+    }
     /* A pin level that disagrees with the restored cart record. */
     b = 1u;
     mutate_expect(m, snapshot_blob, state + EE_S_CS, &b, 1u, 1,
