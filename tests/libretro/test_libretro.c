@@ -17,7 +17,17 @@ enum {
     LARGE_LNX_PAGE0 = 2048,
     LARGE_LNX_CAPACITY = LARGE_LNX_PAGE0 * 256,
     CART_ROM_WINDOW = 512,
-    CART_SNAPSHOT_SIZE = 81096
+    CART_SNAPSHOT_SIZE = 81096,
+    INPUT_LNX_PAGE0 = 512,
+    INPUT_LNX_CAPACITY = INPUT_LNX_PAGE0 * 256,
+    INPUT_LNX_LEN = 64 + INPUT_LNX_CAPACITY,
+    /* Format 11: a 320-byte header, then the legacy payload whose RAM region
+       starts at offset 32. $0400 is the byte the input probe writes. */
+    SNAPSHOT_HEADER_BYTES = 320,
+    SNAPSHOT_PAYLOAD_RAM_OFFSET = 32,
+    GUEST_PAD_ADDRESS = 0x0400,
+    SNAPSHOT_PAD_OFFSET = SNAPSHOT_HEADER_BYTES + SNAPSHOT_PAYLOAD_RAM_OFFSET +
+                          GUEST_PAD_ADDRESS
 };
 
 /* The 12-byte minimal tier-A BLL: header 80 08, load address 0x0200, declared
@@ -43,6 +53,9 @@ static const uint8_t shim_pinned_signature[52] = {
 static unsigned video_calls;
 static bool guest_stopped_logged;
 static char last_log[512];
+static const struct retro_input_descriptor *reported_descriptors;
+static unsigned descriptor_calls;
+static bool press_a;
 
 static void require(bool condition, const char *message)
 {
@@ -71,6 +84,11 @@ static bool environment(unsigned command, void *data)
     if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
         return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
     }
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS) {
+        reported_descriptors = data;
+        ++descriptor_calls;
+        return true;
+    }
     if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
         struct retro_log_callback *callback = data;
         callback->log = log_callback;
@@ -97,6 +115,14 @@ static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, un
     (void)index;
     (void)id;
     return 0;
+}
+
+/* Reports A pressed on port 0 only when press_a is set. */
+static int16_t input_state_pressed(unsigned port, unsigned device, unsigned index,
+                                   unsigned id)
+{
+    return port == 0 && device == RETRO_DEVICE_JOYPAD && index == 0 &&
+           id == RETRO_DEVICE_ID_JOYPAD_A && press_a;
 }
 
 static void adapter_init(void)
@@ -157,6 +183,29 @@ static uint8_t *make_direct_lnx(void)
     image[64u + DIRECT_LNX_CAPACITY - CART_ROM_WINDOW + 2u] = 0xFEu;
     image[64u + DIRECT_LNX_CAPACITY - 4u] = 0x00u;
     image[64u + DIRECT_LNX_CAPACITY - 3u] = 0xFEu;
+    return image;
+}
+
+/* A direct .lnx whose guest is input-responsive: LDA $FCB0; STA $0400;
+   JMP $FE06 in the top-512 window, with the 0xFE00 vector at capacity0 - 4.
+   The guest stores the pad byte it read to RAM $0400, so the snapshot exposes
+   the input path rather than a video hash. */
+static uint8_t *make_input_lnx(void)
+{
+    static const uint8_t program[] = {
+        0xADu, 0xB0u, 0xFCu, /* LDA $FCB0 */
+        0x8Du, 0x00u, 0x04u, /* STA $0400 */
+        0x4Cu, 0x06u, 0xFEu, /* JMP $FE06 */
+    };
+    uint8_t *image = calloc(INPUT_LNX_LEN, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    write_lnx_header(image, INPUT_LNX_PAGE0);
+    memcpy(image + 64u + INPUT_LNX_CAPACITY - CART_ROM_WINDOW, program,
+           sizeof program);
+    image[64u + INPUT_LNX_CAPACITY - 4u] = 0x00u;
+    image[64u + INPUT_LNX_CAPACITY - 3u] = 0xFEu;
     return image;
 }
 
@@ -549,6 +598,144 @@ static void case_serialize_cross_build(void)
     retro_unload_game();
 }
 
+static void case_input_descriptors(void)
+{
+    static const unsigned expected_ids[] = {
+        RETRO_DEVICE_ID_JOYPAD_UP,
+        RETRO_DEVICE_ID_JOYPAD_DOWN,
+        RETRO_DEVICE_ID_JOYPAD_LEFT,
+        RETRO_DEVICE_ID_JOYPAD_RIGHT,
+        RETRO_DEVICE_ID_JOYPAD_A,
+        RETRO_DEVICE_ID_JOYPAD_B,
+        RETRO_DEVICE_ID_JOYPAD_L,
+        RETRO_DEVICE_ID_JOYPAD_R,
+        RETRO_DEVICE_ID_JOYPAD_START,
+    };
+    static const char *expected_descriptions[] = {
+        "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right",
+        "A", "B", "Option 1", "Option 2", "Pause",
+    };
+    const size_t rows = sizeof expected_ids / sizeof expected_ids[0];
+
+    uint8_t *image = make_direct_lnx();
+    require(image != NULL, "allocate the descriptor .lnx fixture");
+    adapter_init();
+    reported_descriptors = NULL;
+    descriptor_calls = 0;
+    struct retro_game_info game = {
+        .path = "descriptors.lnx", .data = image, .size = DIRECT_LNX_LEN,
+    };
+    require(retro_load_game(&game), "adapter rejected the descriptor .lnx");
+    require(reported_descriptors != NULL, "the adapter reported no input descriptors");
+    require(descriptor_calls == 1, "the adapter did not report descriptors once");
+    const struct retro_input_descriptor *first = reported_descriptors;
+    for (size_t i = 0; i < rows; ++i) {
+        require(first[i].port == 0, "descriptor port");
+        require(first[i].device == RETRO_DEVICE_JOYPAD, "descriptor device");
+        require(first[i].index == 0, "descriptor index");
+        require(first[i].id == expected_ids[i], "descriptor id order");
+        require(first[i].description != NULL &&
+                strcmp(first[i].description, expected_descriptions[i]) == 0,
+                "descriptor description");
+    }
+    require(first[rows].port == 0 && first[rows].device == 0 &&
+            first[rows].index == 0 && first[rows].id == 0 &&
+            first[rows].description == NULL,
+            "the descriptor table is not NULL-terminated");
+
+    /* A second load reports the same order and ids. */
+    struct retro_input_descriptor copy[10];
+    memcpy(copy, first, sizeof copy);
+    reported_descriptors = NULL;
+    require(retro_load_game(&game), "adapter rejected the descriptor .lnx twice");
+    require(reported_descriptors != NULL, "the second load reported no descriptors");
+    require(descriptor_calls == 2, "the adapter did not report descriptors twice");
+    const struct retro_input_descriptor *second = reported_descriptors;
+    for (size_t i = 0; i <= rows; ++i) {
+        require(second[i].port == copy[i].port, "descriptor port is not stable");
+        require(second[i].device == copy[i].device, "descriptor device is not stable");
+        require(second[i].index == copy[i].index, "descriptor index is not stable");
+        require(second[i].id == copy[i].id, "descriptor id is not stable");
+        if (copy[i].description == NULL) {
+            require(second[i].description == NULL, "descriptor terminator changed");
+        } else {
+            require(second[i].description != NULL &&
+                    strcmp(second[i].description, copy[i].description) == 0,
+                    "descriptor description is not stable");
+        }
+    }
+
+    free(image);
+    retro_unload_game();
+}
+
+static void case_input_empty(void)
+{
+    uint8_t *image = make_input_lnx();
+    require(image != NULL, "allocate the input-responsive .lnx fixture");
+    struct retro_game_info game = {
+        .path = "input.lnx", .data = image, .size = INPUT_LNX_LEN,
+    };
+
+    adapter_init();
+
+    /* Released: no input-state callback at all. The guest stores the pad byte
+       it read to RAM $0400, so the snapshot carries the guest's own read. */
+    retro_set_input_state(NULL);
+    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    require(retro_load_game(&game), "adapter rejected the input-responsive .lnx");
+    require(retro_serialize_size() == CART_SNAPSHOT_SIZE, "input snapshot size");
+    uint8_t *released = malloc(CART_SNAPSHOT_SIZE);
+    require(released != NULL, "allocate the released snapshot");
+    for (unsigned i = 0; i < 30; ++i) {
+        retro_run();
+    }
+    require(retro_serialize(released, CART_SNAPSHOT_SIZE), "save the released snapshot");
+    require(released[SNAPSHOT_PAD_OFFSET] == 0x00u,
+            "the released guest read a nonzero pad");
+
+    /* JOYPAD plus a pressed callback: the guest sees A and the snapshot changes. */
+    press_a = true;
+    retro_set_input_state(input_state_pressed);
+    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    require(retro_load_game(&game), "adapter rejected the pressed .lnx");
+    uint8_t *pressed = malloc(CART_SNAPSHOT_SIZE);
+    require(pressed != NULL, "allocate the pressed snapshot");
+    for (unsigned i = 0; i < 30; ++i) {
+        retro_run();
+    }
+    require(retro_serialize(pressed, CART_SNAPSHOT_SIZE), "save the pressed snapshot");
+    require(memcmp(released, pressed, CART_SNAPSHOT_SIZE) != 0,
+            "the A press did not change the serialized guest state under JOYPAD");
+    require(pressed[SNAPSHOT_PAD_OFFSET] != released[SNAPSHOT_PAD_OFFSET],
+            "the guest did not read the pressed pad byte");
+    require((pressed[SNAPSHOT_PAD_OFFSET] & 0x01u) != 0u,
+            "the A bit did not reach the guest's $FCB0 read");
+
+    /* RETRO_DEVICE_NONE with the same pressed callback: the button is dropped
+       before it reaches the guest, so the snapshot matches the released one. */
+    retro_set_controller_port_device(0, RETRO_DEVICE_NONE);
+    require(retro_load_game(&game), "adapter rejected the disabled .lnx");
+    uint8_t *disabled = malloc(CART_SNAPSHOT_SIZE);
+    require(disabled != NULL, "allocate the disabled snapshot");
+    for (unsigned i = 0; i < 30; ++i) {
+        retro_run();
+    }
+    require(retro_serialize(disabled, CART_SNAPSHOT_SIZE), "save the disabled snapshot");
+    require(memcmp(released, disabled, CART_SNAPSHOT_SIZE) == 0,
+            "the A press reached the guest under RETRO_DEVICE_NONE");
+    require(disabled[SNAPSHOT_PAD_OFFSET] == released[SNAPSHOT_PAD_OFFSET],
+            "the disabled guest read a nonzero pad");
+
+    press_a = false;
+    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    free(disabled);
+    free(pressed);
+    free(released);
+    free(image);
+    retro_unload_game();
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 2, "expected a test case name");
@@ -568,6 +755,10 @@ int main(int argc, char **argv)
         case_serialize();
     } else if (strcmp(argv[1], "serialize_cross_build") == 0) {
         case_serialize_cross_build();
+    } else if (strcmp(argv[1], "input_descriptors") == 0) {
+        case_input_descriptors();
+    } else if (strcmp(argv[1], "input_empty") == 0) {
+        case_input_empty();
     } else {
         require(false, "unknown test case");
     }
