@@ -133,16 +133,22 @@ static void begin_command(lynx_machine *m, uint64_t *tick)
     cs_high(m, tick);
 }
 
-static void send_command(lynx_machine *m, uint64_t *tick, uint8_t opcode,
-                         uint16_t address)
+static void send_frame(lynx_machine *m, uint64_t *tick, uint8_t start,
+                       uint8_t opcode, uint16_t address)
 {
     const uint8_t addr_bits = lynx__eeprom_addr_bits(m->eeprom.config);
-    send_bit(m, tick, 1u);
+    send_bit(m, tick, start);
     send_bit(m, tick, (uint8_t)((opcode >> 1) & 1u));
     send_bit(m, tick, (uint8_t)(opcode & 1u));
     for (uint8_t i = addr_bits; i > 0u; i--) {
         send_bit(m, tick, (uint8_t)(((uint32_t)address >> (uint32_t)(i - 1u)) & 1u));
     }
+}
+
+static void send_command(lynx_machine *m, uint64_t *tick, uint8_t opcode,
+                         uint16_t address)
+{
+    send_frame(m, tick, 1u, opcode, address);
 }
 
 static void send_data(lynx_machine *m, uint64_t *tick, uint16_t value)
@@ -169,6 +175,8 @@ static uint16_t read_data(lynx_machine *m, uint64_t *tick)
 static uint64_t poll_ready(lynx_machine *m, uint64_t *tick, uint64_t busy_start)
 {
     cs_high(m, tick);
+    /* The guest reads DO on IODAT bit 4 only while IODIR bit 4 is an input. */
+    CHECK(lynx__cart_io_write(m, LYNX__CART_IODIR, 0x0Au));
     m->guest_ticks = *tick;
     const uint64_t limit = busy_start + LYNX__EEPROM_BUSY_TICKS + 4096u;
     while (((lynx__cart_io_peek(m, LYNX__CART_IODAT) >> 4) & 1u) == 0u) {
@@ -178,8 +186,20 @@ static uint64_t poll_ready(lynx_machine *m, uint64_t *tick, uint64_t busy_start)
         m->guest_ticks++;
         *tick = m->guest_ticks;
     }
+    CHECK_NAMED(((lynx__cart_io_peek(m, LYNX__CART_IODAT) >> 4) & 1u) == 1u,
+                "eeprom.busy.ready");
     cs_low(m);
     return m->guest_ticks - busy_start;
+}
+
+/* Polls ready and reports the elapsed guest ticks measured from the tick the
+   write or erase committed, which is the absolute busy start. */
+static uint64_t poll_busy(lynx_machine *m, uint64_t *tick)
+{
+    CHECK_NAMED(m->eeprom.busy_until >= LYNX__EEPROM_BUSY_TICKS,
+                "eeprom.busy.set");
+    const uint64_t busy_start = m->eeprom.busy_until - LYNX__EEPROM_BUSY_TICKS;
+    return poll_ready(m, tick, busy_start);
 }
 
 static void expected_key(const lynx_machine *m, uint8_t out[32])
@@ -192,6 +212,20 @@ static void expected_key(const lynx_machine *m, uint8_t out[32])
     const uint8_t config = m->eeprom.config;
     lynx__sha256_update(&hash, &config, 1u);
     lynx__sha256_final(&hash, out);
+}
+
+/* Loads a synthetic `.lnx` whose byte 60 is the selector and asserts the
+   device came up under that config. */
+static void load_config(lynx_machine *m, uint8_t selector)
+{
+    uint8_t *image = make_lnx_image(selector);
+    if (image == NULL) {
+        CHECK(0 && "cannot allocate the synthetic .lnx");
+        return;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+    free(image);
+    CHECK_EQ_U64(m->eeprom.config, selector);
 }
 
 /* ---- Cases --------------------------------------------------------------- */
@@ -278,6 +312,204 @@ static void case_roundtrip(void)
     }
 }
 
+/* Every device and both organizations run the full command matrix: EWEN,
+   WRITE, READ, ERASE, EWDS and the write/erase-while-disabled refusals. The
+   address width is 6/8/10 (16-bit) or 7/9/11 (8-bit) and the data width is 16
+   or 8. */
+static void case_commands(void)
+{
+    static const uint8_t configs[] = {
+        LYNX__EEPROM_93C46,
+        LYNX__EEPROM_93C66,
+        LYNX__EEPROM_93C86,
+        0x81u, /* 93C46, 8-bit organization */
+        0x83u, /* 93C66, 8-bit organization */
+        0x85u, /* 93C86, 8-bit organization */
+    };
+
+    for (size_t c = 0u; c < sizeof configs / sizeof configs[0]; c++) {
+        const uint8_t config = configs[c];
+        const uint8_t addr_bits = lynx__eeprom_addr_bits(config);
+        const uint8_t data_bits = lynx__eeprom_data_bits(config);
+        const uint16_t all_ones = (uint16_t)((1u << addr_bits) - 1u);
+        const uint16_t w0 = data_bits == 8u ? 0x34u : 0x1234u;
+        const uint16_t w1 = data_bits == 8u ? 0xA5u : 0xABCDu;
+        const uint16_t w2 = data_bits == 8u ? 0x3Cu : 0x0F0Fu;
+        const uint16_t erased = data_bits == 8u ? 0xFFu : 0xFFFFu;
+
+        lynx_machine *m = init_machine(eeprom_storage);
+        if (m == NULL) {
+            return;
+        }
+        load_config(m, config);
+        uint64_t tick = 0u;
+
+        /* EWEN with the all-ones address field the pinned 93C66/86 drivers
+           send. */
+        begin_command(m, &tick);
+        send_command(m, &tick, 0u, all_ones);
+        cs_low(m);
+        CHECK_EQ_U64(m->eeprom.ewen, 1u);
+
+        /* WRITE unit 0; the busy window is at least the named policy. */
+        begin_command(m, &tick);
+        send_command(m, &tick, 1u, 0u);
+        send_data(m, &tick, w0);
+        cs_low(m);
+        const uint64_t busy0 = poll_busy(m, &tick);
+        CHECK_NAMED(busy0 >= LYNX__EEPROM_BUSY_TICKS, "eeprom.busy.window");
+        CHECK_EQ_HEX(m->eeprom.data[0], 0x34u);
+        if (data_bits == 16u) {
+            CHECK_EQ_HEX(m->eeprom.data[1], 0x12u);
+        }
+
+        /* READ unit 0 returns the written unit. */
+        begin_command(m, &tick);
+        send_command(m, &tick, 2u, 0u);
+        CHECK_EQ_HEX(read_data(m, &tick), w0);
+        cs_low(m);
+
+        /* WRITE unit 1, then ERASE it and read back all ones. */
+        begin_command(m, &tick);
+        send_command(m, &tick, 1u, 1u);
+        send_data(m, &tick, w1);
+        cs_low(m);
+        const uint64_t busy1 = poll_busy(m, &tick);
+        CHECK_NAMED(busy1 >= LYNX__EEPROM_BUSY_TICKS, "eeprom.busy.window");
+        CHECK_EQ_HEX(m->eeprom.data[(size_t)1u * (data_bits == 16u ? 2u : 1u)],
+                     (uint8_t)(w1 & 0xFFu));
+
+        begin_command(m, &tick);
+        send_command(m, &tick, 3u, 1u);
+        cs_low(m);
+        const uint64_t busy2 = poll_busy(m, &tick);
+        CHECK_NAMED(busy2 >= LYNX__EEPROM_BUSY_TICKS, "eeprom.busy.window");
+        begin_command(m, &tick);
+        send_command(m, &tick, 2u, 1u);
+        CHECK_EQ_HEX(read_data(m, &tick), erased);
+        cs_low(m);
+
+        /* EWDS: a write and an erase leave the array unchanged. */
+        begin_command(m, &tick);
+        send_command(m, &tick, 0u, 0u);
+        cs_low(m);
+        CHECK_EQ_U64(m->eeprom.ewen, 0u);
+
+        begin_command(m, &tick);
+        send_command(m, &tick, 3u, 0u);
+        cs_low(m);
+        CHECK_EQ_U64(m->eeprom.busy_until, 0u);
+        begin_command(m, &tick);
+        send_command(m, &tick, 2u, 0u);
+        CHECK_EQ_HEX(read_data(m, &tick), w0);
+        cs_low(m);
+
+        begin_command(m, &tick);
+        send_command(m, &tick, 1u, 2u);
+        send_data(m, &tick, w2);
+        cs_low(m);
+        CHECK_EQ_U64(m->eeprom.busy_until, 0u);
+        begin_command(m, &tick);
+        send_command(m, &tick, 2u, 2u);
+        CHECK_EQ_HEX(read_data(m, &tick), 0u);
+        cs_low(m);
+    }
+
+    lynx_machine *m = init_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    load_config(m, LYNX__EEPROM_93C46);
+    uint64_t tick = 0u;
+
+    /* A CS falling edge mid-command aborts the partial frame. */
+    begin_command(m, &tick);
+    send_bit(m, &tick, 1u);
+    send_bit(m, &tick, 1u);
+    cs_low(m);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_IDLE);
+
+    /* The pinned 93C46 driver's 110000 EWEN field enables a write; so does the
+       all-ones field. */
+    begin_command(m, &tick);
+    send_command(m, &tick, 0u, 0x30u);
+    cs_low(m);
+    CHECK_NAMED(m->eeprom.ewen == 1u, "eeprom.ewen.93c46");
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 0u);
+    send_data(m, &tick, 0x1234u);
+    cs_low(m);
+    poll_busy(m, &tick);
+    begin_command(m, &tick);
+    send_command(m, &tick, 2u, 0u);
+    CHECK_EQ_HEX(read_data(m, &tick), 0x1234u);
+    cs_low(m);
+
+    begin_command(m, &tick);
+    send_command(m, &tick, 0u, 0u);
+    cs_low(m);
+    CHECK_EQ_U64(m->eeprom.ewen, 0u);
+    begin_command(m, &tick);
+    send_command(m, &tick, 0u, 0x3Fu);
+    cs_low(m);
+    CHECK_EQ_U64(m->eeprom.ewen, 1u);
+
+    /* A zero start bit is ignored; the next valid command works. */
+    begin_command(m, &tick);
+    send_frame(m, &tick, 0u, 1u, 0u);
+    send_data(m, &tick, 0x5555u);
+    cs_low(m);
+    CHECK_EQ_HEX(m->eeprom.data[0], 0x34u);
+    begin_command(m, &tick);
+    send_command(m, &tick, 2u, 0u);
+    CHECK_EQ_HEX(read_data(m, &tick), 0x1234u);
+    cs_low(m);
+
+    /* An opcode-00 address whose top two bits are 01 is neither EWEN nor
+       EWDS, so the latch is unchanged and the next command works. */
+    begin_command(m, &tick);
+    send_command(m, &tick, 0u, 0x10u);
+    cs_low(m);
+    CHECK_EQ_U64(m->eeprom.ewen, 1u);
+    begin_command(m, &tick);
+    send_command(m, &tick, 2u, 0u);
+    CHECK_EQ_HEX(read_data(m, &tick), 0x1234u);
+    cs_low(m);
+
+    /* A command raised while the device is busy is ignored until CS falls. */
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 1u);
+    send_data(m, &tick, 0xABCDu);
+    cs_low(m);
+    CHECK_NAMED(m->eeprom.busy_until != 0u, "eeprom.busy.live");
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 2u);
+    send_data(m, &tick, 0x0F0Fu);
+    cs_low(m);
+    CHECK_EQ_HEX(m->eeprom.data[4], 0x00u);
+    CHECK_EQ_HEX(m->eeprom.data[5], 0x00u);
+    const uint64_t busy3 = poll_busy(m, &tick);
+    CHECK_NAMED(busy3 >= LYNX__EEPROM_BUSY_TICKS, "eeprom.busy.window");
+    begin_command(m, &tick);
+    send_command(m, &tick, 2u, 2u);
+    CHECK_EQ_HEX(read_data(m, &tick), 0x0000u);
+    cs_low(m);
+
+    /* The counter-to-clock arithmetic: CS is raised at 128 and one clock bit
+       costs four RCART0 accesses. */
+    lynx_machine *m4 = init_machine(eeprom_storage);
+    if (m4 == NULL) {
+        return;
+    }
+    load_config(m4, LYNX__EEPROM_93C46);
+    uint64_t tick4 = 0u;
+    begin_command(m4, &tick4);
+    CHECK_EQ_U64(m4->cart.counter, 128u);
+    send_bit(m4, &tick4, 1u);
+    CHECK_EQ_U64(m4->cart.counter, 132u);
+    cs_low(m4);
+}
+
 /* ---- Dispatch ------------------------------------------------------------ */
 
 struct eeprom_case {
@@ -287,6 +519,7 @@ struct eeprom_case {
 
 static const struct eeprom_case cases[] = {
     {"roundtrip", case_roundtrip},
+    {"commands", case_commands},
 };
 
 int main(int argc, char **argv)

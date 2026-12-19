@@ -7,3 +7,4 @@ lynx_sanitize(lynx-test-eeprom)
 set_target_properties(lynx-test-eeprom PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/tests)
 
 lynx_add_test(NAME api.eeprom_roundtrip COMMAND lynx-test-eeprom roundtrip LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.eeprom_commands COMMAND lynx-test-eeprom commands LABELS api TIMEOUT 120)
