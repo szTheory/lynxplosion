@@ -127,7 +127,7 @@ int main(int argc, char **argv)
 
     struct retro_system_info info;
     retro_get_system_info(&info);
-    require(strcmp(info.valid_extensions, "bll") == 0 && !info.need_fullpath,
+    require(strcmp(info.valid_extensions, "bll|lnx") == 0 && !info.need_fullpath,
             "unexpected content contract");
 
     struct retro_game_info game = {.path = argv[1], .data = bytes, .size = size};

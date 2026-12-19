@@ -8,7 +8,7 @@ target_include_directories(lynx-test-libretro PRIVATE
   ${PROJECT_SOURCE_DIR}/include
   ${PROJECT_SOURCE_DIR}/third_party/libretro
   ${PROJECT_SOURCE_DIR}/frontend/libretro)
-target_link_libraries(lynx-test-libretro PRIVATE lynxplosion_libretro)
+target_link_libraries(lynx-test-libretro PRIVATE lynxplosion_libretro lynx_core_plain)
 lynx_warnings(lynx-test-libretro)
 set_target_properties(lynx-test-libretro PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/tests)
@@ -21,6 +21,8 @@ lynx_add_test(NAME libretro.reset
   COMMAND lynx-test-libretro reset LABELS libretro TIMEOUT 30)
 lynx_add_test(NAME libretro.identity
   COMMAND lynx-test-libretro identity LABELS libretro TIMEOUT 30)
+lynx_add_test(NAME libretro.load_large
+  COMMAND lynx-test-libretro load_large LABELS libretro TIMEOUT 30)
 
 # The exported-symbol proof. The positive check reads the shipped adapter; the
 # negative control reads the core twin, which cannot define the accessor, so a

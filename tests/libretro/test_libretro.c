@@ -14,6 +14,8 @@ enum {
     SHIM_LNX_PAGE0 = 1024,
     SHIM_LNX_DATA = 530,
     SHIM_LNX_LEN = 64 + SHIM_LNX_DATA,
+    LARGE_LNX_PAGE0 = 2048,
+    LARGE_LNX_CAPACITY = LARGE_LNX_PAGE0 * 256,
     CART_ROM_WINDOW = 512
 };
 
@@ -172,6 +174,65 @@ static uint8_t *make_shim_lnx(void)
     return image;
 }
 
+/* A .lnx of exactly total bytes: page0 2048, page1 0, version 1, JMP $FE00 at
+   the top-512 window and the 0xFE00 vector at capacity0 - 4. */
+static uint8_t *make_large_lnx(size_t total)
+{
+    uint8_t *image = calloc(total, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    write_lnx_header(image, LARGE_LNX_PAGE0);
+    const size_t capacity = (size_t)LARGE_LNX_CAPACITY;
+    if (total >= 64u + capacity) {
+        image[64u + capacity - CART_ROM_WINDOW] = 0x4Cu;
+        image[64u + capacity - CART_ROM_WINDOW + 1u] = 0x00u;
+        image[64u + capacity - CART_ROM_WINDOW + 2u] = 0xFEu;
+        image[64u + capacity - 4u] = 0x00u;
+        image[64u + capacity - 3u] = 0xFEu;
+    }
+    return image;
+}
+
+/* A BLL object of exactly len bytes with the given declared length and load
+   address. The payload is zero-filled. */
+static uint8_t *make_bll_object(size_t len, uint16_t declared, uint16_t load_addr)
+{
+    uint8_t *object = calloc(len, 1u);
+    if (object == NULL) {
+        return NULL;
+    }
+    object[0] = 0x80u;
+    object[1] = 0x08u;
+    object[2] = (uint8_t)(load_addr >> 8);
+    object[3] = (uint8_t)(load_addr & 0xFFu);
+    object[4] = (uint8_t)(declared >> 8);
+    object[5] = (uint8_t)(declared & 0xFFu);
+    memcpy(object + 6u, "BS93", 4u);
+    return object;
+}
+
+static lynx_machine *open_machine(void)
+{
+    const size_t size = lynx_machine_size();
+    const size_t align = lynx_machine_align();
+    const size_t capacity = (size + align - 1u) / align * align;
+    void *storage = aligned_alloc(align, capacity);
+    require(storage != NULL, "allocate a test-owned machine");
+    lynx_config config;
+    lynx_config_default(&config);
+    lynx_machine *m = NULL;
+    require(lynx_machine_init(storage, size, &config, &m) == LYNX_OK,
+            "initialize a test-owned machine");
+    return m;
+}
+
+static void close_machine(lynx_machine *m)
+{
+    lynx_machine_deinit(m);
+    free(m);
+}
+
 static void case_load_bll(void)
 {
     lynx_identity id;
@@ -318,6 +379,83 @@ static void case_reset(void)
     retro_unload_game();
 }
 
+static void case_load_large(void)
+{
+    adapter_init();
+
+    /* The maximum accepted .lnx: 64 + 524288 bytes. */
+    uint8_t *max = make_large_lnx(64u + LARGE_LNX_CAPACITY);
+    require(max != NULL, "allocate the maximum .lnx");
+    struct retro_game_info game = {
+        .path = "large.lnx", .data = max, .size = 64u + LARGE_LNX_CAPACITY,
+    };
+    require(retro_load_game(&game), "adapter rejected the maximum .lnx");
+    lynx_identity id;
+    require(lynxplosion_libretro_identity(&id), "identity after the maximum .lnx");
+    require(id.object_len == 64u + LARGE_LNX_CAPACITY, "maximum .lnx object length");
+    require(id.content_len == LARGE_LNX_CAPACITY, "maximum .lnx content length");
+    require(id.content_format == LYNX_CONTENT_LNX, "maximum .lnx content format");
+    free(max);
+    retro_unload_game();
+
+    /* One byte over the maximum: the adapter refuses it and the direct loader
+       reports LYNX_ERR_RANGE. */
+    const size_t over_len = 64u + LARGE_LNX_CAPACITY + 1u;
+    uint8_t *over = make_large_lnx(over_len);
+    require(over != NULL, "allocate the over-large .lnx");
+    struct retro_game_info over_game = {
+        .path = "over.lnx", .data = over, .size = over_len,
+    };
+    require(!retro_load_game(&over_game), "adapter accepted the over-large .lnx");
+    lynx_machine *m = open_machine();
+    require(lynx_load_lnx(m, over, over_len) == LYNX_ERR_RANGE,
+            "direct loader did not refuse the over-large .lnx");
+    close_machine(m);
+    free(over);
+
+    /* The largest representable BLL: a 65535-byte object at 0x0200 whose
+       65525-byte payload overflows the 64 KiB address space. */
+    uint8_t *big_bll = make_bll_object(65535u, 0xFFFFu, 0x0200u);
+    require(big_bll != NULL, "allocate the 65535-byte BLL");
+    struct retro_game_info big_game = {
+        .path = "big.bll", .data = big_bll, .size = 65535u,
+    };
+    require(!retro_load_game(&big_game), "adapter accepted the 65535-byte BLL");
+    m = open_machine();
+    require(lynx_load_bll(m, big_bll, 65535u) == LYNX_ERR_RANGE,
+            "direct loader did not refuse the 65535-byte BLL");
+    close_machine(m);
+    free(big_bll);
+
+    /* A 12-byte object declaring 11 is a declared-length mismatch, not a
+       range refusal. */
+    uint8_t *short_bll = make_bll_object(12u, 11u, 0x0200u);
+    require(short_bll != NULL, "allocate the declared-length BLL");
+    struct retro_game_info short_game = {
+        .path = "short.bll", .data = short_bll, .size = 12u,
+    };
+    require(!retro_load_game(&short_game), "adapter accepted the declared-length mismatch");
+    m = open_machine();
+    require(lynx_load_bll(m, short_bll, 12u) == LYNX_ERR_SIZE,
+            "direct loader did not report LYNX_ERR_SIZE");
+    close_machine(m);
+    free(short_bll);
+
+    /* A 65536-byte object is refused at the UINT16_MAX bound before the
+       declared-length check. */
+    uint8_t *huge_bll = make_bll_object(65536u, 0xFFFFu, 0x0200u);
+    require(huge_bll != NULL, "allocate the 65536-byte BLL");
+    struct retro_game_info huge_game = {
+        .path = "huge.bll", .data = huge_bll, .size = 65536u,
+    };
+    require(!retro_load_game(&huge_game), "adapter accepted the 65536-byte BLL");
+    m = open_machine();
+    require(lynx_load_bll(m, huge_bll, 65536u) == LYNX_ERR_RANGE,
+            "direct loader did not refuse the 65536-byte BLL");
+    close_machine(m);
+    free(huge_bll);
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 2, "expected a test case name");
@@ -329,6 +467,8 @@ int main(int argc, char **argv)
         case_reset();
     } else if (strcmp(argv[1], "identity") == 0) {
         case_identity();
+    } else if (strcmp(argv[1], "load_large") == 0) {
+        case_load_large();
     } else {
         require(false, "unknown test case");
     }

@@ -60,7 +60,7 @@ void retro_get_system_info(struct retro_system_info *info)
     *info = (struct retro_system_info){
         .library_name = "Lynxplosion",
         .library_version = "0.1.0-preview",
-        .valid_extensions = "bll",
+        .valid_extensions = "bll|lnx",
     };
 }
 
@@ -228,7 +228,13 @@ bool retro_load_game(const struct retro_game_info *game)
     lynx_config config;
     lynx_machine *loaded = NULL;
     lynx_config_default(&config);
-    config.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
+    /* A cartridge .lnx carries a cc65 runtime that programs DISPCTL 0x0D and
+       SUZYBUSEN/SPRGO, which VIDEO_POLICY1 refuses by design. The tier-A BLL
+       demo keeps its existing VIDEO_POLICY1 behavior, so the policy follows
+       the structurally sniffed format, never the path extension. */
+    const bool is_lnx = game->size >= 4u && memcmp(copy, "LYNX", 4u) == 0;
+    config.timing_policy = is_lnx ? LYNX_TIMING_POLICY_SUZY1
+                                  : LYNX_TIMING_POLICY_VIDEO_POLICY1;
     /* The pinned cc65 stage-1 plaintext initializes SERCTL ($FD8C) before it
        reaches the cart, so the opt-in UART must be present or a real .lnx
        stops with LYNX_STOP_UNAVAILABLE. The feature is additive; the adapter
