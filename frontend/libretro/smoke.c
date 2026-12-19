@@ -143,6 +143,16 @@ int main(int argc, char **argv)
     require(av.timing.fps == 60 && av.timing.sample_rate == 40000, "unexpected frontend cadence");
 
     if (is_lnx) {
+        /* One save/restore round trip through the shipped adapter, backed by
+           the existing snapshot. The buffer is host-owned; the adapter opens
+           no file. */
+        const size_t snapshot_size = retro_serialize_size();
+        require(snapshot_size > 0, "the loaded .lnx reports no snapshot size");
+        uint8_t *snapshot = malloc(snapshot_size);
+        require(snapshot != NULL, "cannot allocate the smoke snapshot");
+        require(retro_serialize(snapshot, snapshot_size), "cannot save the smoke snapshot");
+        require(retro_unserialize(snapshot, snapshot_size), "cannot restore the smoke snapshot");
+        free(snapshot);
         run_frames(30);
         require(video_calls == 30, "incorrect callback counts");
         require(!guest_stopped_logged, "lnx guest stopped before the next frontend frame");

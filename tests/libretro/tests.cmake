@@ -23,6 +23,12 @@ lynx_add_test(NAME libretro.identity
   COMMAND lynx-test-libretro identity LABELS libretro TIMEOUT 30)
 lynx_add_test(NAME libretro.load_large
   COMMAND lynx-test-libretro load_large LABELS libretro TIMEOUT 30)
+lynx_add_test(NAME libretro.serialize_unloaded
+  COMMAND lynx-test-libretro serialize_unloaded LABELS libretro TIMEOUT 30)
+lynx_add_test(NAME libretro.serialize
+  COMMAND lynx-test-libretro serialize LABELS libretro TIMEOUT 30)
+lynx_add_test(NAME libretro.serialize_cross_build
+  COMMAND lynx-test-libretro serialize_cross_build LABELS libretro TIMEOUT 30)
 
 # The exported-symbol proof. The positive check reads the shipped adapter; the
 # negative control reads the core twin, which cannot define the accessor, so a

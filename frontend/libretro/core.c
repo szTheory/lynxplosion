@@ -396,9 +396,36 @@ void retro_run(void)
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
-size_t retro_serialize_size(void) { return 0; }
-bool retro_serialize(void *data, size_t len) { (void)data; (void)len; return false; }
-bool retro_unserialize(const void *data, size_t len) { (void)data; (void)len; return false; }
+
+/* Save states are the existing versioned snapshot (format 11 for a cartridge
+   machine). No adapter-owned format, label or buffer is introduced: the core
+   validates the header, build id, identity and payload SHA before it applies,
+   so a cross-build blob is refused and leaves the machine byte-identical. */
+size_t retro_serialize_size(void)
+{
+    size_t size = 0;
+    if (machine == NULL || lynx_snapshot_size(machine, &size) != LYNX_OK) {
+        return 0;
+    }
+    return size;
+}
+
+bool retro_serialize(void *data, size_t len)
+{
+    if (machine == NULL || data == NULL || len < retro_serialize_size()) {
+        return false;
+    }
+    size_t written = 0;
+    return lynx_snapshot_save(machine, (uint8_t *)data, len, &written) == LYNX_OK;
+}
+
+bool retro_unserialize(const void *data, size_t len)
+{
+    if (machine == NULL || data == NULL) {
+        return false;
+    }
+    return lynx_snapshot_restore(machine, (const uint8_t *)data, len) == LYNX_OK;
+}
 void retro_cheat_reset(void) {}
 void retro_cheat_set(unsigned index, bool enabled, const char *code)
 {

@@ -16,7 +16,8 @@ enum {
     SHIM_LNX_LEN = 64 + SHIM_LNX_DATA,
     LARGE_LNX_PAGE0 = 2048,
     LARGE_LNX_CAPACITY = LARGE_LNX_PAGE0 * 256,
-    CART_ROM_WINDOW = 512
+    CART_ROM_WINDOW = 512,
+    CART_SNAPSHOT_SIZE = 81096
 };
 
 /* The 12-byte minimal tier-A BLL: header 80 08, load address 0x0200, declared
@@ -456,6 +457,98 @@ static void case_load_large(void)
     free(huge_bll);
 }
 
+static void case_serialize_unloaded(void)
+{
+    adapter_init();
+    uint8_t buffer[1] = {0};
+    require(retro_serialize_size() == 0, "unloaded serialize size is not zero");
+    require(!retro_serialize(buffer, sizeof buffer), "unloaded serialize succeeded");
+    require(!retro_unserialize(buffer, sizeof buffer), "unloaded unserialize succeeded");
+}
+
+static void case_serialize(void)
+{
+    uint8_t *image = make_direct_lnx();
+    require(image != NULL, "allocate the serialize .lnx fixture");
+    adapter_init();
+    struct retro_game_info game = {
+        .path = "serialize.lnx", .data = image, .size = DIRECT_LNX_LEN,
+    };
+    require(retro_load_game(&game), "adapter rejected the serialize .lnx");
+    require(retro_serialize_size() == CART_SNAPSHOT_SIZE, "cartridge snapshot size");
+    require(retro_serialize_size() == CART_SNAPSHOT_SIZE,
+            "cartridge snapshot size is not constant");
+
+    uint8_t *first = malloc(CART_SNAPSHOT_SIZE);
+    uint8_t *second = malloc(CART_SNAPSHOT_SIZE);
+    uint8_t *short_buffer = malloc(CART_SNAPSHOT_SIZE);
+    require(first != NULL && second != NULL && short_buffer != NULL,
+            "allocate snapshot buffers");
+    require(retro_serialize(first, CART_SNAPSHOT_SIZE), "save the first snapshot");
+
+    for (unsigned i = 0; i < 8; ++i) {
+        retro_run();
+    }
+    require(retro_unserialize(first, CART_SNAPSHOT_SIZE), "restore the saved snapshot");
+    require(retro_serialize(second, CART_SNAPSHOT_SIZE), "save after the restore");
+    require(memcmp(first, second, CART_SNAPSHOT_SIZE) == 0,
+            "save/restore round trip is not byte-identical");
+
+    memset(short_buffer, 0xAA, CART_SNAPSHOT_SIZE);
+    require(!retro_serialize(short_buffer, CART_SNAPSHOT_SIZE - 1u),
+            "a short save buffer was accepted");
+    bool untouched = true;
+    for (size_t i = 0; i < CART_SNAPSHOT_SIZE; ++i) {
+        untouched &= short_buffer[i] == 0xAAu;
+    }
+    require(untouched, "a refused short save wrote to the buffer");
+    require(!retro_unserialize(first, CART_SNAPSHOT_SIZE - 1u),
+            "a short restore buffer was accepted");
+    require(!retro_unserialize(first, 0), "a zero-length restore was accepted");
+    require(retro_serialize(second, CART_SNAPSHOT_SIZE),
+            "a fresh save failed after the refusals");
+    require(memcmp(first, second, CART_SNAPSHOT_SIZE) == 0,
+            "a refused restore changed the machine");
+
+    free(short_buffer);
+    free(second);
+    free(first);
+    free(image);
+    retro_unload_game();
+}
+
+static void case_serialize_cross_build(void)
+{
+    uint8_t *image = make_direct_lnx();
+    require(image != NULL, "allocate the cross-build .lnx fixture");
+    adapter_init();
+    struct retro_game_info game = {
+        .path = "cross.lnx", .data = image, .size = DIRECT_LNX_LEN,
+    };
+    require(retro_load_game(&game), "adapter rejected the cross-build .lnx");
+
+    uint8_t *valid = malloc(CART_SNAPSHOT_SIZE);
+    uint8_t *tampered = malloc(CART_SNAPSHOT_SIZE);
+    uint8_t *fresh = malloc(CART_SNAPSHOT_SIZE);
+    require(valid != NULL && tampered != NULL && fresh != NULL,
+            "allocate cross-build snapshot buffers");
+    require(retro_serialize(valid, CART_SNAPSHOT_SIZE), "save the valid snapshot");
+    memcpy(tampered, valid, CART_SNAPSHOT_SIZE);
+    tampered[16] ^= 0xFFu; /* First build-id byte in the format-11 header. */
+    require(!retro_unserialize(tampered, CART_SNAPSHOT_SIZE),
+            "a cross-build restore was accepted");
+    require(retro_serialize(fresh, CART_SNAPSHOT_SIZE),
+            "a fresh save failed after the cross-build refusal");
+    require(memcmp(valid, fresh, CART_SNAPSHOT_SIZE) == 0,
+            "a refused cross-build restore changed the machine");
+
+    free(fresh);
+    free(tampered);
+    free(valid);
+    free(image);
+    retro_unload_game();
+}
+
 int main(int argc, char **argv)
 {
     require(argc == 2, "expected a test case name");
@@ -469,6 +562,12 @@ int main(int argc, char **argv)
         case_identity();
     } else if (strcmp(argv[1], "load_large") == 0) {
         case_load_large();
+    } else if (strcmp(argv[1], "serialize_unloaded") == 0) {
+        case_serialize_unloaded();
+    } else if (strcmp(argv[1], "serialize") == 0) {
+        case_serialize();
+    } else if (strcmp(argv[1], "serialize_cross_build") == 0) {
+        case_serialize_cross_build();
     } else {
         require(false, "unknown test case");
     }

@@ -264,6 +264,9 @@ libretro.load_bll	libretro
 libretro.load_large	libretro
 libretro.load_lnx	libretro
 libretro.reset	libretro
+libretro.serialize	libretro
+libretro.serialize_cross_build	libretro
+libretro.serialize_unloaded	libretro
 memory.map_matrix	memory
 memory.map_matrix.self_test	memory
 memory.rom_unavailable	memory
