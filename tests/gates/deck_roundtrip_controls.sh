@@ -235,5 +235,36 @@ archive=$work/variant-sums.tar.gz
 make_archive "$variant" "$archive"
 expect_fail completeness "$archive" 'SHA256SUMS does not list shim-cart.lnx' --archive-only
 
+# The Deck package step must run on pull requests while the artifact upload
+# stays push-only. Read the step blocks from the workflow, not a rendered YAML.
+check_workflow() {
+  workflow=$project/.github/workflows/ci.yml
+  [ -f "$workflow" ] || fail workflow "the CI workflow is missing: $workflow"
+  deck=$(awk '
+    /^      - name: Build and smoke-test the Deck preview$/ { inblock = 1; next }
+    inblock && /^      - / { exit }
+    inblock { print }
+  ' "$workflow")
+  [ -n "$deck" ] || fail workflow "the Deck build step is missing"
+  case $deck in
+    *"if: github.event_name == 'push'"*)
+      fail workflow "the Deck build step is still push-only"
+      ;;
+  esac
+  upload=$(awk '
+    /^      - uses: actions\/upload-artifact/ { inblock = 1; next }
+    inblock && /^      - / { exit }
+    inblock { print }
+  ' "$workflow")
+  [ -n "$upload" ] || fail workflow "the artifact upload step is missing"
+  case $upload in
+    *"if: github.event_name == 'push'"*) ;;
+    *) fail workflow "the artifact upload lost its push-only condition" ;;
+  esac
+  ok workflow
+}
+
+check_workflow
+
 printf 'deck_roundtrip_controls: all planted controls failed at their named assertions\n'
 rm -rf "$work"

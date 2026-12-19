@@ -2,8 +2,10 @@
 
 This Linux x86-64 build runs two project homebrew demos through RetroArch:
 `av_probe.bll` (input and video marker) and `audio_probe.bll` (audible
-midrange tone). Both use direct RAM load and require no BIOS. Cartridge
-formats such as `.lnx`, saves and cheats are outside this preview.
+midrange tone). It also ships `shim-cart.lnx`, a project-authored cc65
+cartridge image that exercises the `.lnx` shim-tier load path. The `.bll`
+demos use direct RAM load and the cartridge fixture uses the shim tier; none
+require a BIOS. Saves and cheats are outside this preview.
 
 ## Already verified — no action needed
 
@@ -83,16 +85,21 @@ to your existing file:
 If ES-DE cannot find the installed core through `%CORE_RETROARCH%`, use its
 quoted absolute path as seen by RetroArch. ES-DE documents the
 [custom system fields and emulator placeholders](https://gitlab.com/es-de/emulationstation-de/-/blob/master/INSTALL.md#es_systemsxml).
-The packaged smoke test exercises the libretro callbacks against both
-bundled demos. The Deck and ES-DE launch are separate physical checks.
+The packaged smoke test exercises the libretro callbacks against both bundled
+demos and the cartridge fixture. The Deck and ES-DE launch are separate
+physical checks.
 
 ## Building another preview
 
 On x86-64 Linux, run `sh scripts/check.sh` from a clean checkout, then run
 `sh scripts/package-deck-preview.sh PATH_TO_EXISTING_OUTPUT_DIRECTORY`.
 The package contains the library, core info, both original homebrew demos,
-licence notices, checksums and the source commit. The Linux CI run on main
-produces the same bundle after the full gate. Use the artifact from the exact
+the `shim-cart.lnx` cartridge fixture, licence notices, checksums and the
+source commit. After writing the archive the script verifies its sidecar, its
+exact member list and `SHA256SUMS`, extracts it, and re-runs the extracted
+`lynxplosion_libretro.so` against all three contents on Linux x86-64. The
+Linux CI run on pull requests and main produces the same bundle after the full
+gate; only the artifact upload is push-only. Use the artifact from the exact
 checked commit when cutting a GitHub prerelease.
 
 ## Before publishing

@@ -29,7 +29,6 @@ jobs:
           LYNX_RATCHET_HEAD: ${{ github.event.pull_request.head.sha }}
           LYNX_RATCHET_ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
       - name: Build and smoke-test the Deck preview
-        if: github.event_name == 'push'
         run: |
           mkdir "$RUNNER_TEMP/deck-preview"
           sh scripts/package-deck-preview.sh "$RUNNER_TEMP/deck-preview"
