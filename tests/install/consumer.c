@@ -14,7 +14,7 @@
 
 /* What this consumer was written for. A compile error here means the public
    API changed and this consumer must be revisited. */
-#define CONSUMER_API_VERSION 3u
+#define CONSUMER_API_VERSION 4u
 _Static_assert(LYNX_API_VERSION == CONSUMER_API_VERSION,
                "consumer was written against another API version");
 

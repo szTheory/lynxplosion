@@ -108,6 +108,7 @@ void lynx__cart_reset(struct lynx_machine *m)
     m->cart.cost_ticks = (uint8_t)LYNX__CART_COST_DEFAULT;
     m->cart.read_addr = LYNX__CART_READ_ADDR_NONE;
     memset(m->cart_image, 0, sizeof m->cart_image);
+    lynx__eeprom_reset(m);
 }
 
 /* The four Mikey cartridge registers are cart-backed I/O: available only when
@@ -131,7 +132,7 @@ uint8_t lynx__cart_io_peek(const struct lynx_machine *m, uint16_t addr)
         return 0u;
     }
     if (addr == LYNX__CART_IODIR) return m->cart.iodir;
-    if (addr == LYNX__CART_IODAT) return m->cart.iodat;
+    if (addr == LYNX__CART_IODAT) return lynx__eeprom_iodat_peek(m);
     if (addr == LYNX__CART_SYSCTL1) return m->cart.sysctl1;
     /* AUDIN is a read-only placeholder until Phase 16. */
     return 0u;
@@ -148,6 +149,9 @@ bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value)
     }
     if (addr == LYNX__CART_IODAT) {
         m->cart.iodat = value;
+        lynx__eeprom_pins(m, (uint8_t)((m->cart.counter >> 7) & 1u),
+                          (uint8_t)((m->cart.counter >> 1) & 1u),
+                          (uint8_t)((value >> 4) & 1u), m->guest_ticks);
         return true;
     }
     if (addr == LYNX__CART_AUDIN) {
@@ -168,6 +172,8 @@ bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value)
             m->cart.block = (uint8_t)(((uint32_t)m->cart.block << 1) |
                                       ((uint32_t)(m->cart.iodat >> 1) & 1u));
         }
+        lynx__eeprom_pins(m, 0u, 0u, (uint8_t)((m->cart.iodat >> 4) & 1u),
+                          m->guest_ticks);
     }
     m->cart.chip_enable_edge = edge;
     return true;
@@ -288,6 +294,9 @@ void lynx__cart_event(struct lynx_machine *m, uint64_t tick)
         m->cart.counter = (uint16_t)((m->cart.counter + 1u) & LYNX__CART_COUNTER_MASK);
         m->cart.read_pending = 0u;
         m->cart.release_tick = 0u;
+        lynx__eeprom_pins(m, (uint8_t)((m->cart.counter >> 7) & 1u),
+                          (uint8_t)((m->cart.counter >> 1) & 1u),
+                          (uint8_t)((m->cart.iodat >> 4) & 1u), tick);
     }
     if (m->cart.blind_write != 0u && m->cart.ready_tick == tick) {
         m->cart.blind_write = 0u;
@@ -528,6 +537,15 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
     const uint32_t bank0_len = data_len <= capacity0 ? (uint32_t)data_len : capacity0;
     const uint32_t bank1_len = (uint32_t)data_len - bank0_len;
 
+    /* The `.lnx` byte-60 selector chooses the cartridge-port EEPROM: 0 means no
+       device, 1/3/5 select 93C46/66/86 and 0x81/0x83/0x85 select the 8-bit
+       organization. The check runs before hashing and power-on, so a refused
+       selector leaves the whole instance byte-identical and creates no device. */
+    const uint8_t eeprom_config = bytes[60];
+    if (eeprom_config != 0u && !lynx__eeprom_config_valid(eeprom_config)) {
+        return LYNX_ERR_LNX_EEPROM;
+    }
+
     /* A zero cart reset vector would start the CPU at 0 with no program. The
        pinned cc65 .lnx supplies no reset vector, so a vector that lies beyond
        the supplied bytes reads as zero and is refused. The vector stays at the
@@ -571,6 +589,7 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
     lynx__sha256_final(&payload_hash, payload_sha256);
 
     lynx__power_on(m);
+    lynx__eeprom_configure(m, eeprom_config);
     memcpy(m->cart_image, bytes + 64u, data_len);
     m->cart.present = 1u;
     m->cart.block_size = page0;
@@ -648,6 +667,14 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
     const uint32_t bank0_len = data_len <= capacity0 ? (uint32_t)data_len : capacity0;
     const uint32_t bank1_len = (uint32_t)data_len - bank0_len;
 
+    /* The same byte-60 selector check as the plain loader, before the stage-1
+       signature and window checks, so a refused selector is a named EEPROM
+       refusal rather than a stage-1 or window refusal. */
+    const uint8_t eeprom_config = bytes[60];
+    if (eeprom_config != 0u && !lynx__eeprom_config_valid(eeprom_config)) {
+        return LYNX_ERR_LNX_EEPROM;
+    }
+
     /* The pinned stage-1 signature is the first 52 data bytes. A truncated
        region is a signature refusal, not a size refusal: the container is well
        formed but cannot be the pinned image. */
@@ -692,6 +719,7 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
     lynx__sha256_final(&payload_hash, payload_sha256);
 
     lynx__power_on(m);
+    lynx__eeprom_configure(m, eeprom_config);
     memcpy(m->cart_image, bytes + 64u, data_len);
     memcpy(m->cart_image + capacity0 - LYNX__CART_ROM_WINDOW, lynx__shim_image,
            LYNX__CART_ROM_WINDOW);

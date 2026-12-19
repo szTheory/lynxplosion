@@ -44,7 +44,9 @@ enum {
     LYNX_ERR_LNX_NO_ENTRY = 15,     /* the cart reset vector is zero; a pinned-cc65 image needs lynx_load_lnx_shim */
     LYNX_ERR_LNX_STAGE1 = 16,       /* the 52-byte stage-1 signature does not match */
     LYNX_ERR_LNX_WINDOW = 17,       /* the shim ROM window is not free */
-    LYNX_ERR_LNX_1MB = 18           /* the declared (page0 + page1) * 256 exceeds 512 KiB */
+    LYNX_ERR_LNX_1MB = 18,          /* the declared (page0 + page1) * 256 exceeds 512 KiB */
+    LYNX_ERR_LNX_EEPROM = 19,       /* the .lnx byte-60 EEPROM selector is refused */
+    LYNX_ERR_SAVE_KEY = 20          /* the caller key does not match the loaded content */
 };
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH
@@ -317,6 +319,34 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
    state, range, magic, version, page and size refusals as lynx_load_lnx.
    Every refusal leaves the full instance byte-identical. */
 lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len);
+
+/* Host-owned cartridge-port serial EEPROM saves. The device is selected by
+   `.lnx` byte 60 at load: 0 means no EEPROM, 1/3/5 select 93C46/66/86 in the
+   16-bit organization and 0x81/0x83/0x85 select the same devices in the 8-bit
+   organization; every other value is refused with LYNX_ERR_LNX_EEPROM before
+   hashing and power-on. The core owns a 2,048-byte working array and both save
+   directions copy: no caller pointer is retained and no file is opened.
+
+   len is exactly 128, 512 or 2048 for 93C46, 93C66 and 93C86. A length that is
+   not the selected device's size is LYNX_ERR_ARGUMENT; a NULL pointer or an
+   output/input span that overlaps the instance is LYNX_ERR_ARGUMENT; an
+   uninitialised machine is LYNX_ERR_STATE; a machine with no EEPROM device is
+   LYNX_ERR_UNAVAILABLE; a key that does not match the loaded content is
+   LYNX_ERR_SAVE_KEY. lynx_eeprom_load is accepted only while the device is
+   idle (not busy and not mid-command) and zero-fills the working array before
+   copying; a refused load changes nothing. lynx_eeprom_save is allowed while
+   busy and never changes the device.
+
+   The key is SHA-256("lynxplosion.save-key.v1" || payload_sha256 || config),
+   where payload_sha256 is the normalized-payload digest and config is the
+   accepted byte-60 selector. It is one-way once released: a save written under
+   one key is never returned under another, and a cosmetic header edit (name or
+   manufacturer) keeps the key while a byte-60 change alters it. */
+lynx_status lynx_eeprom_key(const lynx_machine *m, uint8_t out[32]);
+lynx_status lynx_eeprom_load(lynx_machine *m, const uint8_t key[32],
+                             const uint8_t *bytes, size_t len);
+lynx_status lynx_eeprom_save(const lynx_machine *m, const uint8_t key[32],
+                             uint8_t *out, size_t len);
 
 /* Runs the machine for at most budget master ticks (16 MHz). *consumed is the
    number of ticks actually used and never exceeds budget. *stop says why the
@@ -754,7 +784,7 @@ lynx_status lynx_state_digest(const lynx_machine *m, uint8_t out[32]);
    changes only for an incompatible public API change, is append-only, and is
    never renumbered. A consumer may assert it at compile time and compare it
    with lynx_api_version() at run time. */
-#define LYNX_API_VERSION 3u
+#define LYNX_API_VERSION 4u
 uint32_t lynx_api_version(void);
 
 /* Identity of this core build, as a NUL-terminated string of the form

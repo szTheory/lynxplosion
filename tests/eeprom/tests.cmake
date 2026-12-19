@@ -1,0 +1,9 @@
+add_executable(lynx-test-eeprom ${CMAKE_CURRENT_LIST_DIR}/test_eeprom.c)
+target_link_libraries(lynx-test-eeprom PRIVATE lynx_bundle)
+# The white-box checks read the instance layout and the cart seam.
+target_include_directories(lynx-test-eeprom PRIVATE ${PROJECT_SOURCE_DIR}/core ${PROJECT_SOURCE_DIR}/tests)
+lynx_warnings(lynx-test-eeprom)
+lynx_sanitize(lynx-test-eeprom)
+set_target_properties(lynx-test-eeprom PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/tests)
+
+lynx_add_test(NAME api.eeprom_roundtrip COMMAND lynx-test-eeprom roundtrip LABELS api TIMEOUT 60)

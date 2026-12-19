@@ -149,6 +149,26 @@ extern const char lynx__build_id[];
    constant covers a read beyond the supplied bank data. */
 #define LYNX__CART_OPEN_BUS 0x00u
 
+/* Cartridge-port serial EEPROM (Phase 16). The device is clocked by the cart
+   counter: CS is counter bit 7, CLK is counter bit 1, and DI/DO is IODAT bit 4
+   gated by IODIR bit 4. Because bit 1 is high for two consecutive counts and
+   low for two, one full clock cycle costs four RCART0 accesses. The accepted
+   `.lnx` byte-60 selector is 0 (no device), 1/3/5 (93C46/66/86, 16-bit) or
+   0x81/0x83/0x85 (the same devices in the 8-bit organization); every other
+   value is refused with LYNX_ERR_LNX_EEPROM before hashing and power-on. The
+   busy window is a named, unverified software policy measured in guest ticks,
+   never a host clock. */
+#define LYNX__EEPROM_DATA_MAX 2048u
+#define LYNX__EEPROM_BUSY_TICKS 1000u
+#define LYNX__EEPROM_PHASE_IDLE 0u
+#define LYNX__EEPROM_PHASE_COMMAND 1u
+#define LYNX__EEPROM_PHASE_READ 2u
+#define LYNX__EEPROM_PHASE_WRITE_DATA 3u
+#define LYNX__EEPROM_93C46 1u
+#define LYNX__EEPROM_93C66 3u
+#define LYNX__EEPROM_93C86 5u
+#define LYNX__EEPROM_ORG8 0x80u
+
 /* The project-authored shim installed by lynx_load_lnx_shim. The stage-1
    signature is 52 cart bytes (one count byte plus 51 encrypted bytes) and the
    documented plaintext is 50 bytes: the 47 instruction bytes plus 3 zeros. The
@@ -217,6 +237,24 @@ typedef struct lynx__cart_state {
     uint64_t release_tick;
     uint64_t ready_tick;
 } lynx__cart_state;
+
+/* Serial EEPROM state. The data array is the instance-owned working copy: the
+   public calls copy bytes in and out and never retain a caller pointer or open
+   a file. The pin levels are the last levels handed to the edge model. */
+typedef struct lynx__eeprom_state {
+    uint8_t config;       /* accepted byte-60 selector; 0 means no device */
+    uint8_t phase;        /* LYNX__EEPROM_PHASE_* */
+    uint8_t bit_count;    /* bits sampled/presented in the current phase */
+    uint8_t ewen;         /* write-enable latch */
+    uint8_t busy_ignore;  /* a CS-high window started while busy */
+    uint8_t cs;
+    uint8_t clk;
+    uint8_t di;
+    uint16_t shift;       /* command frame, READ data unit or WRITE data bits */
+    uint16_t address;     /* decoded unit address */
+    uint64_t busy_until;  /* absolute guest tick, 0 when ready */
+    uint8_t data[LYNX__EEPROM_DATA_MAX];
+} lynx__eeprom_state;
 
 #define LYNX__MAGIC 0x4C594E58u
 
@@ -753,6 +791,7 @@ struct lynx_machine {
     lynx__sprite_state sprite;
     lynx__uart_state uart;
     lynx__cart_state cart;
+    lynx__eeprom_state eeprom;
     uint8_t cart_image[LYNX__CART_IMAGE_MAX];
     uint8_t payload_sha256[32]; /* normalized-payload SHA-256; zero unless LNX */
     lynx__host_observation host_observation;
@@ -897,6 +936,24 @@ bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
                        bool write, uint64_t end_tick, uint8_t *result);
 void lynx__cart_event(struct lynx_machine *m, uint64_t tick);
 uint64_t lynx__cart_hold_until(const struct lynx_machine *m);
+
+/* Cartridge-port serial EEPROM. lynx__eeprom_pins is the pin-edge entry point:
+   every cart-counter mutation, SYSCTL1 counter reset and IODAT write hands the
+   new CS/CLK/DI levels and the current guest tick to the device. A no-device
+   machine (config 0) ignores them. lynx__eeprom_iodat_peek merges the device
+   output into IODAT bit 4 without mutating any state. The configure call resets
+   the device and adopts the accepted selector; the loader calls it only on the
+   success path, after power-on. */
+void lynx__eeprom_reset(struct lynx_machine *m);
+void lynx__eeprom_configure(struct lynx_machine *m, uint8_t config);
+void lynx__eeprom_pins(struct lynx_machine *m, uint8_t cs, uint8_t clk,
+                       uint8_t di, uint64_t tick);
+uint8_t lynx__eeprom_iodat_peek(const struct lynx_machine *m);
+void lynx__eeprom_key(const struct lynx_machine *m, uint8_t out[32]);
+bool lynx__eeprom_config_valid(uint8_t config);
+uint32_t lynx__eeprom_data_size(uint8_t config);
+uint8_t lynx__eeprom_addr_bits(uint8_t config);
+uint8_t lynx__eeprom_data_bits(uint8_t config);
 
 /* Canonical format-11 cart record codec. The record carries guest cart state
    only: the composed read address, never a cartridge image byte, and restore

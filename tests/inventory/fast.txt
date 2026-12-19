@@ -31,6 +31,7 @@ api.cart_snapshot_refusal	api
 api.cost_model	api
 api.cost_model.self_test	api
 api.cpu_program	api
+api.eeprom_roundtrip	api
 api.frame_edges	api
 api.frame_refusal	api
 api.frame_stops	api
