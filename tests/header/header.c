@@ -55,6 +55,7 @@ _Static_assert(LYNX_ERR_LNX_SIZE == 14, "status LNX_SIZE value");
 _Static_assert(LYNX_ERR_LNX_NO_ENTRY == 15, "status LNX_NO_ENTRY value");
 _Static_assert(LYNX_ERR_LNX_STAGE1 == 16, "status LNX_STAGE1 value");
 _Static_assert(LYNX_ERR_LNX_WINDOW == 17, "status LNX_WINDOW value");
+_Static_assert(LYNX_ERR_LNX_1MB == 18, "status LNX_1MB value");
 _Static_assert(LYNX_PROFILE_NONE == 0, "profile id none");
 _Static_assert(LYNX_PROFILE_LYNX1 == 1, "profile id lynx1");
 _Static_assert(LYNX_PROFILE_LYNX2 == 2, "profile id lynx2");

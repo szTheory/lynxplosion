@@ -465,6 +465,13 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
     const size_t data_len = len - 64u;
     const uint32_t capacity0 = page0 * 256u;
     const uint32_t capacity1 = page1 * 256u;
+    /* A declared total over 512 KiB is 1 MB/AUDIN second-strobe banking, which
+       is refused explicitly rather than implemented. The check runs in the
+       page/size block, before the zero-vector check, so a small image that
+       declares 1 MB is a named 1 MB refusal, not a zero-vector refusal. */
+    if (capacity0 + capacity1 > LYNX__CART_IMAGE_MAX) {
+        return LYNX_ERR_LNX_1MB;
+    }
     if (data_len > (size_t)(capacity0 + capacity1)) {
         return LYNX_ERR_LNX_SIZE;
     }
@@ -579,6 +586,12 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
     const size_t data_len = len - 64u;
     const uint32_t capacity0 = page0 * 256u;
     const uint32_t capacity1 = page1 * 256u;
+    /* The same declared-total refusal as the plain loader, before the stage-1
+       signature check, so a small image that declares 1 MB is a named 1 MB
+       refusal rather than LYNX_ERR_LNX_STAGE1. */
+    if (capacity0 + capacity1 > LYNX__CART_IMAGE_MAX) {
+        return LYNX_ERR_LNX_1MB;
+    }
     if (data_len > (size_t)(capacity0 + capacity1)) {
         return LYNX_ERR_LNX_SIZE;
     }
