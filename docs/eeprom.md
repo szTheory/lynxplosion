@@ -144,9 +144,10 @@ may contain the caller's own save data. No third-party content byte is carried.
 
 ## Evidence
 
-- `toolchain.eeprom_guest` builds and manifest-binds six project-authored guest
-  images with the pinned `cl65`: 93C46/66/86 in both organizations. The guest
-  does not link the cc65 EEPROM library.
+- `scripts/build-eeprom-guest.sh` builds six project-authored guest images with
+  the pinned `cl65`, and `toolchain.eeprom_guest` verifies their manifest-bound
+  SHA-256s: 93C46/66/86 in both organizations. The guest does not link the cc65
+  EEPROM library.
 - `det.eeprom_transcript` replays the caller-owned trace ring through an
   independent decoder and matches the committed 93C46 datasheet transcript byte
   for byte, then asserts the RAM readback and final save image for all six
