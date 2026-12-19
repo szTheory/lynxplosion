@@ -66,6 +66,12 @@ that notice and ships the Lynxplosion core separately from the frontend.
   and the committed data files were read; see `docs/policy/exposure-record.md`.
 - The `.gitattributes` rule `fixtures/vectors/sst65x02/* -text` keeps line endings
   untouched so no client changes a SHA-256.
+- **cc65 `libsrc/lynx/bootldr.s` stage-1 plaintext** (zlib, cc65 project): the
+  47-byte stage-1 plaintext (47 instruction bytes plus 3 zeros) from the pinned
+  cc65 `libsrc/lynx/bootldr.s` is reproduced as guest data in
+  `fixtures/shim/shim.s` under owner approval O2. The existing cc65 runtime
+  notice (`docs/licenses/cc65-zlib.txt`) covers it. It does not involve boot-ROM
+  or firmware content. `docs/policy/exposure-record.md` records the exposure.
 
 ## Project-authored Phase 3 diagnostic fixture
 

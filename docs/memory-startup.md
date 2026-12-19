@@ -1,11 +1,14 @@
 # Memory and direct-load startup
 
 This project accepts the measured BS93/BLL object subset for direct RAM
-startup and a strict `.lnx` cartridge image through `lynx_load_lnx`. The
+startup, a strict `.lnx` cartridge image through `lynx_load_lnx`, and a
+pinned-cc65 `.lnx` image through the project-authored shim
+(`lynx_load_lnx_shim`, tier `shim`, labelled `cc65-stage1-substitute`). The
 cartridge path copies the accepted bytes into instance-owned storage and
 serves them through the cartridge ROM/vector region described in
-[Cartridge substrate](cartridge.md). It does not implement a firmware or
-boot-ROM interface; the boot ROM remains out of scope and O3/O4 stay closed.
+[Cartridge substrate](cartridge.md); the shim path is described in
+[Shim boot](shim-boot.md). It does not implement a firmware or boot-ROM
+interface; the boot ROM remains out of scope and O3/O4 stay closed.
 
 ## Container and ownership
 

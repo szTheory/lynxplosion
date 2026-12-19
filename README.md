@@ -12,6 +12,9 @@ not qualify physical Lynx behavior.
 
 - `startup=A` means direct RAM load from the project's measured BS93/BLL
   subset. It is not BIOS or cartridge boot evidence.
+- `startup=shim` is the project-authored 512-byte shim for pinned-cc65 `.lnx`
+  images, labelled `cc65-stage1-substitute`. It is a signature-based stage-1
+  substitute, not a boot-ROM boot; see [shim boot](docs/shim-boot.md).
 - `none` is the default CPU profile. `lynx1` and `lynx2` are explicit
   profiles, and every claim names the profile used to collect its evidence.
 - The pinned headless CPU suite has complete 18-byte software observations for
@@ -69,6 +72,7 @@ Contributions require documented permission for any firmware or game content.
 
 - [Steam Deck libretro preview](docs/deck-preview.md)
 - [Memory map, direct-load startup and consumer demo](docs/memory-startup.md)
+- [Shim boot](docs/shim-boot.md)
 - [Clean-room policy](docs/policy/clean-room.md) (draft, pending owner
   decision O6)
 - [Exposure record](docs/policy/exposure-record.md)

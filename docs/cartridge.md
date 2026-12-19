@@ -112,10 +112,13 @@ When a cartridge is present, the existing ROM and vector routes serve the top
 there. `$FFF8`/`$FFF9` stay with the decoder. An absent cartridge keeps the
 existing named refusal in every CPU path.
 
-A real pinned-cc65 `.lnx` has zeros in that top window, so Phase 14 supplies
-the labeled shim startup tier (value 3). `LYNX_STARTUP_CART` (= 2) is already
-a public startup tier and `lynx_load_lnx` sets it; Phase 13 adds that
-cart-boot tier, not the deferred shim tier.
+A real pinned-cc65 `.lnx` has zeros in that top window, so
+`lynx_load_lnx_shim` supplies the labelled shim startup tier
+(`LYNX_STARTUP_SHIM` = 3) and installs a 512-byte project-authored shim into
+the top of the declared capacity. The shim owns that window for a shim run and
+supplies the `$FE00` entry; a supplied image byte there is refused.
+`LYNX_STARTUP_CART` (= 2) remains the cart's own reset-vector boot. See
+[Shim boot](shim-boot.md).
 
 ## Open evidence items
 
