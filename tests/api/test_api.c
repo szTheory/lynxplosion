@@ -3070,16 +3070,19 @@ static void case_cart_bank_map(void)
            check_failures == failures_before ? "ok" : "not ok");
 }
 
-/* Proves bank-1 address composition for a 512+512 image: RCART1 reads
-   capacity0 + block * page1 + (counter & (page1 - 1)) at offsets 0, 256 and
-   511 for blocks 0 and 255, and a granted bank-1 read latches the expected
-   absolute address at or above capacity0. One aggregated named assertion so
-   the bank1_ignored mutant fails exactly once. */
+/* Proves bank-1 address composition for a 512+1024 image: RCART1 reads
+   capacity0 + block * page1 + (counter & (page1 - 1)) at offsets 0, 512 and
+   1023 for blocks 0 and 255, and a granted bank-1 read latches the expected
+   absolute address at or above capacity0. The page sizes are asymmetric so
+   the four fields (block_size, block_size1, capacity, capacity1) are all
+   distinct; a bank-1 branch that used the bank-0 block size produces a
+   different address. One aggregated named assertion so each seeded bank-1
+   mutant fails exactly once. */
 static void case_cart_bank1_compose(void)
 {
     const int failures_before = check_failures;
     const uint16_t page0 = 512u;
-    const uint16_t page1 = 512u;
+    const uint16_t page1 = 1024u;
     const uint32_t capacity0 = (uint32_t)page0 * 256u;
     const uint32_t capacity1 = (uint32_t)page1 * 256u;
     uint8_t *image = make_pattern_lnx(page0, page1);
@@ -3104,7 +3107,7 @@ static void case_cart_bank1_compose(void)
     }
     if (m != NULL) {
         static const uint8_t blocks[] = {0u, 255u};
-        static const uint16_t offsets[] = {0u, 256u, 511u};
+        static const uint16_t offsets[] = {0u, 512u, 1023u};
         for (size_t b = 0u; b < sizeof blocks / sizeof blocks[0]; b++) {
             for (size_t o = 0u; o < sizeof offsets / sizeof offsets[0]; o++) {
                 const uint8_t block = blocks[b];

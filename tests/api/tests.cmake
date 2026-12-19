@@ -80,7 +80,7 @@ lynx_add_test(NAME api.cart_bank1_compose.self_test
     "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
     "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
     "-DC_COMPILER=${CMAKE_C_COMPILER}"
-    "-DFAULT_IDS=bank1_ignored"
+    "-DFAULT_IDS=bank1_ignored,bank1_block_size"
     -P ${PROJECT_SOURCE_DIR}/tests/api/cart_bank_fault_batch.cmake
   LABELS api TIMEOUT 600)
 lynx_add_test(NAME api.cart_bank_cs1 COMMAND lynx-test-api cart_bank_cs1 LABELS api TIMEOUT 60)

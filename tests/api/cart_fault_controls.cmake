@@ -78,6 +78,21 @@ elseif(FAULT_ID STREQUAL "bank1_ignored")
   set(replacement [=[return 0u +]=])
   set(assertion_id "cart.fault.bank1-address-composition")
   set(assertion_pattern "cart\\.fault\\.bank1-address-composition")
+elseif(FAULT_ID STREQUAL "bank1_block_size")
+  set(API_CASE "cart_bank1_compose")
+  set(API_TAP_CASE "cart_bank1_compose")
+  set(MUTANT_SOURCE "core/cart.c")
+  # The bank-1 branch must use page1 (block_size1), not the bank-0 block size.
+  # The 512+1024 fixture makes the two sizes distinct, so substituting the
+  # bank-0 field misaddresses bank 1 and fails the single composed assertion.
+  set(anchor [=[        return cart->capacity + (uint32_t)cart->block * cart->block_size1 +
+               ((uint32_t)cart->counter & (cart->block_size1 - 1u));
+]=])
+  set(replacement [=[        return cart->capacity + (uint32_t)cart->block * cart->block_size +
+               ((uint32_t)cart->counter & (cart->block_size - 1u));
+]=])
+  set(assertion_id "cart.fault.bank1-address-composition")
+  set(assertion_pattern "cart\\.fault\\.bank1-address-composition")
 elseif(FAULT_ID STREQUAL "cs1_no_advance")
   set(API_CASE "cart_bank_cs1")
   set(API_TAP_CASE "cart_bank_cs1")
