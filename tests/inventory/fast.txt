@@ -222,6 +222,8 @@ docs.boot_claims	docs
 docs.boot_claims.self_test	docs
 docs.claim_template	docs
 docs.claim_template.self_test	docs
+docs.eeprom_claims	docs
+docs.eeprom_claims.self_test	docs
 docs.policy	docs
 docs.policy.self_test	docs
 docs.provenance	docs

@@ -76,8 +76,7 @@ A committed WRITE or ERASE sets
 policy. DO reads low while `now < busy_until`, and the absolute tick is carried
 in the snapshot. Guest ticks only are used, never a host clock. A CS rising edge
 while busy sets a busy-ignore latch so commands are ignored until CS falls; only
-DO is gated low. The window length is an unverified software policy, not a
-hardware measurement.
+DO is gated low. The window length is an unverified software policy, not a hardware measurement.
 
 ## Device selection
 

@@ -308,3 +308,90 @@ lynx_add_test(NAME docs.claim_template.self_test
   COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/claims_controls.sh
     ${PROJECT_SOURCE_DIR} ${LYNX_SCRATCH_DIR}/gates/claims
   LABELS docs TIMEOUT 30)
+
+# docs.eeprom_claims: the eight EEPROM claims carry profile = none,
+# startup_tier = shim, boot_path = shim, evidence_tier = R and deterministic
+# software model wording, each content_sha256 matches its pinned EEPROM_*_SHA256
+# constant, and the eight claims plus docs/eeprom.md make no unnegated
+# hardware-accuracy claim. The self-test copies the real docs tree and the
+# EEPROM test, then plants exactly one fault per rule it must catch: a missing
+# claim, a removed startup_tier, a removed boot_path, a removed deterministic
+# phrase, an appended hardware-accuracy sentence in docs/eeprom.md, an
+# underscore hardware_accuracy spelling in a claim and a wrong content_sha256.
+# It requires all seven findings, in rule order, with the regex anchored so a
+# spurious extra finding cannot hide behind .*.
+lynx_add_test(NAME docs.eeprom_claims
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${LYNX_TEST_SCRIPTS}/docs_eeprom_claims.cmake
+  LABELS docs TIMEOUT 30)
+
+set(lynx_eeprom_fixture ${LYNX_SCRATCH_DIR}/gates/eeprom_claims)
+file(REMOVE_RECURSE ${lynx_eeprom_fixture})
+file(GLOB_RECURSE lynx_eeprom_docs RELATIVE ${PROJECT_SOURCE_DIR}
+  ${PROJECT_SOURCE_DIR}/docs/*)
+foreach(lynx_eeprom_rel IN LISTS lynx_eeprom_docs ITEMS tests/eeprom/test_eeprom.c)
+  # configure_file also re-runs configure when a copied document changes, so the
+  # fixture cannot go stale against the real tree.
+  configure_file(${PROJECT_SOURCE_DIR}/${lynx_eeprom_rel}
+    ${lynx_eeprom_fixture}/${lynx_eeprom_rel} COPYONLY)
+endforeach()
+
+if(NOT EXISTS ${lynx_eeprom_fixture}/docs/claims/eeprom-93c66.claim)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: eeprom-93c66.claim was not copied")
+endif()
+file(REMOVE ${lynx_eeprom_fixture}/docs/claims/eeprom-93c66.claim)
+
+file(READ ${lynx_eeprom_fixture}/docs/claims/eeprom-93c86.claim lynx_eeprom_before)
+string(REPLACE "startup_tier = shim\n" "" lynx_eeprom_after "${lynx_eeprom_before}")
+if(lynx_eeprom_after STREQUAL lynx_eeprom_before)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: removing startup_tier changed nothing")
+endif()
+file(WRITE ${lynx_eeprom_fixture}/docs/claims/eeprom-93c86.claim "${lynx_eeprom_after}")
+
+file(READ ${lynx_eeprom_fixture}/docs/claims/eeprom-save-key.claim lynx_eeprom_before)
+string(REPLACE "boot_path = shim\n" "" lynx_eeprom_after "${lynx_eeprom_before}")
+if(lynx_eeprom_after STREQUAL lynx_eeprom_before)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: removing boot_path changed nothing")
+endif()
+file(WRITE ${lynx_eeprom_fixture}/docs/claims/eeprom-save-key.claim "${lynx_eeprom_after}")
+
+file(READ ${lynx_eeprom_fixture}/docs/claims/eeprom-8bit.claim lynx_eeprom_before)
+string(REPLACE "deterministic software model" "" lynx_eeprom_after "${lynx_eeprom_before}")
+if(lynx_eeprom_after STREQUAL lynx_eeprom_before)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: removing the deterministic phrase changed nothing")
+endif()
+file(WRITE ${lynx_eeprom_fixture}/docs/claims/eeprom-8bit.claim "${lynx_eeprom_after}")
+
+file(READ ${lynx_eeprom_fixture}/docs/eeprom.md lynx_eeprom_before)
+set(lynx_eeprom_after "${lynx_eeprom_before}\nThe model has hardware accuracy.\n")
+if(lynx_eeprom_after STREQUAL lynx_eeprom_before)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: appending a hardware-accuracy sentence changed nothing")
+endif()
+file(WRITE ${lynx_eeprom_fixture}/docs/eeprom.md "${lynx_eeprom_after}")
+
+# Rule 4 robustness: an underscore spelling must not evade the scan.
+file(READ ${lynx_eeprom_fixture}/docs/claims/eeprom-save-key.claim lynx_eeprom_before)
+set(lynx_eeprom_after "${lynx_eeprom_before}\nThe model has hardware_accuracy.\n")
+if(lynx_eeprom_after STREQUAL lynx_eeprom_before)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: appending an underscore hardware-accuracy sentence changed nothing")
+endif()
+file(WRITE ${lynx_eeprom_fixture}/docs/claims/eeprom-save-key.claim "${lynx_eeprom_after}")
+
+# Rule 5: a wrong 64-hex digest must be reported for the claim that names it.
+file(READ ${lynx_eeprom_fixture}/docs/claims/eeprom-refusal.claim lynx_eeprom_before)
+string(REGEX REPLACE "content_sha256 = [0-9a-f]+"
+  "content_sha256 = 0000000000000000000000000000000000000000000000000000000000000000"
+  lynx_eeprom_after "${lynx_eeprom_before}")
+if(lynx_eeprom_after STREQUAL lynx_eeprom_before)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: replacing the content digest changed nothing")
+endif()
+file(WRITE ${lynx_eeprom_fixture}/docs/claims/eeprom-refusal.claim "${lynx_eeprom_after}")
+
+set(lynx_eeprom_cmd
+  ${CMAKE_COMMAND} -DROOT=${lynx_eeprom_fixture} -P ${LYNX_TEST_SCRIPTS}/docs_eeprom_claims.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_eeprom_cmd "${lynx_eeprom_cmd}")
+lynx_add_test(NAME docs.eeprom_claims.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_eeprom_cmd}" -DCODE=1
+    "-DREGEX=^docs_eeprom_claims: docs/claims/eeprom-93c66[.]claim: missing claim\ndocs_eeprom_claims: docs/claims/eeprom-93c86[.]claim: claim must carry profile = none, startup_tier = shim, boot_path = shim and evidence_tier = R\ndocs_eeprom_claims: docs/claims/eeprom-save-key[.]claim: claim must carry profile = none, startup_tier = shim, boot_path = shim and evidence_tier = R\ndocs_eeprom_claims: docs/claims/eeprom-8bit[.]claim: claim must name a deterministic software model\ndocs_eeprom_claims: docs/claims/eeprom-save-key[.]claim: hardware-accuracy claim without a negation: The model has hardware_accuracy[.]\ndocs_eeprom_claims: docs/eeprom[.]md: hardware-accuracy claim without a negation: The model has hardware accuracy[.]\ndocs_eeprom_claims: docs/claims/eeprom-refusal[.]claim: content_sha256 does not match the pinned constant\nCMake Error at .*$"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS docs TIMEOUT 30)
