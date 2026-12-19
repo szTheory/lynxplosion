@@ -12,3 +12,10 @@ lynx_add_test(NAME api.eeprom_select COMMAND lynx-test-eeprom select LABELS api 
 lynx_add_test(NAME api.eeprom_save COMMAND lynx-test-eeprom save LABELS api TIMEOUT 120)
 lynx_add_test(NAME api.eeprom_snapshot COMMAND lynx-test-eeprom snapshot LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.eeprom_snapshot_refusal COMMAND lynx-test-eeprom snapshot_refusal LABELS api TIMEOUT 120)
+lynx_add_test(NAME toolchain.eeprom_guest
+  COMMAND ${CMAKE_COMMAND}
+    -DGUEST_DIR=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom
+    -DMANIFEST_DIR=${PROJECT_SOURCE_DIR}/fixtures/manifests
+    -DIMAGES=${PROJECT_SOURCE_DIR}/fixtures/eeprom/images.sha256
+    -P ${PROJECT_SOURCE_DIR}/tests/cmake/toolchain_eeprom_guest.cmake
+  LABELS toolchain TIMEOUT 60)

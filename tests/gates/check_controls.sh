@@ -114,6 +114,13 @@ check_order() {
       return 1
       ;;
   esac
+  case $order_shim_fixtures in
+    *scripts/build-eeprom-guest.sh*) ;;
+    *)
+      echo "check_controls: order: run_shim_fixtures does not name scripts/build-eeprom-guest.sh" >&2
+      return 1
+      ;;
+  esac
   echo "check_controls: order: ok"
 }
 
@@ -228,6 +235,15 @@ check_order_self_test() {
   ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
   run_case change_shim_fixtures_command "$order_case_dir" 1 '' \
     'check_controls: order: step command differs: step shim-fixtures run_shim_fixtures'
+
+  # The whole function is intact and the earlier body checks still pass; only
+  # the EEPROM guest build line is gone, so the new body check must catch it on
+  # its own (gut_shim_fixtures stops at the first missing script).
+  order_case "$selftest_source" drop_eeprom_guest
+  grep -v 'scripts/build-eeprom-guest.sh --root' "$selftest_source" \
+    >"$order_case_dir/scripts/check.sh"
+  run_case drop_eeprom_guest "$order_case_dir" 1 '' \
+    'check_controls: order: run_shim_fixtures does not name scripts/build-eeprom-guest.sh'
 
   # The name stays; only the command changes. The ordered list still matches, so
   # only the command contract can catch a disabled gate.

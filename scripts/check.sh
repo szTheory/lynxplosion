@@ -322,12 +322,14 @@ run_workflow() {
 
 # The project-authored shim image and the project-authored cc65 cartridge
 # fixture are reproducible from the pinned tools: the shim header and manifest
-# are checked, and the cartridge is built into build/toolchain/shim-cart.lnx
-# with its SHA-256 printed (scripts/build-shim-image.sh,
-# scripts/build-shim-cart.sh). The shim-cart manifest gate compares the SHA.
+# are checked, the cartridge is built into build/toolchain/shim-cart.lnx, and
+# the six EEPROM guest images are built into build/toolchain/eeprom with their
+# SHA-256 printed (scripts/build-shim-image.sh, scripts/build-shim-cart.sh,
+# scripts/build-eeprom-guest.sh). The manifest gates compare the SHAs.
 run_shim_fixtures() {
   sh scripts/build-shim-image.sh --check --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
   sh scripts/build-shim-cart.sh --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
+  sh scripts/build-eeprom-guest.sh --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
 }
 
 # Assembles the two CPU fixture programs with the pinned ca65/ld65 and the

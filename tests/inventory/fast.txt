@@ -364,6 +364,7 @@ timer.fault.reset_done	timer
 timer_evidence.controls	timer
 timer_evidence.matrix	timer
 timer_evidence.tracer	timer
+toolchain.eeprom_guest	toolchain
 toolchain.probe	toolchain
 toolchain.probe.self_test	toolchain
 toolchain.shim_cart	toolchain
