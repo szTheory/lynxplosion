@@ -41,6 +41,7 @@ _Static_assert(LYNX_CONTENT_BS93 == 2, "BS93 content format id");
 _Static_assert(LYNX_CONTENT_LNX == 3, "LNX content format id");
 _Static_assert(LYNX_STARTUP_A == 1, "tier A startup id");
 _Static_assert(LYNX_STARTUP_CART == 2, "cart startup id");
+_Static_assert(LYNX_STARTUP_SHIM == 3, "shim startup id");
 _Static_assert(LYNX_STOP_HALT == 3, "stop reason HALT value");
 _Static_assert(LYNX_STOP_WATCH == 2, "stop reason WATCH value");
 _Static_assert(LYNX_STOP_UNDEFINED == 4, "stop reason UNDEFINED value");
@@ -52,6 +53,8 @@ _Static_assert(LYNX_ERR_LNX_VERSION == 12, "status LNX_VERSION value");
 _Static_assert(LYNX_ERR_LNX_PAGE == 13, "status LNX_PAGE value");
 _Static_assert(LYNX_ERR_LNX_SIZE == 14, "status LNX_SIZE value");
 _Static_assert(LYNX_ERR_LNX_NO_ENTRY == 15, "status LNX_NO_ENTRY value");
+_Static_assert(LYNX_ERR_LNX_STAGE1 == 16, "status LNX_STAGE1 value");
+_Static_assert(LYNX_ERR_LNX_WINDOW == 17, "status LNX_WINDOW value");
 _Static_assert(LYNX_PROFILE_NONE == 0, "profile id none");
 _Static_assert(LYNX_PROFILE_LYNX1 == 1, "profile id lynx1");
 _Static_assert(LYNX_PROFILE_LYNX2 == 2, "profile id lynx2");
@@ -82,6 +85,8 @@ static lynx_status (*const reset_fn)(lynx_machine *) = lynx_reset;
 /* Normal content startup uses the complete BS93 container. */
 static lynx_status (*const load_bll_fn)(lynx_machine *, const uint8_t *, size_t) = lynx_load_bll;
 static lynx_status (*const load_lnx_fn)(lynx_machine *, const uint8_t *, size_t) = lynx_load_lnx;
+static lynx_status (*const load_lnx_shim_fn)(lynx_machine *, const uint8_t *, size_t) =
+    lynx_load_lnx_shim;
 static lynx_status (*const advance_fn)(lynx_machine *, uint64_t, uint64_t *,
                                        lynx_stop_reason *) = lynx_advance;
 static lynx_status (*const set_input_fn)(lynx_machine *, uint32_t) = lynx_set_input;
@@ -152,6 +157,7 @@ int main(void)
     (void)reset_fn;
     (void)load_bll_fn;
     (void)load_lnx_fn;
+    (void)load_lnx_shim_fn;
     (void)advance_fn;
     (void)set_input_fn;
     (void)advance_frame_fn;

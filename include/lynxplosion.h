@@ -41,7 +41,9 @@ enum {
     LYNX_ERR_LNX_VERSION = 12,      /* .lnx header version word is not 1 */
     LYNX_ERR_LNX_PAGE = 13,         /* .lnx block size is not 512, 1024 or 2048 */
     LYNX_ERR_LNX_SIZE = 14,         /* .lnx header or data length is out of bounds */
-    LYNX_ERR_LNX_NO_ENTRY = 15      /* the cart reset vector is zero; a pinned-cc65 image needs lynx_load_lnx_shim */
+    LYNX_ERR_LNX_NO_ENTRY = 15,     /* the cart reset vector is zero; a pinned-cc65 image needs lynx_load_lnx_shim */
+    LYNX_ERR_LNX_STAGE1 = 16,       /* the 52-byte stage-1 signature does not match */
+    LYNX_ERR_LNX_WINDOW = 17        /* the shim ROM window is not free */
 };
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH
@@ -240,14 +242,20 @@ lynx_status lynx_reset(lynx_machine *m);
 
 /* Content format and startup strategy recorded in lynx_identity. Value 1 is
    reserved for the private CPU-vector test lane and is not publicly loadable.
-   LYNX_CONTENT_LNX is a strict .lnx cartridge image. Startup value 3 is
-   reserved for the Phase 14 shim tier and is not defined in this phase. */
+   LYNX_CONTENT_LNX is a strict .lnx cartridge image. Startup tier 3 is the
+   project-authored shim, labelled exactly shim and cc65-stage1-substitute; it
+   is a signature-based stage-1 substitute, never a boot-ROM boot. */
 enum {
     LYNX_CONTENT_NONE = 0,
     LYNX_CONTENT_BS93 = 2,
     LYNX_CONTENT_LNX = 3
 };
-enum { LYNX_STARTUP_NONE = 0, LYNX_STARTUP_A = 1, LYNX_STARTUP_CART = 2 };
+enum {
+    LYNX_STARTUP_NONE = 0,
+    LYNX_STARTUP_A = 1,
+    LYNX_STARTUP_CART = 2,
+    LYNX_STARTUP_SHIM = 3
+};
 
 /* Load a complete BS93/BLL tier-A object. The strict accepted subset has a
    10-byte header: 80 08, big-endian load address, big-endian total object
@@ -274,8 +282,8 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
    The CPU starts at the cart reset vector fetched from the top of the declared
    capacity. A zero vector is refused with LYNX_ERR_LNX_NO_ENTRY and starts no
    CPU, because the pinned cc65 .lnx supplies no reset vector; a pinned-cc65
-   image is loaded through lynx_load_lnx_shim, which this header declares in a
-   later plan. Refusals are distinct: a NULL, zero-length or aliasing argument
+   image is loaded through lynx_load_lnx_shim, declared below. Refusals are
+   distinct: a NULL, zero-length or aliasing argument
    is LYNX_ERR_ARGUMENT, an uninitialised instance is LYNX_ERR_STATE, an image
    over 64 + 512 KiB is LYNX_ERR_RANGE, the header and length failures use
    LYNX_ERR_LNX_MAGIC, LYNX_ERR_LNX_VERSION, LYNX_ERR_LNX_PAGE and
@@ -283,6 +291,28 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
    LYNX_ERR_LNX_NO_ENTRY. Every refusal leaves the full instance
    byte-identical. */
 lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
+
+/* Load a strict .lnx image through the project-authored shim. The accepted
+   container is the same pinned-cc65 subset as lynx_load_lnx. The image must
+   also be a pinned-cc65 image whose first 52 data bytes equal the pinned
+   stage-1 signature. The top 512 bytes of the declared capacity must be free:
+   any supplied image byte in [capacity - 512, capacity) that is nonzero is
+   refused, because the shim is installed there. The core validates the
+   signature and the window with side-effect-free reads of the caller bytes,
+   then hashes, powers on, copies the data, installs the 512-byte shim into the
+   top of the declared capacity, and starts the CPU at 0xFE00.
+
+   The guest shim consumes exactly 52 RCART0 reads, compares each byte with the
+   pinned signature, copies the documented 50 plaintext bytes to $0200, leaves
+   the cart offset counter at 52, writes the reached marker $53 to $8000 and
+   jumps to $0200. On a guest mismatch it writes $E1 to $8000 and spins. It is
+   a signature-based substitute, not a decrypt and not a boot-ROM boot.
+   startup_tier is LYNX_STARTUP_SHIM and entry_addr is 0xFE00. Refusals are
+   LYNX_ERR_LNX_STAGE1 for a missing, truncated or modified signature and
+   LYNX_ERR_LNX_WINDOW for an occupied shim window, plus the same argument,
+   state, range, magic, version, page and size refusals as lynx_load_lnx.
+   Every refusal leaves the full instance byte-identical. */
+lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len);
 
 /* Runs the machine for at most budget master ticks (16 MHz). *consumed is the
    number of ticks actually used and never exceeds budget. *stop says why the

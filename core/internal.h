@@ -144,6 +144,22 @@ extern const char lynx__build_id[];
    instead of an image byte. */
 #define LYNX__CART_READ_ADDR_NONE 0xFFFFFFFFu
 
+/* The project-authored shim installed by lynx_load_lnx_shim. The stage-1
+   signature is 52 cart bytes (one count byte plus 51 encrypted bytes) and the
+   documented plaintext is 50 bytes: the 47 instruction bytes plus 3 zeros. The
+   guest shim performs exactly 52 granted RCART0 reads before it jumps, so the
+   cart offset counter is 52 when stage 1 runs. The entry is the shim's own
+   $FFFC vector. */
+#define LYNX__SHIM_SIGNATURE_LEN 52u
+#define LYNX__SHIM_PLAINTEXT_LEN 50u
+#define LYNX__SHIM_READ_COUNT 52u
+#define LYNX__SHIM_ENTRY 0xFE00u
+
+_Static_assert(LYNX__SHIM_SIGNATURE_LEN == 52u, "the shim signature is 52 bytes");
+_Static_assert(LYNX__SHIM_PLAINTEXT_LEN == 50u, "the shim plaintext is 50 bytes");
+_Static_assert(LYNX__SHIM_READ_COUNT == LYNX__SHIM_SIGNATURE_LEN,
+               "the shim reads one cart byte per signature byte");
+
 /* Mikey cartridge I/O registers. IODIR and IODAT are storage latches reset to
    0; SYSCTL1 is storage plus the strobe behaviour; AUDIN is a read-only
    placeholder returning 0 and ignoring writes until Phase 16. These registers

@@ -13,6 +13,16 @@
 #include "internal.h"
 #include "cpu.h"
 #include "sha256.h"
+#include "shim_image.h"
+
+/* The checked-in text image is the source of the guest shim. The three sizeof
+   references keep every table used in this translation unit. */
+_Static_assert(sizeof lynx__shim_image == LYNX__CART_ROM_WINDOW,
+               "the shim image fills the cart ROM window");
+_Static_assert(sizeof lynx__shim_signature == LYNX__SHIM_SIGNATURE_LEN,
+               "the shim signature is 52 bytes");
+_Static_assert(sizeof lynx__shim_plaintext == LYNX__SHIM_PLAINTEXT_LEN,
+               "the shim plaintext is 50 bytes");
 
 /* machine_valid and ranges_overlap are static in core/machine.c. The load
    path keeps its own copies rather than reaching into another translation
@@ -516,5 +526,109 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
                             ((uint32_t)m->cart_image[capacity - 3u] << 8);
     m->entry_addr = vector;
     lynx__cpu_start_at(&m->cpu, lynx__cpu_table(m->cpu.profile), (uint16_t)vector);
+    return LYNX_OK;
+}
+
+lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len)
+{
+    if (m == NULL || bytes == NULL || len == 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!cart_machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    if (cart_ranges_overlap(bytes, len, m, sizeof *m)) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (len > 64u + (size_t)LYNX__CART_IMAGE_MAX) {
+        return LYNX_ERR_RANGE;
+    }
+    if (len < 64u) {
+        return LYNX_ERR_LNX_SIZE;
+    }
+
+    /* The container validation is the same pinned-cc65 subset as the plain
+       .lnx loader and runs before hashing and all state changes. */
+    if (bytes[0] != 'L' || bytes[1] != 'Y' || bytes[2] != 'N' || bytes[3] != 'X') {
+        return LYNX_ERR_LNX_MAGIC;
+    }
+    const uint32_t page0 = (uint32_t)bytes[4] | ((uint32_t)bytes[5] << 8);
+    const uint32_t page1 = (uint32_t)bytes[6] | ((uint32_t)bytes[7] << 8);
+    const uint32_t version = (uint32_t)bytes[8] | ((uint32_t)bytes[9] << 8);
+    if (version != 1u) {
+        return LYNX_ERR_LNX_VERSION;
+    }
+    const bool page0_valid = page0 == LYNX__CART_BLOCK_SIZE_MIN ||
+                             page0 == 1024u || page0 == LYNX__CART_BLOCK_SIZE_MAX;
+    const bool page1_valid = page1 == 0u || page1 == LYNX__CART_BLOCK_SIZE_MIN ||
+                             page1 == 1024u || page1 == LYNX__CART_BLOCK_SIZE_MAX;
+    if (!page0_valid || !page1_valid) {
+        return LYNX_ERR_LNX_PAGE;
+    }
+    const size_t data_len = len - 64u;
+    const uint32_t capacity = page0 * 256u;
+    if (data_len > (size_t)capacity) {
+        return LYNX_ERR_LNX_SIZE;
+    }
+
+    /* The pinned stage-1 signature is the first 52 data bytes. A truncated
+       region is a signature refusal, not a size refusal: the container is well
+       formed but cannot be the pinned image. */
+    if (len < 64u + (size_t)LYNX__SHIM_SIGNATURE_LEN ||
+        memcmp(bytes + 64u, lynx__shim_signature, LYNX__SHIM_SIGNATURE_LEN) != 0) {
+        return LYNX_ERR_LNX_STAGE1;
+    }
+
+    /* The shim owns the top 512 bytes of the declared capacity. Refuse when
+       the supplied data still holds cartridge bytes there; a byte beyond
+       data_len reads as the zero-filled tail, so it is free. */
+    const size_t window_start = (size_t)capacity - LYNX__CART_ROM_WINDOW;
+    for (size_t i = 0u; i < LYNX__CART_ROM_WINDOW; i++) {
+        const size_t index = window_start + i;
+        if (index < data_len && bytes[64u + index] != 0u) {
+            return LYNX_ERR_LNX_WINDOW;
+        }
+    }
+
+    uint8_t image_sha256[32];
+    lynx__sha256 image_hash;
+    lynx__sha256_init(&image_hash);
+    lynx__sha256_update(&image_hash, bytes, len);
+    lynx__sha256_final(&image_hash, image_sha256);
+
+    uint8_t descriptor[16];
+    descriptor[0] = 'L';
+    descriptor[1] = 'N';
+    descriptor[2] = 'X';
+    descriptor[3] = '1';
+    put_be32(descriptor + 4u, capacity);
+    put_be32(descriptor + 8u, (uint32_t)data_len);
+    put_be32(descriptor + 12u, 0u);
+    uint8_t payload_sha256[32];
+    lynx__sha256 payload_hash;
+    lynx__sha256_init(&payload_hash);
+    lynx__sha256_update(&payload_hash, descriptor, sizeof descriptor);
+    lynx__sha256_update(&payload_hash, bytes + 64u, data_len);
+    lynx__sha256_final(&payload_hash, payload_sha256);
+
+    lynx__power_on(m);
+    memcpy(m->cart_image, bytes + 64u, data_len);
+    memcpy(m->cart_image + capacity - LYNX__CART_ROM_WINDOW, lynx__shim_image,
+           LYNX__CART_ROM_WINDOW);
+    m->cart.present = 1u;
+    m->cart.block_size = page0;
+    m->cart.capacity = capacity;
+    m->cart.data_len = (uint32_t)data_len;
+    m->has_content = 1u;
+    m->content_addr = 0u;
+    m->content_len = (uint32_t)data_len;
+    m->content_format = LYNX_CONTENT_LNX;
+    m->startup_tier = LYNX_STARTUP_SHIM;
+    m->object_len = (uint32_t)len;
+    memcpy(m->content_sha256, image_sha256, sizeof m->content_sha256);
+    memcpy(m->payload_sha256, payload_sha256, sizeof m->payload_sha256);
+    m->entry_addr = LYNX__SHIM_ENTRY;
+    lynx__cpu_start_at(&m->cpu, lynx__cpu_table(m->cpu.profile),
+                       (uint16_t)LYNX__SHIM_ENTRY);
     return LYNX_OK;
 }

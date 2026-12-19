@@ -177,3 +177,38 @@ lynx_add_test(NAME fixtures.cpu_asm.self_test
     "-DREGEX=differs from"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS toolchain TIMEOUT 30)
+
+# The project-authored 512-byte shim image is reproducible from its assembly:
+# scripts/build-shim-image.sh assembles only under a temporary directory and
+# checks that core/shim_image.h and the manifest SHA-256 match the assembled
+# image. The self-test copies the fixture tree, plants one image byte in the
+# header, and requires the header-difference finding.
+lynx_add_test(NAME toolchain.shim_image
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/scripts/build-shim-image.sh
+    --check --root ${PROJECT_SOURCE_DIR} --cc65 ${PROJECT_SOURCE_DIR}/build/pins/cc65
+  LABELS toolchain TIMEOUT 60)
+
+set(lynx_shim_fixture ${LYNX_SCRATCH_DIR}/gates/shim_image)
+file(REMOVE_RECURSE ${lynx_shim_fixture})
+file(MAKE_DIRECTORY ${lynx_shim_fixture}/fixtures/manifests ${lynx_shim_fixture}/core)
+file(COPY ${PROJECT_SOURCE_DIR}/fixtures/shim DESTINATION ${lynx_shim_fixture}/fixtures)
+file(COPY ${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-image.manifest
+  DESTINATION ${lynx_shim_fixture}/fixtures/manifests)
+file(COPY ${PROJECT_SOURCE_DIR}/core/shim_image.h DESTINATION ${lynx_shim_fixture}/core)
+file(READ ${lynx_shim_fixture}/core/shim_image.h lynx_shim_clean_header)
+string(REPLACE "lynx__shim_image[512] = {0xA2" "lynx__shim_image[512] = {0xA3"
+  lynx_shim_mutant_header "${lynx_shim_clean_header}")
+if(lynx_shim_mutant_header STREQUAL lynx_shim_clean_header)
+  message(FATAL_ERROR
+    "toolchain.shim_image.self_test: the planted header edit did not change the text")
+endif()
+file(WRITE ${lynx_shim_fixture}/core/shim_image.h "${lynx_shim_mutant_header}")
+set(lynx_shim_cmd
+  ${LYNX_SH} ${PROJECT_SOURCE_DIR}/scripts/build-shim-image.sh
+    --check --root ${lynx_shim_fixture} --cc65 ${PROJECT_SOURCE_DIR}/build/pins/cc65)
+string(REPLACE ";" "$<SEMICOLON>" lynx_shim_cmd "${lynx_shim_cmd}")
+lynx_add_test(NAME toolchain.shim_image.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_shim_cmd}" -DCODE=1
+    "-DREGEX=differs from the assembled image"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS toolchain TIMEOUT 60)

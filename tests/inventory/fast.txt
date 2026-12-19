@@ -41,6 +41,7 @@ api.lnx_identity	api
 api.lnx_load	api
 api.lnx_load_refusal	api
 api.lnx_no_entry	api
+api.lnx_shim_load	api
 api.load_refusal_unchanged	api
 api.memory_peek_pure	api
 api.memory_peek_pure.self_test	api
@@ -341,6 +342,8 @@ timer_evidence.matrix	timer
 timer_evidence.tracer	timer
 toolchain.probe	toolchain
 toolchain.probe.self_test	toolchain
+toolchain.shim_image	toolchain
+toolchain.shim_image.self_test	toolchain
 video.fault.dma_cost_zero	api
 video.fault.dma_request_omitted	api
 video.fault.palette_boundary	api

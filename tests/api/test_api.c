@@ -15,6 +15,7 @@
 #include "cpu/flat_bus.h"
 #include "internal.h"
 #include "lynxplosion.h"
+#include "shim_image.h"
 #include "bundle.h"
 #include "sha256.h"
 
@@ -964,6 +965,35 @@ static uint8_t *make_padded_lnx(uint16_t page0, uint16_t page1, uint8_t fill)
     return image;
 }
 
+/* The pinned 52-byte cc65 stage-1 signature, repeated here so the tests do not
+   merely read back the table they are meant to pin. */
+static const uint8_t shim_pinned_signature[LYNX__SHIM_SIGNATURE_LEN] = {
+    0xFF, 0xB6, 0xBB, 0x82, 0xD5, 0x9F, 0x48, 0xCF,
+    0x23, 0x37, 0x8E, 0x07, 0x38, 0xF5, 0xB6, 0x30,
+    0xD6, 0x2F, 0x12, 0x29, 0x9F, 0x43, 0x5B, 0x2E,
+    0xF5, 0x66, 0x5C, 0xDB, 0x93, 0x1A, 0x78, 0x55,
+    0x5E, 0xC9, 0x0D, 0x72, 0x1B, 0xE9, 0xD8, 0x4D,
+    0x2F, 0xE4, 0x95, 0xC0, 0x4F, 0x7F, 0x1B, 0x66,
+    0x8B, 0xA7, 0xFC, 0x21,
+};
+
+/* Builds the 594-byte pinned-cc65 image shape: a 1024-byte block header and a
+   530-byte data region whose first 52 bytes are the pinned stage-1 signature.
+   The top of the declared capacity is the zero-filled tail, so the shim window
+   is free. Returns NULL on allocation failure. */
+static uint8_t *make_shim_lnx(void)
+{
+    const size_t data_len = 530u;
+    const size_t image_len = 64u + data_len;
+    uint8_t *image = calloc(image_len, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, 1024u, 0u, 1u);
+    memcpy(image + 64u, shim_pinned_signature, LYNX__SHIM_SIGNATURE_LEN);
+    return image;
+}
+
 /* CPU-only reads and writes use a BLL program that selects MAPCTL through the
    guest bus before touching one address. The oracle below checks the Epyx
    overlay windows and mapped Suzy/Mikey devices, with unimplemented targets
@@ -1791,6 +1821,80 @@ done:
         free(baseline);
     }
     printf("TAP version 13\n1..1\n%s 1 - api.lnx_no_entry\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_lnx_shim_load(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *image = NULL;
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* The embedded signature cannot drift from the checked-in table. */
+    CHECK(memcmp(lynx__shim_signature, shim_pinned_signature,
+                 LYNX__SHIM_SIGNATURE_LEN) == 0);
+
+    image = make_shim_lnx();
+    CHECK(image != NULL);
+    if (image == NULL) {
+        goto done;
+    }
+    const size_t image_len = 64u + 530u;
+    uint8_t want_image_sha[32];
+    uint8_t want_payload_sha[32];
+    lnx_image_sha256(image, image_len, want_image_sha);
+    lnx_descriptor_sha256(image, image_len, want_payload_sha);
+
+    CHECK_EQ_U64(lynx_load_lnx_shim(m, image, image_len), LYNX_OK);
+    /* The core copied the accepted bytes and the shim image. */
+    free(image);
+    image = NULL;
+
+    lynx_identity id;
+    memset(&id, 0xA5, sizeof id);
+    CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+    CHECK_EQ_U64(id.has_content, 1u);
+    CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
+    CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_SHIM);
+    CHECK_EQ_U64(id.content_addr, 0u);
+    CHECK_EQ_U64(id.content_len, 530u);
+    CHECK_EQ_U64(id.object_len, image_len);
+    CHECK_EQ_U64(id.entry_addr, LYNX__SHIM_ENTRY);
+    CHECK(memcmp(id.content_sha256, want_image_sha, 32u) == 0);
+    CHECK(memcmp(id.payload_sha256, want_payload_sha, 32u) == 0);
+    CHECK_EQ_U64(m->cart.capacity, 1024u * 256u);
+    CHECK(memcmp(m->cart_image + m->cart.capacity - LYNX__CART_ROM_WINDOW,
+                 lynx__shim_image, LYNX__CART_ROM_WINDOW) == 0);
+    CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), LYNX__SHIM_ENTRY);
+
+    /* The guest shim reads 52 cart bytes, copies the 50 plaintext bytes to
+       $0200, writes the reached marker and jumps with the counter at 52. */
+    CHECK_EQ_U64(lynx_watch_configure(m, 0x8000u, 1u), LYNX_OK);
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 20000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    lynx_watch_event event;
+    memset(&event, 0, sizeof event);
+    CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
+    CHECK_EQ_HEX(event.value & 0xFFu, 0x53u);
+    CHECK_NAMED(m->cart.counter == 52u, "shim.fault.counter-is-52-at-jump");
+    CHECK_EQ_U64(m->cart.block, 0u);
+    CHECK_EQ_HEX(m->ram[0x8000u], 0x53u);
+    for (size_t i = 0u; i < LYNX__SHIM_PLAINTEXT_LEN; i++) {
+        CHECK_EQ_HEX(m->ram[0x0200u + i], lynx__shim_plaintext[i]);
+    }
+
+done:
+    if (image != NULL) {
+        free(image);
+    }
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_shim_load\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -14661,6 +14765,7 @@ static const struct {
     {"lnx_load_refusal", case_lnx_load_refusal},
     {"lnx_identity", case_lnx_identity},
     {"lnx_no_entry", case_lnx_no_entry},
+    {"lnx_shim_load", case_lnx_shim_load},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},
