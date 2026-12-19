@@ -1496,6 +1496,41 @@ static void case_snapshot(void)
     CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_WRITE_DATA);
     CHECK_EQ_U64(m->eeprom.bit_count, data_bits);
     roundtrip_snapshot(m, dst);
+
+    /* (e) A mid-READ state: the READ command has decoded and two read clocks
+       have advanced the output index. */
+    cs_low(m);
+    begin_command(m, &tick);
+    send_command(m, &tick, 2u, 0u);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_READ);
+    (void)read_bit(m, &tick);
+    (void)read_bit(m, &tick);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_READ);
+    CHECK_EQ_U64(m->eeprom.bit_count, 2u);
+    roundtrip_snapshot(m, dst);
+
+    /* (f) A partial COMMAND frame: two bits shifted in, decode not reached. */
+    cs_low(m);
+    begin_command(m, &tick);
+    send_bit(m, &tick, 1u);
+    send_bit(m, &tick, 0u);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_COMMAND);
+    CHECK_EQ_U64(m->eeprom.bit_count, 2u);
+    roundtrip_snapshot(m, dst);
+
+    /* (g) WRITE_DATA below the data width: the frame decoded and two data bits
+       arrived, with the commit falling edge still pending. */
+    cs_low(m);
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 3u);
+    send_bit(m, &tick, 1u);
+    send_bit(m, &tick, 0u);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_WRITE_DATA);
+    CHECK_EQ_U64(m->eeprom.bit_count, 2u);
+    roundtrip_snapshot(m, dst);
 }
 
 /* Every forged EEPROM region is refused unchanged. An organization mismatch is
