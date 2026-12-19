@@ -36,3 +36,11 @@ lynx_add_test(NAME det.eeprom_transcript.self_test
     -DFAULT_IDS=one_access_per_edge,do_from_latch,ewen_strict,busy_ignored,key_ignores_config
     -P ${PROJECT_SOURCE_DIR}/tests/eeprom/fault_controls.cmake
   LABELS det TIMEOUT 600)
+lynx_add_test(NAME det.eeprom_fresh
+  COMMAND ${CMAKE_COMMAND}
+    -DTEST=$<TARGET_FILE:lynx-test-eeprom>
+    -DCONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx
+    -DMISMATCH_CONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c66-16.lnx
+    -DWORK=${LYNX_SCRATCH_DIR}/det/eeprom_fresh
+    -P ${PROJECT_SOURCE_DIR}/tests/eeprom/fresh.cmake
+  LABELS det TIMEOUT 120)

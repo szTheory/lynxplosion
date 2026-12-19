@@ -1634,6 +1634,155 @@ static void case_transcript(int argc, char **argv)
     }
 }
 
+/* ---- Fresh-process harness ------------------------------------------------ */
+
+/* Host-side file I/O belongs to the test executable only; the core never opens
+   a file. */
+static int write_bytes(const char *path, const void *data, size_t len)
+{
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) {
+        return -1;
+    }
+    const size_t wrote = fwrite(data, 1u, len, file);
+    const int close_rc = fclose(file);
+    return (wrote == len && close_rc == 0) ? 0 : -1;
+}
+
+/* Reads exactly len bytes; a short read, a trailing byte or a close error is
+   refused. */
+static int read_exact(const char *path, uint8_t *out, size_t len)
+{
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        return -1;
+    }
+    const size_t got = fread(out, 1u, len, file);
+    const int extra = fgetc(file);
+    const int close_rc = fclose(file);
+    return (got == len && extra == EOF && close_rc == 0) ? 0 : -1;
+}
+
+/* fresh_save <lnx> <snapshot-out> <save-out>: boot the guest, run to the
+   marker, and write the snapshot and the EEPROM save bytes. */
+static void case_fresh_save(int argc, char **argv)
+{
+    if (argc != 5) {
+        fprintf(stderr,
+                "usage: lynx-test-eeprom fresh_save <lnx> <snapshot-out> "
+                "<save-out>\n");
+        check_failures++;
+        return;
+    }
+    lynx_machine *m = init_guest_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    if (load_guest(m, argv[2]) == NULL) {
+        CHECK_NAMED(0, "eeprom.fresh.load");
+        return;
+    }
+    run_guest_to_marker(m, "eeprom.fresh.marker");
+
+    uint8_t key[32];
+    CHECK_NAMED(lynx_eeprom_key(m, key) == LYNX_OK, "eeprom.fresh.key");
+    const uint32_t save_size = lynx__eeprom_data_size(m->eeprom.config);
+    size_t snap_size = 0u;
+    if (save_size == 0u ||
+        lynx_snapshot_size(m, &snap_size) != LYNX_OK || snap_size == 0u) {
+        CHECK_NAMED(0, "eeprom.fresh.snapshot");
+        return;
+    }
+    uint8_t *save = malloc((size_t)save_size);
+    uint8_t *snap = malloc(snap_size);
+    if (save == NULL || snap == NULL) {
+        CHECK_NAMED(0, "eeprom.fresh.file");
+        free(save);
+        free(snap);
+        return;
+    }
+    size_t written = 0u;
+    CHECK_NAMED(lynx_eeprom_save(m, key, save, (size_t)save_size) == LYNX_OK,
+                "eeprom.fresh.save");
+    CHECK_NAMED(lynx_snapshot_save(m, snap, snap_size, &written) == LYNX_OK &&
+                    written == snap_size,
+                "eeprom.fresh.snapshot");
+    CHECK_NAMED(write_bytes(argv[3], snap, snap_size) == 0,
+                "eeprom.fresh.file");
+    CHECK_NAMED(write_bytes(argv[4], save, (size_t)save_size) == 0,
+                "eeprom.fresh.file");
+    free(save);
+    free(snap);
+}
+
+/* fresh_restore <lnx> <snapshot-in> <save-out> <snapshot-out>: load the same
+   .lnx, restore the snapshot, then write the EEPROM save bytes and the
+   re-saved snapshot. A refused restore writes no output. */
+static void case_fresh_restore(int argc, char **argv)
+{
+    if (argc != 6) {
+        fprintf(stderr,
+                "usage: lynx-test-eeprom fresh_restore <lnx> <snapshot-in> "
+                "<save-out> <snapshot-out>\n");
+        check_failures++;
+        return;
+    }
+    lynx_machine *m = init_guest_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    if (load_guest(m, argv[2]) == NULL) {
+        CHECK_NAMED(0, "eeprom.fresh.load");
+        return;
+    }
+    size_t snap_size = 0u;
+    if (lynx_snapshot_size(m, &snap_size) != LYNX_OK || snap_size == 0u) {
+        CHECK_NAMED(0, "eeprom.fresh.snapshot");
+        return;
+    }
+    uint8_t *snap = malloc(snap_size);
+    if (snap == NULL) {
+        CHECK_NAMED(0, "eeprom.fresh.file");
+        return;
+    }
+    if (read_exact(argv[3], snap, snap_size) != 0) {
+        CHECK_NAMED(0, "eeprom.fresh.file");
+        free(snap);
+        return;
+    }
+    if (lynx_snapshot_restore(m, snap, snap_size) != LYNX_OK) {
+        CHECK_NAMED(0, "eeprom.fresh.restore");
+        free(snap);
+        return;
+    }
+
+    uint8_t key[32];
+    CHECK_NAMED(lynx_eeprom_key(m, key) == LYNX_OK, "eeprom.fresh.key");
+    const uint32_t save_size = lynx__eeprom_data_size(m->eeprom.config);
+    uint8_t *save = save_size == 0u ? NULL : malloc((size_t)save_size);
+    uint8_t *resnap = malloc(snap_size);
+    if (save == NULL || resnap == NULL) {
+        CHECK_NAMED(0, "eeprom.fresh.file");
+        free(snap);
+        free(save);
+        free(resnap);
+        return;
+    }
+    size_t written = 0u;
+    CHECK_NAMED(lynx_eeprom_save(m, key, save, (size_t)save_size) == LYNX_OK,
+                "eeprom.fresh.save");
+    CHECK_NAMED(lynx_snapshot_save(m, resnap, snap_size, &written) == LYNX_OK &&
+                    written == snap_size,
+                "eeprom.fresh.snapshot");
+    CHECK_NAMED(write_bytes(argv[4], save, (size_t)save_size) == 0,
+                "eeprom.fresh.file");
+    CHECK_NAMED(write_bytes(argv[5], resnap, snap_size) == 0,
+                "eeprom.fresh.file");
+    free(snap);
+    free(save);
+    free(resnap);
+}
+
 /* ---- Dispatch ------------------------------------------------------------ */
 
 struct eeprom_arg_case {
@@ -1643,6 +1792,8 @@ struct eeprom_arg_case {
 
 static const struct eeprom_arg_case arg_cases[] = {
     {"transcript", case_transcript},
+    {"fresh_save", case_fresh_save},
+    {"fresh_restore", case_fresh_restore},
 };
 
 struct eeprom_case {

@@ -194,6 +194,7 @@ det.capture_assertions	det
 det.capture_assertions.self_test	det
 det.diagnostic_restore	det
 det.diagnostic_restore.self_test	det
+det.eeprom_fresh	det
 det.eeprom_transcript	det
 det.eeprom_transcript.self_test	det
 det.golden	det
