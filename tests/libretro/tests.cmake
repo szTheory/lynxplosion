@@ -33,6 +33,18 @@ lynx_add_test(NAME libretro.input_descriptors
   COMMAND lynx-test-libretro input_descriptors LABELS libretro TIMEOUT 30)
 lynx_add_test(NAME libretro.input_empty
   COMMAND lynx-test-libretro input_empty LABELS libretro TIMEOUT 30)
+lynx_add_test(NAME libretro.input_timing
+  COMMAND ${CMAKE_COMMAND}
+    -DROOT=${PROJECT_SOURCE_DIR}
+    -DTEST_BINARY=$<TARGET_FILE:lynx-test-libretro>
+    -DWORK=${PROJECT_BINARY_DIR}/scratch/libretro/input_timing
+    -DCA65=${PROJECT_SOURCE_DIR}/build/pins/cc65/bin/ca65
+    -DLD65=${PROJECT_SOURCE_DIR}/build/pins/cc65/bin/ld65
+    -DSOURCE=${PROJECT_SOURCE_DIR}/fixtures/diagnostic/av_probe.s
+    -DCONFIG=${PROJECT_SOURCE_DIR}/fixtures/diagnostic/av_probe.cfg
+    -DMANIFEST=${PROJECT_SOURCE_DIR}/fixtures/manifests/av-probe.manifest
+    -P ${PROJECT_SOURCE_DIR}/tests/libretro/input_timing.cmake
+  LABELS libretro TIMEOUT 60)
 
 # The exported-symbol proof. The positive check reads the shipped adapter; the
 # negative control reads the core twin, which cannot define the accessor, so a

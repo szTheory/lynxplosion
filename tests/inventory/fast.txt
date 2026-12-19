@@ -262,6 +262,7 @@ libretro.abi_symbols.self_test	libretro
 libretro.identity	libretro
 libretro.input_descriptors	libretro
 libretro.input_empty	libretro
+libretro.input_timing	libretro
 libretro.load_bll	libretro
 libretro.load_large	libretro
 libretro.load_lnx	libretro

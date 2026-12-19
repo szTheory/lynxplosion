@@ -27,7 +27,14 @@ enum {
     SNAPSHOT_PAYLOAD_RAM_OFFSET = 32,
     GUEST_PAD_ADDRESS = 0x0400,
     SNAPSHOT_PAD_OFFSET = SNAPSHOT_HEADER_BYTES + SNAPSHOT_PAYLOAD_RAM_OFFSET +
-                          GUEST_PAD_ADDRESS
+                          GUEST_PAD_ADDRESS,
+    TIMING_STABLE_LIMIT = 600,
+    TIMING_PRE_FRAMES = 4,
+    TIMING_WINDOW = 8,
+    /* Measured intrinsic latency of the pinned av_probe fixture under the
+       adapter's poll-at-top order: the press set before a retro_run call is
+       reflected in that call's own presented frame, so the offset is zero. */
+    AV_PROBE_PRESS_LATENCY_FRAMES = 0
 };
 
 /* The 12-byte minimal tier-A BLL: header 80 08, load address 0x0200, declared
@@ -51,6 +58,7 @@ static const uint8_t shim_pinned_signature[52] = {
 };
 
 static unsigned video_calls;
+static uint32_t last_video_hash;
 static bool guest_stopped_logged;
 static char last_log[512];
 static const struct retro_input_descriptor *reported_descriptors;
@@ -99,10 +107,15 @@ static bool environment(unsigned command, void *data)
 
 static void video(const void *data, unsigned width, unsigned height, size_t pitch)
 {
-    (void)data;
     (void)width;
-    (void)height;
-    (void)pitch;
+    uint32_t hash = UINT32_C(2166136261);
+    if (data != NULL) {
+        const uint8_t *bytes = data;
+        for (size_t i = 0; i < (size_t)height * pitch; ++i) {
+            hash = (hash ^ bytes[i]) * UINT32_C(16777619);
+        }
+    }
+    last_video_hash = hash;
     ++video_calls;
 }
 
@@ -132,6 +145,23 @@ static void adapter_init(void)
     retro_set_input_poll(poll_input);
     retro_set_input_state(input_state_cb);
     retro_init();
+}
+
+static uint8_t *read_file(const char *path, size_t *size_out)
+{
+    FILE *file = fopen(path, "rb");
+    require(file != NULL, "cannot open the input-timing fixture");
+    require(fseek(file, 0, SEEK_END) == 0, "cannot seek the input-timing fixture");
+    const long end = ftell(file);
+    require(end > 0, "cannot size the input-timing fixture");
+    require(fseek(file, 0, SEEK_SET) == 0, "cannot rewind the input-timing fixture");
+    const size_t size = (size_t)end;
+    uint8_t *bytes = malloc(size);
+    require(bytes != NULL, "cannot allocate the input-timing fixture");
+    require(fread(bytes, 1, size, file) == size, "cannot read the input-timing fixture");
+    require(fclose(file) == 0, "cannot close the input-timing fixture");
+    *size_out = size;
+    return bytes;
 }
 
 static bool is_hex_char(char c)
@@ -736,8 +766,85 @@ static void case_input_empty(void)
     retro_unload_game();
 }
 
+/* Runs frames until two consecutive presented hashes are equal, returning the
+   stable released hash. Bounded so a fixture that never settles fails loudly. */
+static uint32_t run_until_stable(void)
+{
+    uint32_t previous = 0;
+    bool have_previous = false;
+    for (unsigned i = 0; i < TIMING_STABLE_LIMIT; ++i) {
+        retro_run();
+        if (have_previous && last_video_hash == previous) {
+            return last_video_hash;
+        }
+        previous = last_video_hash;
+        have_previous = true;
+    }
+    require(false, "the fixture did not reach a stable presented frame");
+    return 0;
+}
+
+static void case_input_timing(const char *path)
+{
+    size_t size = 0;
+    uint8_t *bytes = read_file(path, &size);
+    adapter_init();
+    retro_set_input_state(input_state_pressed);
+    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    press_a = false;
+    struct retro_game_info game = {.path = path, .data = bytes, .size = size};
+    require(retro_load_game(&game), "adapter rejected the pinned av_probe fixture");
+    free(bytes);
+
+    const uint32_t stable = run_until_stable();
+
+    /* No frame before the press may change. */
+    for (unsigned i = 0; i < TIMING_PRE_FRAMES; ++i) {
+        retro_run();
+        require(last_video_hash == stable, "a frame before the press changed");
+    }
+
+    /* Set A before call K (the first call in this window) and find the first
+       presented frame that reflects it. The poll-at-top order applies the pad
+       before the same call's advance, so the offset is the fixture's measured
+       intrinsic latency, never an assumed N+1. */
+    press_a = true;
+    unsigned first_changed = TIMING_WINDOW;
+    for (unsigned i = 0; i < TIMING_WINDOW; ++i) {
+        retro_run();
+        if (last_video_hash != stable) {
+            first_changed = i;
+            break;
+        }
+    }
+    require(first_changed == AV_PROBE_PRESS_LATENCY_FRAMES,
+            "the press was not observed at K + AV_PROBE_PRESS_LATENCY_FRAMES");
+
+    /* Release A and find the first frame that returns to the stable hash. */
+    press_a = false;
+    unsigned first_returned = TIMING_WINDOW;
+    for (unsigned i = 0; i < TIMING_WINDOW; ++i) {
+        retro_run();
+        if (last_video_hash == stable) {
+            first_returned = i;
+            break;
+        }
+    }
+    require(first_returned == AV_PROBE_PRESS_LATENCY_FRAMES,
+            "the release was not observed at R + AV_PROBE_PRESS_LATENCY_FRAMES");
+
+    retro_unload_game();
+}
+
 int main(int argc, char **argv)
 {
+    require(argc >= 2, "expected a test case name");
+    if (strcmp(argv[1], "input_timing") == 0) {
+        require(argc == 3, "input_timing expects a fixture path");
+        case_input_timing(argv[2]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
     require(argc == 2, "expected a test case name");
     if (strcmp(argv[1], "load_bll") == 0) {
         case_load_bll();
