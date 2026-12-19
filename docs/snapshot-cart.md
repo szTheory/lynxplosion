@@ -30,7 +30,7 @@ at payload offset 78,600. The header grows to 320 bytes. Total:
 | 256 | 32 | normalized payload digest | The instance's `payload_sha256` (the `LNX1` descriptor hash). |
 | 288 | 4 | cart image length | The accepted `.lnx` file length (`object_len`), little-endian u32. |
 | 292 | 4 | cart present | 1, little-endian u32. |
-| 296 | 4 | EEPROM organization | 0 while the EEPROM feature is absent; any other value is refused. |
+| 296 | 4 | EEPROM organization | The raw accepted `.lnx` byte-60 selector (`0`, `1`, `3`, `5`, `0x81`, `0x83` or `0x85`), little-endian u32; must equal the loaded content's selector. |
 | 300 | 1 | cart cost | The priced cart access cost (`cart_cost_ticks`), stored as identity. |
 | 301 | 19 | reserved | Must be zero. |
 
@@ -75,11 +75,39 @@ instead of an equality. With `blind_write = 0` it must be zero.
 
 ## EEPROM region (2,176 bytes, payload offset 78,600)
 
-The region is sized for a 93C86: 2,048 data bytes, 64 device-state bytes and
-64 spare bytes. While the EEPROM feature is absent it is written zero and
-validated zero. EEPROM save bytes are carried in this reserved region as
-EEP-04 requires, so a future snapshot may contain the caller's own save data;
-no third-party content bytes are ever carried.
+The region is sized for a 93C86: 2,048 data bytes at region offset 0, a 64-byte
+device-state record at region offset 2,048 and 64 spare bytes at region offset
+2,112. The state record is validated before the single apply step; the spare
+and every unused byte must be zero. A machine with no EEPROM device
+(`config == 0`) writes the whole region zero and restore requires it zero, so
+every Phase 13 blob still restores into a no-EEPROM machine. EEPROM save bytes
+are carried in the region as EEP-04 requires, so a snapshot may contain the
+caller's own save data; no third-party content bytes are ever carried.
+
+### Device-state record (64 bytes, region offset 2,048)
+
+| Offset | Width | Field | Restore rule |
+| ---: | ---: | --- | --- |
+| 0 | 1 | `config` | Must equal the accepted byte-60 selector of the loaded content. |
+| 1 | 1 | `phase` | 0 IDLE, 1 COMMAND, 2 READ, 3 WRITE_DATA. |
+| 2 | 1 | `bit_count` | Bounded by the phase and the device address/data width. |
+| 3 | 1 | `busy_ignore` | 0 or 1. When 1 the phase must be COMMAND with `bit_count` 0 (a CS rising edge while busy). |
+| 4 | 2 | `shift` | Little-endian u16 command frame, READ unit or WRITE data bits. |
+| 6 | 2 | `address` | Little-endian u16 unit address; below the device unit count. |
+| 8 | 1 | `ewen` | 0 or 1. |
+| 9 | 1 | `cs` | Must equal cart-record `counter` bit 7. |
+| 10 | 1 | `clk` | Must equal cart-record `counter` bit 1. |
+| 11 | 1 | `di` | Must equal cart-record `iodat` bit 4. |
+| 12 | 4 | reserved | Must be zero. |
+| 16 | 8 | `busy_until` | Little-endian u64 absolute guest tick; stored raw. |
+| 24 | 40 | reserved | Must be zero. |
+
+The writer stores `busy_until` raw, including an already-expired value: the
+restored guest tick equals the saved tick, so the raw value round-trips exactly
+and an expired value is inert. Restore accepts `busy_until` 0 or any value at
+most `ticks + LYNX__EEPROM_BUSY_TICKS`, where `LYNX__EEPROM_BUSY_TICKS` is the
+named busy window; there is no lower bound, because the state machine clears an
+expired value without clearing `busy_ignore`.
 
 ## Digest v7
 

@@ -169,6 +169,47 @@ extern const char lynx__build_id[];
 #define LYNX__EEPROM_93C86 5u
 #define LYNX__EEPROM_ORG8 0x80u
 
+/* Format-11 EEPROM region layout (Plan 16-02). The 2,176-byte region is 2,048
+   data bytes, a 64-byte validated device-state record and 64 spare zero bytes.
+   The state record carries the accepted config, the phase, the bit count, the
+   busy-ignore latch, the shift register, the unit address, the EWEN latch, the
+   CS/CLK/DI levels and the raw busy_until tick. A no-device machine writes the
+   whole region zero, so every Phase 13 blob still restores. */
+#define LYNX__EEPROM_SNAPSHOT_DATA_OFFSET 0u
+#define LYNX__EEPROM_SNAPSHOT_STATE_OFFSET 2048u
+#define LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET 2112u
+#define LYNX__EEPROM_SNAPSHOT_STATE_LEN 64u
+#define LYNX__EEPROM_SNAPSHOT_SPARE_LEN 64u
+
+/* Device-state record byte offsets, relative to the state record. */
+#define EE_S_CONFIG 0u
+#define EE_S_PHASE 1u
+#define EE_S_BIT_COUNT 2u
+#define EE_S_BUSY_IGNORE 3u
+#define EE_S_SHIFT 4u
+#define EE_S_ADDRESS 6u
+#define EE_S_EWEN 8u
+#define EE_S_CS 9u
+#define EE_S_CLK 10u
+#define EE_S_DI 11u
+#define EE_S_RESERVED_1 12u
+#define EE_S_BUSY_UNTIL 16u
+#define EE_S_RESERVED_2 24u
+#define EE_S_END 64u
+
+_Static_assert(LYNX__EEPROM_SNAPSHOT_DATA_OFFSET == 0u,
+               "the EEPROM data starts at region offset 0");
+_Static_assert(LYNX__EEPROM_SNAPSHOT_STATE_OFFSET == LYNX__EEPROM_DATA_MAX,
+               "the EEPROM state record follows the 2,048 data bytes");
+_Static_assert(LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET ==
+                   LYNX__EEPROM_SNAPSHOT_STATE_OFFSET + LYNX__EEPROM_SNAPSHOT_STATE_LEN,
+               "the EEPROM spare follows the 64-byte state record");
+_Static_assert(EE_S_END == LYNX__EEPROM_SNAPSHOT_STATE_LEN,
+               "the EEPROM state record is exactly 64 bytes");
+_Static_assert(LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET + LYNX__EEPROM_SNAPSHOT_SPARE_LEN ==
+                   LYNX__SNAPSHOT_EEPROM_LEN,
+               "the EEPROM region is data, state and spare");
+
 /* The project-authored shim installed by lynx_load_lnx_shim. The stage-1
    signature is 52 cart bytes (one count byte plus 51 encrypted bytes) and the
    documented plaintext is 50 bytes: the 47 instruction bytes plus 3 zeros. The
@@ -954,6 +995,19 @@ bool lynx__eeprom_config_valid(uint8_t config);
 uint32_t lynx__eeprom_data_size(uint8_t config);
 uint8_t lynx__eeprom_addr_bits(uint8_t config);
 uint8_t lynx__eeprom_data_bits(uint8_t config);
+
+/* Format-11 EEPROM region codec. The writer fills the 2,176-byte region from
+   the device state (all zero when config is 0). The reader zeroes the
+   candidate, decodes the data and the 64-byte state record, and validates every
+   field against the accepted config and the restored cart record; on any
+   violation it leaves the candidate unchanged and returns false. */
+void lynx__eeprom_snapshot_write(uint8_t out[LYNX__SNAPSHOT_EEPROM_LEN],
+                                 const struct lynx_machine *m);
+bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
+                                const uint8_t in[LYNX__SNAPSHOT_EEPROM_LEN],
+                                uint8_t config,
+                                const struct lynx__cart_state *cart,
+                                uint64_t ticks);
 
 /* Canonical format-11 cart record codec. The record carries guest cart state
    only: the composed read address, never a cartridge image byte, and restore

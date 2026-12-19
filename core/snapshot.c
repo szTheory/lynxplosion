@@ -455,12 +455,15 @@ static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_CART_PAYLOAD_LEN
         sprite[S_RESERVED] = s->row_end_seen;
         sprite[S_RESERVED + 1u] = s->reserved;
     }
-    /* Format 11 writes the 128-byte cart record after the unchanged
-       format-10 prefix; the 2,176-byte EEPROM region stays zero while the
-       EEPROM feature is absent (the memset above already zeroed it). */
+    /* Format 11 writes the 128-byte cart record and the 2,176-byte EEPROM
+       region after the unchanged format-10 prefix. Both are written only for a
+       present cartridge: formats 8/9/10 and the Suzy extension buffer are too
+       small for the region. A no-device machine writes the region zero. */
     if (m->cart.present != 0u) {
         uint8_t *record = out + (LYNX__SNAPSHOT_CART_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET);
         lynx__cart_snapshot_write(record, m);
+        lynx__eeprom_snapshot_write(
+            out + (LYNX__SNAPSHOT_EEPROM_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET), m);
     }
 }
 
@@ -1611,7 +1614,7 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
                sizeof m->payload_sha256);
         put_u32(buf + OFF_CART_IMAGE_LEN, m->object_len);
         put_u32(buf + OFF_CART_PRESENT, 1u);
-        put_u32(buf + OFF_CART_EEPROM_ORG, 0u);
+        put_u32(buf + OFF_CART_EEPROM_ORG, m->eeprom.config);
         buf[OFF_CART_COST] = m->cart.cost_ticks;
     }
 

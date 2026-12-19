@@ -10,3 +10,4 @@ lynx_add_test(NAME api.eeprom_roundtrip COMMAND lynx-test-eeprom roundtrip LABEL
 lynx_add_test(NAME api.eeprom_commands COMMAND lynx-test-eeprom commands LABELS api TIMEOUT 120)
 lynx_add_test(NAME api.eeprom_select COMMAND lynx-test-eeprom select LABELS api TIMEOUT 120)
 lynx_add_test(NAME api.eeprom_save COMMAND lynx-test-eeprom save LABELS api TIMEOUT 120)
+lynx_add_test(NAME api.eeprom_snapshot COMMAND lynx-test-eeprom snapshot LABELS api TIMEOUT 60)

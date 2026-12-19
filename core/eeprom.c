@@ -41,6 +41,20 @@ static int eeprom_ranges_overlap(const void *a, size_t alen, const void *b,
     return (ub - ua) < alen;
 }
 
+/* Little-endian wire helpers, modeled on core/cart.c. */
+static void eeprom_put_le16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+}
+
+static void eeprom_put_le64(uint8_t *out, uint64_t value)
+{
+    for (size_t i = 0u; i < 8u; i++) {
+        out[i] = (uint8_t)(value >> (8u * i));
+    }
+}
+
 bool lynx__eeprom_config_valid(uint8_t config)
 {
     if (config == 0u) {
@@ -322,6 +336,33 @@ void lynx__eeprom_pins(struct lynx_machine *m, uint8_t cs, uint8_t clk,
     e->cs = cs;
     e->clk = clk;
     e->di = di;
+}
+
+/* The format-11 EEPROM region writer. A no-device machine (config 0) writes
+   the whole region zero, which preserves every Phase 13 blob. busy_until is
+   stored raw: the restored guest tick equals the saved tick, so the value
+   round-trips exactly and an expired value is inert. */
+void lynx__eeprom_snapshot_write(uint8_t out[LYNX__SNAPSHOT_EEPROM_LEN],
+                                 const struct lynx_machine *m)
+{
+    memset(out, 0, LYNX__SNAPSHOT_EEPROM_LEN);
+    if (m == NULL || m->eeprom.config == 0u) {
+        return;
+    }
+    const lynx__eeprom_state *e = &m->eeprom;
+    memcpy(out + LYNX__EEPROM_SNAPSHOT_DATA_OFFSET, e->data, LYNX__EEPROM_DATA_MAX);
+    uint8_t *record = out + LYNX__EEPROM_SNAPSHOT_STATE_OFFSET;
+    record[EE_S_CONFIG] = e->config;
+    record[EE_S_PHASE] = e->phase;
+    record[EE_S_BIT_COUNT] = e->bit_count;
+    record[EE_S_BUSY_IGNORE] = e->busy_ignore;
+    eeprom_put_le16(record + EE_S_SHIFT, e->shift);
+    eeprom_put_le16(record + EE_S_ADDRESS, e->address);
+    record[EE_S_EWEN] = e->ewen;
+    record[EE_S_CS] = e->cs;
+    record[EE_S_CLK] = e->clk;
+    record[EE_S_DI] = e->di;
+    eeprom_put_le64(record + EE_S_BUSY_UNTIL, e->busy_until);
 }
 
 /* Public save surface. Both directions copy; no caller pointer is retained and

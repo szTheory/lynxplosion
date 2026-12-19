@@ -31,6 +31,8 @@ static _Alignas(max_align_t) unsigned char eeprom_storage[sizeof(struct lynx_mac
 static _Alignas(max_align_t) unsigned char plain_storage[sizeof(struct lynx_machine)];
 /* A byte-for-byte copy of a loaded instance, for whole-instance refusal checks. */
 static _Alignas(max_align_t) unsigned char baseline_storage[sizeof(struct lynx_machine)];
+/* One format-11 blob buffer for the snapshot cases. */
+static _Alignas(max_align_t) unsigned char snapshot_blob[LYNX__SNAPSHOT_CART_TOTAL];
 
 /* A synthetic .lnx 64-byte header, modeled on tests/api/test_api.c. */
 static void make_lnx_header(uint8_t *image, uint16_t page0, uint16_t page1,
@@ -255,6 +257,60 @@ static void load_config(lynx_machine *m, uint8_t selector)
     CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
     free(image);
     CHECK_EQ_U64(m->eeprom.config, selector);
+}
+
+/* ---- Snapshot helpers ---------------------------------------------------- */
+
+static uint16_t blob_le16(const unsigned char *in)
+{
+    return (uint16_t)((uint16_t)in[0] | ((uint16_t)in[1] << 8));
+}
+
+static uint32_t blob_le32(const unsigned char *in)
+{
+    return (uint32_t)in[0] | ((uint32_t)in[1] << 8) | ((uint32_t)in[2] << 16) |
+           ((uint32_t)in[3] << 24);
+}
+
+static uint64_t blob_le64(const unsigned char *in)
+{
+    uint64_t value = 0u;
+    for (size_t i = 0u; i < 8u; i++) {
+        value |= (uint64_t)in[i] << (8u * i);
+    }
+    return value;
+}
+
+static bool blob_bytes_zero(const unsigned char *bytes, size_t count)
+{
+    for (size_t i = 0u; i < count; i++) {
+        if (bytes[i] != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Saves the instance's format-11 blob and asserts the exact size. */
+static void save_snapshot(const lynx_machine *m, unsigned char *dst)
+{
+    size_t size = 0u;
+    size_t written = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(m, &size), LYNX_OK);
+    CHECK_EQ_U64(size, (size_t)LYNX__SNAPSHOT_CART_TOTAL);
+    CHECK_EQ_U64(lynx_snapshot_save(m, dst, (size_t)LYNX__SNAPSHOT_CART_TOTAL,
+                                    &written),
+                 LYNX_OK);
+    CHECK_EQ_U64(written, (size_t)LYNX__SNAPSHOT_CART_TOTAL);
+}
+
+/* The snapshot test drives the device through the local test clock rather than
+   lynx_advance, so guest time and cycle readiness are kept equal; a snapshot
+   with ready < ticks is refused by the readiness-span rule. */
+static void sync_clock(lynx_machine *m, uint64_t tick)
+{
+    m->guest_ticks = tick;
+    m->cpu_ready_at = tick;
 }
 
 /* ---- Cases --------------------------------------------------------------- */
@@ -745,6 +801,112 @@ static void case_save(void)
     free(image3);
 }
 
+/* The format-11 EEPROM region: a config 1 machine writes its data, a validated
+   state record and zero spare bytes, the header organization field carries the
+   raw selector, the v7 digest includes the region, and a no-EEPROM cart machine
+   keeps the Phase 13 all-zero layout. */
+static void case_snapshot(void)
+{
+    lynx_machine *m = init_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    load_config(m, LYNX__EEPROM_93C46);
+    uint64_t tick = 0u;
+
+    /* EWEN and two words through the pin seam, each commit waited out. */
+    begin_command(m, &tick);
+    send_command(m, &tick, 0u, 0x3Fu);
+    cs_low(m);
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 0u);
+    send_data(m, &tick, 0x1234u);
+    cs_low(m);
+    poll_busy(m, &tick);
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 1u);
+    send_data(m, &tick, 0xABCDu);
+    cs_low(m);
+    poll_busy(m, &tick);
+    sync_clock(m, tick);
+
+    save_snapshot(m, snapshot_blob);
+
+    /* The header organization field stores the raw accepted selector. */
+    CHECK_EQ_U64(blob_le32(snapshot_blob + 296u), LYNX__EEPROM_93C46);
+
+    const size_t base = (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART +
+                        (size_t)LYNX__SNAPSHOT_EEPROM_OFFSET;
+    /* 2,048 data bytes; the two written little-endian words lead. */
+    CHECK_EQ_HEX(snapshot_blob[base + 0u], 0x34u);
+    CHECK_EQ_HEX(snapshot_blob[base + 1u], 0x12u);
+    CHECK_EQ_HEX(snapshot_blob[base + 2u], 0xCDu);
+    CHECK_EQ_HEX(snapshot_blob[base + 3u], 0xABu);
+    for (size_t i = 4u; i < LYNX__EEPROM_DATA_MAX; i++) {
+        CHECK_EQ_U64(snapshot_blob[base + i], 0u);
+    }
+
+    /* The 64-byte state record. */
+    const unsigned char *state = snapshot_blob + base + LYNX__EEPROM_SNAPSHOT_STATE_OFFSET;
+    CHECK_EQ_U64(state[EE_S_CONFIG], LYNX__EEPROM_93C46);
+    CHECK_EQ_U64(state[EE_S_PHASE], LYNX__EEPROM_PHASE_IDLE);
+    CHECK_EQ_U64(state[EE_S_BIT_COUNT], 0u);
+    CHECK_EQ_U64(state[EE_S_BUSY_IGNORE], 0u);
+    CHECK_EQ_U64(blob_le16(state + EE_S_SHIFT), 0u);
+    CHECK_EQ_U64(blob_le16(state + EE_S_ADDRESS), 1u);
+    CHECK_EQ_U64(state[EE_S_EWEN], 1u);
+    CHECK_EQ_U64(state[EE_S_CS], 0u);
+    CHECK_EQ_U64(state[EE_S_CLK], 0u);
+    CHECK_EQ_U64(state[EE_S_DI], (m->cart.iodat >> 4) & 1u);
+    CHECK_EQ_U64(blob_le64(state + EE_S_BUSY_UNTIL), 0u);
+    CHECK(blob_bytes_zero(state + EE_S_RESERVED_1,
+                          EE_S_BUSY_UNTIL - EE_S_RESERVED_1));
+    CHECK(blob_bytes_zero(state + EE_S_RESERVED_2, EE_S_END - EE_S_RESERVED_2));
+
+    /* The 64 spare bytes stay zero. */
+    CHECK(blob_bytes_zero(snapshot_blob + base + LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET,
+                          LYNX__EEPROM_SNAPSHOT_SPARE_LEN));
+
+    /* The v7 digest hashes the region: one data byte moves it. */
+    uint8_t digest_before[32];
+    uint8_t digest_after[32];
+    CHECK_EQ_U64(lynx_state_digest(m, digest_before), LYNX_OK);
+    const uint8_t saved_byte = m->eeprom.data[0];
+    m->eeprom.data[0] = (uint8_t)(saved_byte ^ 0xFFu);
+    CHECK_EQ_U64(lynx_state_digest(m, digest_after), LYNX_OK);
+    CHECK(memcmp(digest_before, digest_after, sizeof digest_before) != 0);
+    m->eeprom.data[0] = saved_byte;
+
+    /* A no-EEPROM cart machine keeps the Phase 13 layout: organization 0 and an
+       all-zero 2,176-byte region. */
+    lynx_machine *plain = init_machine(plain_storage);
+    if (plain != NULL) {
+        uint8_t *image = make_lnx_image(0u);
+        if (image == NULL) {
+            CHECK(0 && "cannot allocate the synthetic .lnx");
+            return;
+        }
+        CHECK_EQ_U64(lynx_load_lnx(plain, image, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+        free(image);
+        CHECK_EQ_U64(plain->eeprom.config, 0u);
+        sync_clock(plain, 0u);
+        save_snapshot(plain, snapshot_blob);
+        CHECK_EQ_U64(blob_le32(snapshot_blob + 296u), 0u);
+        const size_t plain_base = (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART +
+                                  (size_t)LYNX__SNAPSHOT_EEPROM_OFFSET;
+        CHECK(blob_bytes_zero(snapshot_blob + plain_base,
+                              LYNX__SNAPSHOT_EEPROM_LEN));
+
+        /* The no-device digest is stable across saves: the zero region adds no
+           changing bytes and the domain stays v7. */
+        uint8_t no_device_a[32];
+        uint8_t no_device_b[32];
+        CHECK_EQ_U64(lynx_state_digest(plain, no_device_a), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(plain, no_device_b), LYNX_OK);
+        CHECK(memcmp(no_device_a, no_device_b, sizeof no_device_a) == 0);
+    }
+}
+
 /* ---- Dispatch ------------------------------------------------------------ */
 
 struct eeprom_case {
@@ -757,6 +919,7 @@ static const struct eeprom_case cases[] = {
     {"commands", case_commands},
     {"select", case_select},
     {"save", case_save},
+    {"snapshot", case_snapshot},
 };
 
 int main(int argc, char **argv)
