@@ -40,6 +40,7 @@ api.irq_poll	api
 api.lnx_identity	api
 api.lnx_load	api
 api.lnx_load_refusal	api
+api.lnx_no_entry	api
 api.load_refusal_unchanged	api
 api.memory_peek_pure	api
 api.memory_peek_pure.self_test	api

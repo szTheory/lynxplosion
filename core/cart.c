@@ -458,6 +458,19 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
         return LYNX_ERR_LNX_SIZE;
     }
 
+    /* A zero cart reset vector would start the CPU at 0 with no program. The
+       pinned cc65 .lnx supplies no reset vector, so a vector that lies beyond
+       the supplied bytes reads as zero and is refused. The check runs before
+       hashing and before lynx__power_on, so a refusal leaves the whole
+       instance byte-identical. */
+    const size_t vector_offset = 64u + (size_t)capacity - 4u;
+    const uint8_t entry_lo = (len > vector_offset) ? bytes[vector_offset] : 0u;
+    const uint8_t entry_hi =
+        (len > vector_offset + 1u) ? bytes[vector_offset + 1u] : 0u;
+    if (entry_lo == 0u && entry_hi == 0u) {
+        return LYNX_ERR_LNX_NO_ENTRY;
+    }
+
     uint8_t image_sha256[32];
     lynx__sha256 image_hash;
     lynx__sha256_init(&image_hash);

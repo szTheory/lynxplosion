@@ -51,6 +51,7 @@ _Static_assert(LYNX_ERR_LNX_MAGIC == 11, "status LNX_MAGIC value");
 _Static_assert(LYNX_ERR_LNX_VERSION == 12, "status LNX_VERSION value");
 _Static_assert(LYNX_ERR_LNX_PAGE == 13, "status LNX_PAGE value");
 _Static_assert(LYNX_ERR_LNX_SIZE == 14, "status LNX_SIZE value");
+_Static_assert(LYNX_ERR_LNX_NO_ENTRY == 15, "status LNX_NO_ENTRY value");
 _Static_assert(LYNX_PROFILE_NONE == 0, "profile id none");
 _Static_assert(LYNX_PROFILE_LYNX1 == 1, "profile id lynx1");
 _Static_assert(LYNX_PROFILE_LYNX2 == 2, "profile id lynx2");
@@ -63,7 +64,7 @@ _Static_assert(LYNX_REG_CPU_LATCH == 7, "register id CPU_LATCH");
 _Static_assert(LYNX_REG_MAPCTL == 8, "register id MAPCTL");
 _Static_assert(LYNX_REG_COUNT == 9, "register count");
 _Static_assert(LYNX_ADDRESS_SPACE == 0x10000u, "address space size");
-_Static_assert(LYNX_API_VERSION == 2u, "API version value");
+_Static_assert(LYNX_API_VERSION == 3u, "API version value");
 
 static void (*const config_default_fn)(lynx_config *) = lynx_config_default;
 static const char *(*const profile_name_fn)(uint32_t) = lynx_profile_name;

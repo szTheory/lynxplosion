@@ -1607,6 +1607,53 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+static void case_lnx_no_entry(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* The pinned-cc65 shape: a 64-byte header, 530 data bytes and a 1024-byte
+       block. The reset vector at capacity-4 lies in the zero-filled tail, so
+       the load is refused with the named status and the instance is
+       byte-identical. */
+    uint8_t probe[594];
+    make_lnx_header(probe, 1024u, 0u, 1u);
+    for (size_t i = 0u; i < 530u; i++) {
+        probe[64u + i] = (uint8_t)(i * 7u + 3u);
+    }
+    expect_lnx_refusal(m, probe, sizeof probe, LYNX_ERR_LNX_NO_ENTRY);
+
+    /* A full-capacity image whose cart ROM window holds a JMP $FE00 stub and
+       whose vector is 0xFE00 loads and starts the CPU at its vector. */
+    const size_t capacity = 131072u;
+    uint8_t *image = calloc(64u + capacity, 1u);
+    CHECK(image != NULL);
+    if (image != NULL) {
+        make_lnx_header(image, 512u, 0u, 1u);
+        image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
+        image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+        image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+        image[64u + capacity - 4u] = 0x00u;
+        image[64u + capacity - 3u] = 0xFEu;
+        CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + capacity), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.entry_addr, 0xFE00u);
+        CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
+        CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0xFE00u);
+        free(image);
+    }
+
+done:
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_no_entry\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 /* Guest writes the four Mikey cartridge registers, toggles SYSCTL1 bit 0 eight
    times so the block register fills with the IODAT bit-1 sample, writes AUDIN
    (ignored), then stores every latch to $0400-$0403 and loops at the cartridge
@@ -1923,8 +1970,12 @@ done:
 }
 
 /* Loads a synthetic .lnx with the given declared block size and data into a
-   fresh instance in storage under cfg. Returns the instance, or NULL after a
-   recorded failure. */
+   fresh instance in storage under cfg. The image is padded to the full
+   declared capacity so the reset vector at capacity-4 always exists. When the
+   caller's data stops before the cart ROM window, a JMP $FE00 stub and the
+   0xFE00 vector are installed there; a caller that fills the window places its
+   own program and vector, and the helper requires that vector to be nonzero.
+   Returns the instance, or NULL after a recorded failure. */
 static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *cfg,
                                              uint16_t block_size,
                                              const uint8_t *data, size_t data_len)
@@ -1933,14 +1984,33 @@ static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *c
     if (m == NULL) {
         return NULL;
     }
-    uint8_t *image = malloc(64u + data_len);
+    const size_t capacity = (size_t)block_size * 256u;
+    if (data_len > capacity) {
+        fprintf(stderr, "%s:%d: cart data exceeds the declared capacity\n",
+                __FILE__, __LINE__);
+        check_failures++;
+        return NULL;
+    }
+    uint8_t *image = calloc(64u + capacity, 1u);
     CHECK(image != NULL);
     if (image == NULL) {
         return NULL;
     }
     make_lnx_header(image, block_size, 0u, 1u);
     memcpy(image + 64u, data, data_len);
-    const lynx_status status = lynx_load_lnx(m, image, 64u + data_len);
+    if (data_len <= capacity - LYNX__CART_ROM_WINDOW) {
+        /* JMP $FE00 at the start of the cart ROM window: the stub the vector
+           points at is a self-loop, so the CPU stays where it starts. */
+        image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;
+        image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+        image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+        image[64u + capacity - 4u] = 0x00u;
+        image[64u + capacity - 3u] = 0xFEu;
+    } else {
+        CHECK(image[64u + capacity - 4u] != 0u ||
+              image[64u + capacity - 3u] != 0u);
+    }
+    const lynx_status status = lynx_load_lnx(m, image, 64u + capacity);
     free(image);
     CHECK_EQ_U64(status, LYNX_OK);
     if (status != LYNX_OK) {
@@ -14450,6 +14520,7 @@ static const struct {
     {"lnx_load", case_lnx_load},
     {"lnx_load_refusal", case_lnx_load_refusal},
     {"lnx_identity", case_lnx_identity},
+    {"lnx_no_entry", case_lnx_no_entry},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},

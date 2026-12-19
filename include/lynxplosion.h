@@ -40,7 +40,8 @@ enum {
     LYNX_ERR_LNX_MAGIC = 11,        /* .lnx magic is not "LYNX" */
     LYNX_ERR_LNX_VERSION = 12,      /* .lnx header version word is not 1 */
     LYNX_ERR_LNX_PAGE = 13,         /* .lnx block size is not 512, 1024 or 2048 */
-    LYNX_ERR_LNX_SIZE = 14          /* .lnx header or data length is out of bounds */
+    LYNX_ERR_LNX_SIZE = 14,         /* .lnx header or data length is out of bounds */
+    LYNX_ERR_LNX_NO_ENTRY = 15      /* the cart reset vector is zero; a pinned-cc65 image needs lynx_load_lnx_shim */
 };
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH
@@ -271,11 +272,16 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
    declared bank0 capacity, actual bank0 data length, actual bank1 data length
    zero, then the bank0 data bytes); content_sha256 covers the complete image.
    The CPU starts at the cart reset vector fetched from the top of the declared
-   capacity. Refusals are distinct: a NULL, zero-length or aliasing argument is
-   LYNX_ERR_ARGUMENT, an uninitialised instance is LYNX_ERR_STATE, an image
-   over 64 + 512 KiB is LYNX_ERR_RANGE, and the header and length failures use
+   capacity. A zero vector is refused with LYNX_ERR_LNX_NO_ENTRY and starts no
+   CPU, because the pinned cc65 .lnx supplies no reset vector; a pinned-cc65
+   image is loaded through lynx_load_lnx_shim, which this header declares in a
+   later plan. Refusals are distinct: a NULL, zero-length or aliasing argument
+   is LYNX_ERR_ARGUMENT, an uninitialised instance is LYNX_ERR_STATE, an image
+   over 64 + 512 KiB is LYNX_ERR_RANGE, the header and length failures use
    LYNX_ERR_LNX_MAGIC, LYNX_ERR_LNX_VERSION, LYNX_ERR_LNX_PAGE and
-   LYNX_ERR_LNX_SIZE. Every refusal leaves the full instance byte-identical. */
+   LYNX_ERR_LNX_SIZE, and a zero cart reset vector is
+   LYNX_ERR_LNX_NO_ENTRY. Every refusal leaves the full instance
+   byte-identical. */
 lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
 
 /* Runs the machine for at most budget master ticks (16 MHz). *consumed is the
@@ -713,7 +719,7 @@ lynx_status lynx_state_digest(const lynx_machine *m, uint8_t out[32]);
    changes only for an incompatible public API change, is append-only, and is
    never renumbered. A consumer may assert it at compile time and compare it
    with lynx_api_version() at run time. */
-#define LYNX_API_VERSION 2u
+#define LYNX_API_VERSION 3u
 uint32_t lynx_api_version(void);
 
 /* Identity of this core build, as a NUL-terminated string of the form

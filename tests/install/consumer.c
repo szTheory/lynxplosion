@@ -14,7 +14,7 @@
 
 /* What this consumer was written for. A compile error here means the public
    API changed and this consumer must be revisited. */
-#define CONSUMER_API_VERSION 2u
+#define CONSUMER_API_VERSION 3u
 _Static_assert(LYNX_API_VERSION == CONSUMER_API_VERSION,
                "consumer was written against another API version");
 
@@ -172,17 +172,51 @@ int main(void)
         return fail("unknown input bits were not refused with ARGUMENT");
     }
 
-    /* The public .lnx load path accepts a synthetic image and reports it. */
-    if (lynx_load_lnx(machine, lnx_image, sizeof lnx_image) != LYNX_OK) {
+    /* The zero reset vector of this unpadded image is refused: the pinned cc65
+       .lnx supplies no reset vector, so no silent PC = 0 start exists. */
+    if (lynx_load_lnx(machine, lnx_image, sizeof lnx_image) != LYNX_ERR_LNX_NO_ENTRY) {
         lynx_machine_deinit(machine);
         free(raw);
-        return fail("synthetic .lnx load was refused");
+        return fail("zero-vector .lnx load was not refused with LNX_NO_ENTRY");
     }
-    if (lynx_get_identity(machine, &identity) != LYNX_OK ||
-        identity.content_format != LYNX_CONTENT_LNX) {
+
+    /* A full-capacity image carries its own JMP $FE00 stub and the 0xFE00
+       vector at capacity-4, so it loads and reports the cart tier and
+       entry. */
+    const size_t lnx_capacity = 131072u;
+    uint8_t *padded = calloc(64u + lnx_capacity, 1u);
+    if (padded == NULL) {
         lynx_machine_deinit(machine);
         free(raw);
-        return fail("synthetic .lnx identity was not reported");
+        return fail("out of memory for the padded .lnx image");
+    }
+    padded[0] = 'L';
+    padded[1] = 'Y';
+    padded[2] = 'N';
+    padded[3] = 'X';
+    padded[4] = 0x00u; /* bank0 block size 512, little-endian */
+    padded[5] = 0x02u;
+    padded[8] = 0x01u; /* header version 1, little-endian */
+    padded[9] = 0x00u;
+    padded[64u + lnx_capacity - 512u] = 0x4Cu; /* JMP $FE00 */
+    padded[64u + lnx_capacity - 511u] = 0x00u;
+    padded[64u + lnx_capacity - 510u] = 0xFEu;
+    padded[64u + lnx_capacity - 4u] = 0x00u; /* vector 0xFE00 */
+    padded[64u + lnx_capacity - 3u] = 0xFEu;
+    if (lynx_load_lnx(machine, padded, 64u + lnx_capacity) != LYNX_OK) {
+        free(padded);
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("vector-bearing .lnx load was refused");
+    }
+    free(padded);
+    if (lynx_get_identity(machine, &identity) != LYNX_OK ||
+        identity.content_format != LYNX_CONTENT_LNX ||
+        identity.startup_tier != LYNX_STARTUP_CART ||
+        identity.entry_addr != 0xFE00u) {
+        lynx_machine_deinit(machine);
+        free(raw);
+        return fail("vector-bearing .lnx identity was not reported");
     }
 
     lynx_machine_deinit(machine);
