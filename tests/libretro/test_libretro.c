@@ -1,0 +1,248 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "libretro.h"
+#include "lynxplosion_libretro_identity.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    DIRECT_LNX_PAGE0 = 512,
+    DIRECT_LNX_CAPACITY = DIRECT_LNX_PAGE0 * 256,
+    DIRECT_LNX_LEN = 64 + DIRECT_LNX_CAPACITY,
+    SHIM_LNX_PAGE0 = 1024,
+    SHIM_LNX_DATA = 530,
+    SHIM_LNX_LEN = 64 + SHIM_LNX_DATA,
+    CART_ROM_WINDOW = 512
+};
+
+/* The 12-byte minimal tier-A BLL: header 80 08, load address 0x0200, declared
+   total length 12, BS93 marker, and two payload bytes. */
+static const uint8_t minimal_bll[12] = {
+    0x80, 0x08, 0x02, 0x00, 0x00, 0x0C, 'B', 'S', '9', '3', 0x80, 0xFE
+};
+
+/* The pinned 52-byte cc65 stage-1 signature, copied verbatim from
+   core/shim_image.h. It is repeated locally rather than including that header,
+   which also defines static image tables this test's -Werror set would reject
+   as unused. */
+static const uint8_t shim_pinned_signature[52] = {
+    0xFF, 0xB6, 0xBB, 0x82, 0xD5, 0x9F, 0x48, 0xCF,
+    0x23, 0x37, 0x8E, 0x07, 0x38, 0xF5, 0xB6, 0x30,
+    0xD6, 0x2F, 0x12, 0x29, 0x9F, 0x43, 0x5B, 0x2E,
+    0xF5, 0x66, 0x5C, 0xDB, 0x93, 0x1A, 0x78, 0x55,
+    0x5E, 0xC9, 0x0D, 0x72, 0x1B, 0xE9, 0xD8, 0x4D,
+    0x2F, 0xE4, 0x95, 0xC0, 0x4F, 0x7F, 0x1B, 0x66,
+    0x8B, 0xA7, 0xFC, 0x21,
+};
+
+static unsigned video_calls;
+static bool guest_stopped_logged;
+static char last_log[512];
+
+static void require(bool condition, const char *message)
+{
+    if (!condition) {
+        fprintf(stderr, "libretro test: %s\n", message);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void log_printf(enum retro_log_level level, const char *fmt, ...)
+{
+    (void)level;
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(last_log, sizeof last_log, fmt, args);
+    va_end(args);
+    if (strstr(last_log, "guest stopped") != NULL) {
+        guest_stopped_logged = true;
+    }
+}
+
+static retro_log_printf_t log_callback = log_printf;
+
+static bool environment(unsigned command, void *data)
+{
+    if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
+        return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
+        struct retro_log_callback *callback = data;
+        callback->log = log_callback;
+        return true;
+    }
+    return false;
+}
+
+static void video(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+    (void)data;
+    (void)width;
+    (void)height;
+    (void)pitch;
+    ++video_calls;
+}
+
+static void poll_input(void) {}
+
+static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+    (void)port;
+    (void)device;
+    (void)index;
+    (void)id;
+    return 0;
+}
+
+static void adapter_init(void)
+{
+    retro_set_environment(environment);
+    retro_set_video_refresh(video);
+    retro_set_input_poll(poll_input);
+    retro_set_input_state(input_state_cb);
+    retro_init();
+}
+
+static void write_lnx_header(uint8_t *image, unsigned page0)
+{
+    image[0] = 'L';
+    image[1] = 'Y';
+    image[2] = 'N';
+    image[3] = 'X';
+    image[4] = (uint8_t)(page0 & 0xFFu);
+    image[5] = (uint8_t)((page0 >> 8) & 0xFFu);
+    image[6] = 0x00u; /* page1: bank 1 absent */
+    image[7] = 0x00u;
+    image[8] = 0x01u; /* header version 1 */
+    image[9] = 0x00u;
+}
+
+/* 64 + 131072 bytes: page0 512, page1 0, version 1. JMP $FE00 sits at the top
+   of the top-512 window and the 0xFE00 vector at capacity0 - 4. */
+static uint8_t *make_direct_lnx(void)
+{
+    uint8_t *image = calloc(DIRECT_LNX_LEN, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    write_lnx_header(image, DIRECT_LNX_PAGE0);
+    image[64u + DIRECT_LNX_CAPACITY - CART_ROM_WINDOW] = 0x4Cu;
+    image[64u + DIRECT_LNX_CAPACITY - CART_ROM_WINDOW + 1u] = 0x00u;
+    image[64u + DIRECT_LNX_CAPACITY - CART_ROM_WINDOW + 2u] = 0xFEu;
+    image[64u + DIRECT_LNX_CAPACITY - 4u] = 0x00u;
+    image[64u + DIRECT_LNX_CAPACITY - 3u] = 0xFEu;
+    return image;
+}
+
+/* 594 bytes: page0 1024, page1 0, version 1, 530 data bytes whose first 52
+   are the pinned stage-1 signature. The top-512 window starts at 261632,
+   beyond the data, so the direct loader returns LYNX_ERR_LNX_NO_ENTRY and the
+   shim loader accepts. */
+static uint8_t *make_shim_lnx(void)
+{
+    uint8_t *image = calloc(SHIM_LNX_LEN, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    write_lnx_header(image, SHIM_LNX_PAGE0);
+    memcpy(image + 64u, shim_pinned_signature, sizeof shim_pinned_signature);
+    return image;
+}
+
+static void case_load_bll(void)
+{
+    lynx_identity id;
+    adapter_init();
+    require(!lynxplosion_libretro_identity(&id), "identity before any load");
+    struct retro_game_info game = {
+        .path = "minimal.bll", .data = minimal_bll, .size = sizeof minimal_bll,
+    };
+    require(retro_load_game(&game), "adapter rejected the minimal BLL");
+    require(lynxplosion_libretro_identity(&id), "identity after the BLL load");
+    require(id.content_format == LYNX_CONTENT_BS93, "BLL content format");
+    require(id.startup_tier == LYNX_STARTUP_A, "BLL startup tier");
+    require(id.entry_addr == 0x0200u, "BLL entry address");
+    retro_unload_game();
+}
+
+static void case_load_lnx(void)
+{
+    uint8_t *image = make_direct_lnx();
+    require(image != NULL, "allocate the direct .lnx fixture");
+    adapter_init();
+    struct retro_game_info game = {
+        .path = "direct.lnx", .data = image, .size = DIRECT_LNX_LEN,
+    };
+    require(retro_load_game(&game), "adapter rejected the direct .lnx");
+    lynx_identity id;
+    require(lynxplosion_libretro_identity(&id), "identity after the direct .lnx load");
+    require(id.content_format == LYNX_CONTENT_LNX, "direct .lnx content format");
+    require(id.startup_tier == LYNX_STARTUP_CART, "direct .lnx startup tier");
+    free(image);
+    retro_unload_game();
+
+    uint8_t *shim = make_shim_lnx();
+    require(shim != NULL, "allocate the shim .lnx fixture");
+    struct retro_game_info shim_game = {
+        .path = "shim.lnx", .data = shim, .size = SHIM_LNX_LEN,
+    };
+    require(retro_load_game(&shim_game), "adapter rejected the shim .lnx");
+    require(lynxplosion_libretro_identity(&id), "identity after the shim .lnx load");
+    require(id.content_format == LYNX_CONTENT_LNX, "shim .lnx content format");
+    require(id.startup_tier == LYNX_STARTUP_SHIM, "shim .lnx startup tier");
+    require(id.entry_addr == 0xFE00u, "shim .lnx entry address");
+    free(shim);
+    retro_unload_game();
+}
+
+static void case_reset(void)
+{
+    uint8_t *shim = make_shim_lnx();
+    require(shim != NULL, "allocate the shim .lnx fixture");
+    adapter_init();
+    struct retro_game_info game = {
+        .path = "reset.lnx", .data = shim, .size = SHIM_LNX_LEN,
+    };
+    require(retro_load_game(&game), "adapter rejected the shim .lnx");
+    lynx_identity before;
+    require(lynxplosion_libretro_identity(&before), "identity before the reset");
+    free(shim);
+
+    retro_reset();
+
+    lynx_identity after;
+    require(lynxplosion_libretro_identity(&after), "identity after the reset");
+    require(after.content_format == before.content_format, "reset changed the content format");
+    require(after.startup_tier == before.startup_tier, "reset changed the startup tier");
+    require(after.entry_addr == before.entry_addr, "reset changed the entry address");
+    require(memcmp(after.content_sha256, before.content_sha256, 32u) == 0,
+            "reset changed the content digest");
+    require(memcmp(after.payload_sha256, before.payload_sha256, 32u) == 0,
+            "reset changed the payload digest");
+
+    const unsigned frames_before = video_calls;
+    for (unsigned i = 0; i < 30; ++i) {
+        retro_run();
+    }
+    require(video_calls > frames_before, "the presented frame counter did not advance");
+    require(!guest_stopped_logged, "the .lnx guest stopped after the reset");
+    retro_unload_game();
+}
+
+int main(int argc, char **argv)
+{
+    require(argc == 2, "expected a test case name");
+    if (strcmp(argv[1], "load_bll") == 0) {
+        case_load_bll();
+    } else if (strcmp(argv[1], "load_lnx") == 0) {
+        case_load_lnx();
+    } else if (strcmp(argv[1], "reset") == 0) {
+        case_reset();
+    } else {
+        require(false, "unknown test case");
+    }
+    puts("libretro test: ok");
+    return EXIT_SUCCESS;
+}

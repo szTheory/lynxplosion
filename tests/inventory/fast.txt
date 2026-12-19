@@ -257,6 +257,9 @@ install.consumer	install
 install.consumer.version_refusal	install
 inventory.junit.self_test	inventory
 inventory.registered.self_test	inventory
+libretro.load_bll	libretro
+libretro.load_lnx	libretro
+libretro.reset	libretro
 memory.map_matrix	memory
 memory.map_matrix.self_test	memory
 memory.rom_unavailable	memory

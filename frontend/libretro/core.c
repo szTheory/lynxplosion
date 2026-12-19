@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "libretro.h"
 #include "lynxplosion.h"
+#include "lynxplosion_libretro_identity.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -100,10 +101,36 @@ void retro_unload_game(void)
 
 void retro_deinit(void) { retro_unload_game(); }
 
+bool lynxplosion_libretro_identity(lynx_identity *out)
+{
+    if (machine == NULL || out == NULL) {
+        return false;
+    }
+    return lynx_get_identity(machine, out) == LYNX_OK;
+}
+
+/* Dispatch structurally from the bytes, never from the path extension. The
+   core loaders own every header, page, size, EEPROM and vector check. */
+static lynx_status load_content(lynx_machine *m, const uint8_t *bytes, size_t len)
+{
+    if (len >= 10u && bytes[0] == 0x80u && bytes[1] == 0x08u &&
+        memcmp(bytes + 6u, "BS93", 4u) == 0) {
+        return lynx_load_bll(m, bytes, len);
+    }
+    if (len >= 4u && memcmp(bytes, "LYNX", 4u) == 0) {
+        const lynx_status status = lynx_load_lnx(m, bytes, len);
+        if (status != LYNX_ERR_LNX_NO_ENTRY) {
+            return status;
+        }
+        return lynx_load_lnx_shim(m, bytes, len);
+    }
+    return LYNX_ERR_ARGUMENT;
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
-    if (!game || !game->data || !game->size || game->size > UINT16_MAX ||
+    if (!game || !game->data || !game->size ||
         !environment || !environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
         return false;
     }
@@ -124,8 +151,16 @@ bool retro_load_game(const struct retro_game_info *game)
     lynx_machine *loaded = NULL;
     lynx_config_default(&config);
     config.timing_policy = LYNX_TIMING_POLICY_VIDEO_POLICY1;
-    if (lynx_machine_init(storage, size, &config, &loaded) != LYNX_OK ||
-        lynx_load_bll(loaded, copy, game->size) != LYNX_OK) {
+    /* The pinned cc65 stage-1 plaintext initializes SERCTL ($FD8C) before it
+       reaches the cart, so the opt-in UART must be present or a real .lnx
+       stops with LYNX_STOP_UNAVAILABLE. The feature is additive; the adapter
+       exposes no UART observation. */
+    const lynx_machine_options options = {
+        .struct_size = sizeof options,
+        .flags = LYNX_MACHINE_UART,
+    };
+    if (lynx_machine_init_ex(storage, size, &config, &options, &loaded) != LYNX_OK ||
+        load_content(loaded, copy, game->size) != LYNX_OK) {
         lynx_machine_deinit(loaded);
         free(storage);
         free(copy);
@@ -143,7 +178,7 @@ void retro_reset(void)
     if (machine) {
         clear_presentation();
         guest_stopped = lynx_reset(machine) != LYNX_OK ||
-                        lynx_load_bll(machine, content, content_size) != LYNX_OK;
+                        load_content(machine, content, content_size) != LYNX_OK;
     }
 }
 
