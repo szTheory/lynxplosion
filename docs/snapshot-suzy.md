@@ -24,7 +24,8 @@ Video Policy 2 record to format 8. Format 10 keeps that exact prefix and appends
 this 176-byte record. Its payload-relative offset is 78,296; its absolute
 snapshot offset is 78,552. The final format-10 snapshot is 78,728 bytes.
 Format 11 keeps the 78,472-byte format-10 prefix byte for byte and appends
-2,304 bytes: a 128-byte cart record and a 2,176-byte reserved EEPROM region.
+2,304 bytes: a 128-byte cart record and a 2,176-byte EEPROM region (2,048 data
+bytes, a 64-byte validated state record and 64 spare bytes).
 See [Cartridge snapshots](snapshot-cart.md).
 
 SUZY1 always selects the Video Policy 2 and Suzy feature bits. Enabling UART

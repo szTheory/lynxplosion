@@ -36,6 +36,7 @@ api.eeprom_roundtrip	api
 api.eeprom_save	api
 api.eeprom_select	api
 api.eeprom_snapshot	api
+api.eeprom_snapshot_refusal	api
 api.frame_edges	api
 api.frame_refusal	api
 api.frame_stops	api

@@ -33,6 +33,8 @@ static _Alignas(max_align_t) unsigned char plain_storage[sizeof(struct lynx_mach
 static _Alignas(max_align_t) unsigned char baseline_storage[sizeof(struct lynx_machine)];
 /* One format-11 blob buffer for the snapshot cases. */
 static _Alignas(max_align_t) unsigned char snapshot_blob[LYNX__SNAPSHOT_CART_TOTAL];
+/* A mutated copy for the refusal controls. */
+static _Alignas(max_align_t) unsigned char snapshot_bad[LYNX__SNAPSHOT_CART_TOTAL];
 
 /* A synthetic .lnx 64-byte header, modeled on tests/api/test_api.c. */
 static void make_lnx_header(uint8_t *image, uint16_t page0, uint16_t page1,
@@ -148,6 +150,19 @@ static void send_bit(lynx_machine *m, uint64_t *tick, uint8_t bit)
     }
 }
 
+/* Sends one data bit and stops on the CLK rising edge: the two cart stores
+   that move counter bit 1 from 0 to 1. The commit falling edge stays pending,
+   which is the pre-commit WRITE_DATA state. */
+static void send_bit_rise(lynx_machine *m, uint64_t *tick, uint8_t bit)
+{
+    CHECK(lynx__cart_io_write(m, LYNX__CART_IODIR, 0x1Au));
+    CHECK(lynx__cart_io_write(m, LYNX__CART_IODAT,
+                              (uint8_t)((bit != 0u ? 0x10u : 0x00u) | 0x0Bu)));
+    for (int i = 0; i < 2; i++) {
+        cart_store(m, tick);
+    }
+}
+
 static uint8_t read_bit(lynx_machine *m, uint64_t *tick)
 {
     CHECK(lynx__cart_io_write(m, LYNX__CART_IODIR, 0x0Au));
@@ -203,23 +218,25 @@ static uint16_t read_data(lynx_machine *m, uint64_t *tick)
 /* Raises CS while the device may still be busy (the CS-high window is ignored
    until CS falls), then advances guest time one tick at a time until the DO
    line reads high. Returns the elapsed ticks from busy_start. */
+static void advance_guest_to(lynx_machine *m, uint64_t target);
+
 static uint64_t poll_ready(lynx_machine *m, uint64_t *tick, uint64_t busy_start)
 {
     cs_high(m, tick);
     /* The guest reads DO on IODAT bit 4 only while IODIR bit 4 is an input. */
     CHECK(lynx__cart_io_write(m, LYNX__CART_IODIR, 0x0Au));
-    m->guest_ticks = *tick;
+    advance_guest_to(m, *tick);
     const uint64_t limit = busy_start + LYNX__EEPROM_BUSY_TICKS + 4096u;
     while (((lynx__cart_io_peek(m, LYNX__CART_IODAT) >> 4) & 1u) == 0u) {
         if (m->guest_ticks >= limit) {
             break;
         }
-        m->guest_ticks++;
-        *tick = m->guest_ticks;
+        advance_guest_to(m, m->guest_ticks + 1u);
     }
     CHECK_NAMED(((lynx__cart_io_peek(m, LYNX__CART_IODAT) >> 4) & 1u) == 1u,
                 "eeprom.busy.ready");
     cs_low(m);
+    *tick = m->guest_ticks;
     return m->guest_ticks - busy_start;
 }
 
@@ -311,6 +328,91 @@ static void sync_clock(lynx_machine *m, uint64_t tick)
 {
     m->guest_ticks = tick;
     m->cpu_ready_at = tick;
+}
+
+/* Advances guest time to the local test tick with the CPU grant held, so the
+   audio/video/timer schedules match the saved tick without executing guest
+   code. The CPU is left ready at the new tick. */
+static void advance_guest_to(lynx_machine *m, uint64_t target)
+{
+    if (target > m->guest_ticks) {
+        CHECK_EQ_U64(lynx__machine_set_bus_hold(m, 1u), LYNX_OK);
+        uint64_t consumed = 0u;
+        lynx_stop_reason stop = LYNX_STOP_BUDGET;
+        CHECK_EQ_U64(lynx_advance(m, target - m->guest_ticks, &consumed, &stop),
+                     LYNX_OK);
+        CHECK_EQ_U64(m->guest_ticks, target);
+        CHECK_EQ_U64(lynx__machine_set_bus_hold(m, 0u), LYNX_OK);
+    }
+    m->cpu_ready_at = m->guest_ticks;
+}
+
+static void blob_put16(unsigned char *out, uint16_t value)
+{
+    out[0] = (unsigned char)value;
+    out[1] = (unsigned char)(value >> 8);
+}
+
+static void blob_put32(unsigned char *out, uint32_t value)
+{
+    out[0] = (unsigned char)value;
+    out[1] = (unsigned char)(value >> 8);
+    out[2] = (unsigned char)(value >> 16);
+    out[3] = (unsigned char)(value >> 24);
+}
+
+static void blob_put64(unsigned char *out, uint64_t value)
+{
+    for (size_t i = 0u; i < 8u; i++) {
+        out[i] = (unsigned char)(value >> (8u * i));
+    }
+}
+
+/* Recomputes the format-11 payload hash over the 80,776-byte payload at
+   absolute offset 320, so a payload edit reaches the field validators. */
+static void snapshot_rehash(unsigned char *blob)
+{
+    lynx__sha256 hash;
+    lynx__sha256_init(&hash);
+    lynx__sha256_update(&hash, blob + LYNX__SNAPSHOT_HEADER_LEN_CART,
+                        (size_t)LYNX__SNAPSHOT_CART_PAYLOAD_LEN);
+    lynx__sha256_final(&hash, blob + 220u);
+}
+
+/* Saves src, restores into dst (already loaded with the same `.lnx`), and
+   compares the whole instance and both state digests. */
+static void roundtrip_snapshot(lynx_machine *src, lynx_machine *dst)
+{
+    save_snapshot(src, snapshot_blob);
+    unsigned char *ref = (unsigned char *)(void *)baseline_storage;
+    memcpy(ref, src, sizeof *src);
+    CHECK_EQ_U64(lynx_snapshot_restore(dst, snapshot_blob,
+                                       (size_t)LYNX__SNAPSHOT_CART_TOTAL),
+                 LYNX_OK);
+    CHECK_NAMED(memcmp(ref, dst, sizeof *dst) == 0, "eeprom.snapshot.identical");
+    uint8_t src_digest[32];
+    uint8_t dst_digest[32];
+    CHECK_EQ_U64(lynx_state_digest(src, src_digest), LYNX_OK);
+    CHECK_EQ_U64(lynx_state_digest(dst, dst_digest), LYNX_OK);
+    CHECK(memcmp(src_digest, dst_digest, sizeof src_digest) == 0);
+}
+
+/* Copies src into snapshot_bad, writes bytes at absolute offset off, optionally
+   repairs the payload hash, then expects the exact status and a byte-identical
+   instance. */
+static void mutate_expect(lynx_machine *m, const unsigned char *src, size_t off,
+                          const unsigned char *bytes, size_t n, int rehash,
+                          lynx_status want, const unsigned char *ref)
+{
+    memcpy(snapshot_bad, src, LYNX__SNAPSHOT_CART_TOTAL);
+    memcpy(snapshot_bad + off, bytes, n);
+    if (rehash) {
+        snapshot_rehash(snapshot_bad);
+    }
+    CHECK_EQ_U64(lynx_snapshot_restore(m, snapshot_bad,
+                                       (size_t)LYNX__SNAPSHOT_CART_TOTAL),
+                 want);
+    CHECK_NAMED(memcmp(ref, m, sizeof *m) == 0, "eeprom.snapshot.refusal_identical");
 }
 
 /* ---- Cases --------------------------------------------------------------- */
@@ -828,7 +930,7 @@ static void case_snapshot(void)
     send_data(m, &tick, 0xABCDu);
     cs_low(m);
     poll_busy(m, &tick);
-    sync_clock(m, tick);
+    advance_guest_to(m, tick);
 
     save_snapshot(m, snapshot_blob);
 
@@ -905,6 +1007,183 @@ static void case_snapshot(void)
         CHECK_EQ_U64(lynx_state_digest(plain, no_device_b), LYNX_OK);
         CHECK(memcmp(no_device_a, no_device_b, sizeof no_device_a) == 0);
     }
+
+    /* The saved EEPROM snapshot restores into a fresh instance loaded with the
+       same `.lnx`; the whole instance and both digests match. */
+    lynx_machine *dst = init_machine(plain_storage);
+    if (dst == NULL) {
+        return;
+    }
+    load_config(dst, LYNX__EEPROM_93C46);
+    roundtrip_snapshot(m, dst);
+
+    /* (a) A CS rising edge while busy: phase COMMAND, bit_count 0 and
+       busy_ignore 1, with a live busy_until inside the named window. */
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 2u);
+    send_data(m, &tick, 0x55AAu);
+    cs_low(m);
+    cs_high(m, &tick);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_COMMAND);
+    CHECK_EQ_U64(m->eeprom.bit_count, 0u);
+    CHECK_EQ_U64(m->eeprom.busy_ignore, 1u);
+    CHECK_NAMED(m->eeprom.busy_until > m->guest_ticks,
+                "eeprom.snapshot.busy_live");
+    CHECK_NAMED(m->eeprom.busy_until <=
+                    m->guest_ticks + LYNX__EEPROM_BUSY_TICKS,
+                "eeprom.snapshot.busy_bound");
+    roundtrip_snapshot(m, dst);
+
+    /* (b) The raw expired busy_until round-trips byte for byte; the state
+       machine clears it on the next pins call without clearing busy_ignore. */
+    m->eeprom.busy_until = m->guest_ticks - 1u;
+    roundtrip_snapshot(m, dst);
+
+    /* (b2) One cart store past the expiry clears busy_until while busy_ignore
+       stays set. */
+    cart_store(m, &tick);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.busy_until, 0u);
+    CHECK_EQ_U64(m->eeprom.busy_ignore, 1u);
+    roundtrip_snapshot(m, dst);
+
+    /* (c) The busy-spin state: an EWEN and an ERASE command have committed, CS
+       stays high, and the phase is IDLE with a live busy_until. */
+    cs_low(m);
+    begin_command(m, &tick);
+    send_command(m, &tick, 0u, 0x3Fu);
+    cs_low(m);
+    begin_command(m, &tick);
+    send_command(m, &tick, 3u, 0u);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_IDLE);
+    CHECK_EQ_U64(m->eeprom.bit_count, 0u);
+    CHECK_EQ_U64(m->eeprom.shift, 0u);
+    CHECK_NAMED(m->eeprom.busy_until > m->guest_ticks,
+                "eeprom.snapshot.spin_busy");
+    CHECK_EQ_U64((m->cart.counter >> 7) & 1u, 1u);
+    roundtrip_snapshot(m, dst);
+
+    /* (d) The pre-commit WRITE_DATA state: bit_count reaches the data width
+       while the commit falling edge is still pending. */
+    poll_busy(m, &tick);
+    begin_command(m, &tick);
+    send_command(m, &tick, 1u, 2u);
+    const uint8_t data_bits = lynx__eeprom_data_bits(m->eeprom.config);
+    for (uint8_t i = data_bits; i > 1u; i--) {
+        send_bit(m, &tick, (uint8_t)(i & 1u));
+    }
+    send_bit_rise(m, &tick, 1u);
+    advance_guest_to(m, tick);
+    CHECK_EQ_U64(m->eeprom.phase, LYNX__EEPROM_PHASE_WRITE_DATA);
+    CHECK_EQ_U64(m->eeprom.bit_count, data_bits);
+    roundtrip_snapshot(m, dst);
+}
+
+/* Every forged EEPROM region is refused unchanged. An organization mismatch is
+   a content mismatch; a data-tail, spare, state-field, pin or busy violation is
+   a malformed blob. A no-EEPROM cart machine keeps the Phase 13 zero region. */
+static void case_snapshot_refusal(void)
+{
+    lynx_machine *m = init_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    load_config(m, LYNX__EEPROM_93C46);
+
+    /* A known 128-byte array through the host save surface leaves an idle
+       device with a valid, restorable state. */
+    uint8_t key[32];
+    CHECK_EQ_U64(lynx_eeprom_key(m, key), LYNX_OK);
+    uint8_t bytes[128];
+    for (size_t i = 0u; i < sizeof bytes; i++) {
+        bytes[i] = (uint8_t)(i * 3u + 1u);
+    }
+    CHECK_EQ_U64(lynx_eeprom_load(m, key, bytes, sizeof bytes), LYNX_OK);
+    sync_clock(m, 0u);
+    save_snapshot(m, snapshot_blob);
+
+    unsigned char *ref = (unsigned char *)(void *)baseline_storage;
+    memcpy(ref, m, sizeof *m);
+
+    /* Control: the untouched blob restores byte for byte. */
+    CHECK_EQ_U64(lynx_snapshot_restore(m, snapshot_blob,
+                                       (size_t)LYNX__SNAPSHOT_CART_TOTAL),
+                 LYNX_OK);
+    CHECK(memcmp(ref, m, sizeof *m) == 0);
+    memcpy(ref, m, sizeof *m);
+
+    const size_t base = (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART +
+                        (size_t)LYNX__SNAPSHOT_EEPROM_OFFSET;
+    const size_t state = base + LYNX__EEPROM_SNAPSHOT_STATE_OFFSET;
+    unsigned char b = 1u;
+    unsigned char v[8];
+
+    /* A data byte beyond the 128-byte device size. */
+    mutate_expect(m, snapshot_blob, base + 128u, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* A nonzero spare byte. */
+    mutate_expect(m, snapshot_blob,
+                  base + LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* A state config that differs from the instance. */
+    b = LYNX__EEPROM_93C66;
+    mutate_expect(m, snapshot_blob, state + EE_S_CONFIG, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* An unknown phase. */
+    b = 4u;
+    mutate_expect(m, snapshot_blob, state + EE_S_PHASE, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* A bit count the IDLE phase cannot hold. */
+    b = 1u;
+    mutate_expect(m, snapshot_blob, state + EE_S_BIT_COUNT, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* An address at the unit count. */
+    blob_put16(v, 128u);
+    mutate_expect(m, snapshot_blob, state + EE_S_ADDRESS, v, 2u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* EWEN outside 0/1. */
+    b = 2u;
+    mutate_expect(m, snapshot_blob, state + EE_S_EWEN, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* busy_ignore outside 0/1. */
+    mutate_expect(m, snapshot_blob, state + EE_S_BUSY_IGNORE, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* A pin level that disagrees with the restored cart record. */
+    b = 1u;
+    mutate_expect(m, snapshot_blob, state + EE_S_CS, &b, 1u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* busy_until one tick past the named window. */
+    blob_put64(v, (uint64_t)LYNX__EEPROM_BUSY_TICKS + 1u);
+    mutate_expect(m, snapshot_blob, state + EE_S_BUSY_UNTIL, v, 8u, 1,
+                  LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* A header organization that differs from the instance. */
+    blob_put32(v, 0u);
+    mutate_expect(m, snapshot_blob, 296u, v, 4u, 0,
+                  LYNX_ERR_SNAPSHOT_MISMATCH, ref);
+
+    /* Phase 13 compatibility: a no-EEPROM cart machine saves and restores with
+       organization 0 and an all-zero region. */
+    lynx_machine *plain = init_machine(plain_storage);
+    if (plain != NULL) {
+        uint8_t *image = make_lnx_image(0u);
+        if (image == NULL) {
+            CHECK(0 && "cannot allocate the synthetic .lnx");
+            return;
+        }
+        CHECK_EQ_U64(lynx_load_lnx(plain, image, 64u + EEPROM_LNX_CAPACITY), LYNX_OK);
+        free(image);
+        sync_clock(plain, 0u);
+        save_snapshot(plain, snapshot_blob);
+        CHECK_EQ_U64(blob_le32(snapshot_blob + 296u), 0u);
+        CHECK(blob_bytes_zero(snapshot_blob + base, LYNX__SNAPSHOT_EEPROM_LEN));
+        memcpy(ref, plain, sizeof *plain);
+        CHECK_EQ_U64(lynx_snapshot_restore(plain, snapshot_blob,
+                                           (size_t)LYNX__SNAPSHOT_CART_TOTAL),
+                     LYNX_OK);
+        CHECK(memcmp(ref, plain, sizeof *plain) == 0);
+    }
 }
 
 /* ---- Dispatch ------------------------------------------------------------ */
@@ -920,6 +1199,7 @@ static const struct eeprom_case cases[] = {
     {"select", case_select},
     {"save", case_save},
     {"snapshot", case_snapshot},
+    {"snapshot_refusal", case_snapshot_refusal},
 };
 
 int main(int argc, char **argv)

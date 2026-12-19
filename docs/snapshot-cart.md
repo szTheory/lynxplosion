@@ -134,7 +134,16 @@ restore leaves the instance byte-identical.
 | Feature mask | `LYNX_ERR_SNAPSHOT_MISMATCH` |
 | Normalized payload digest | `LYNX_ERR_SNAPSHOT_INVALID` |
 | Cart image length, cart presence, EEPROM organization | `LYNX_ERR_SNAPSHOT_MISMATCH` |
-| Header-extension reserved bytes, nonzero EEPROM bytes, a nonzero sprite record when CART is set without SUZY, an active sprite grant together with a pending cart access, and every cart-record field rule | `LYNX_ERR_SNAPSHOT_INVALID` |
+| Header-extension reserved bytes, a nonzero sprite record when CART is set without SUZY, an active sprite grant together with a pending cart access, and every cart-record field rule | `LYNX_ERR_SNAPSHOT_INVALID` |
+| An EEPROM state-field, data-tail, spare, pin or busy violation, or any nonzero region byte on a no-EEPROM machine | `LYNX_ERR_SNAPSHOT_INVALID` |
+
+The organization field must equal the loaded content's accepted byte-60
+selector: a blob from a different device or organization is
+`LYNX_ERR_SNAPSHOT_MISMATCH`. Within the EEPROM region, a state field outside
+its rule, a nonzero byte beyond the device size, a nonzero spare or reserved
+byte, a pin level that disagrees with the cart record, or a `busy_until` above
+`ticks + LYNX__EEPROM_BUSY_TICKS` is `LYNX_ERR_SNAPSHOT_INVALID`. A machine with
+no EEPROM device requires the whole region zero.
 
 A valid-length blob whose format field is 10 restored into a cart machine, or
 whose format field is 11 restored into a BLL machine, is a

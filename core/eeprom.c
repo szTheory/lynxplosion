@@ -55,6 +55,30 @@ static void eeprom_put_le64(uint8_t *out, uint64_t value)
     }
 }
 
+static uint16_t eeprom_get_le16(const uint8_t *in)
+{
+    return (uint16_t)((uint16_t)in[0] | ((uint16_t)in[1] << 8));
+}
+
+static uint64_t eeprom_get_le64(const uint8_t *in)
+{
+    uint64_t value = 0u;
+    for (size_t i = 0u; i < 8u; i++) {
+        value |= (uint64_t)in[i] << (8u * i);
+    }
+    return value;
+}
+
+static bool eeprom_bytes_zero(const uint8_t *bytes, size_t count)
+{
+    for (size_t i = 0u; i < count; i++) {
+        if (bytes[i] != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool lynx__eeprom_config_valid(uint8_t config)
 {
     if (config == 0u) {
@@ -363,6 +387,137 @@ void lynx__eeprom_snapshot_write(uint8_t out[LYNX__SNAPSHOT_EEPROM_LEN],
     record[EE_S_CLK] = e->clk;
     record[EE_S_DI] = e->di;
     eeprom_put_le64(record + EE_S_BUSY_UNTIL, e->busy_until);
+}
+
+/* The format-11 EEPROM region reader. A no-device machine requires the whole
+   region zero and leaves the candidate all zero. Otherwise the data bytes and
+   the 64-byte state record are decoded and validated before the caller's single
+   apply step. Every state the writer produces is accepted: phase IDLE with
+   bit_count 0, phase COMMAND with bit_count 0 (a busy-ignore window), phase
+   WRITE_DATA with bit_count at most the data width (the commit falling edge is
+   still pending), and an expired raw busy_until. busy_until has no lower bound
+   because the state machine clears an expired value without clearing
+   busy_ignore. */
+bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
+                                const uint8_t in[LYNX__SNAPSHOT_EEPROM_LEN],
+                                uint8_t config,
+                                const struct lynx__cart_state *cart,
+                                uint64_t ticks)
+{
+    if (state == NULL || in == NULL || cart == NULL) {
+        return false;
+    }
+    memset(state, 0, sizeof *state);
+    if (config == 0u) {
+        return eeprom_bytes_zero(in, LYNX__SNAPSHOT_EEPROM_LEN);
+    }
+    const uint8_t *data = in + LYNX__EEPROM_SNAPSHOT_DATA_OFFSET;
+    const uint8_t *record = in + LYNX__EEPROM_SNAPSHOT_STATE_OFFSET;
+    if (!eeprom_bytes_zero(record + EE_S_RESERVED_1,
+                           EE_S_BUSY_UNTIL - EE_S_RESERVED_1) ||
+        !eeprom_bytes_zero(record + EE_S_RESERVED_2, EE_S_END - EE_S_RESERVED_2) ||
+        !eeprom_bytes_zero(in + LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET,
+                           LYNX__EEPROM_SNAPSHOT_SPARE_LEN)) {
+        return false;
+    }
+    const uint8_t state_config = record[EE_S_CONFIG];
+    if (state_config != config) {
+        return false;
+    }
+    const uint8_t phase = record[EE_S_PHASE];
+    const uint8_t bit_count = record[EE_S_BIT_COUNT];
+    const uint8_t busy_ignore = record[EE_S_BUSY_IGNORE];
+    const uint16_t shift = eeprom_get_le16(record + EE_S_SHIFT);
+    const uint16_t address = eeprom_get_le16(record + EE_S_ADDRESS);
+    const uint8_t ewen = record[EE_S_EWEN];
+    const uint8_t cs = record[EE_S_CS];
+    const uint8_t clk = record[EE_S_CLK];
+    const uint8_t di = record[EE_S_DI];
+    const uint64_t busy_until = eeprom_get_le64(record + EE_S_BUSY_UNTIL);
+    const uint8_t addr_bits = lynx__eeprom_addr_bits(config);
+    const uint8_t data_bits = lynx__eeprom_data_bits(config);
+    const uint32_t data_size = lynx__eeprom_data_size(config);
+
+    if (phase > LYNX__EEPROM_PHASE_WRITE_DATA) {
+        return false;
+    }
+    if (busy_ignore > 1u) {
+        return false;
+    }
+    /* A CS rising edge while busy starts a COMMAND frame that ignores every bit
+       until CS falls. */
+    if (busy_ignore != 0u &&
+        (phase != LYNX__EEPROM_PHASE_COMMAND || bit_count != 0u)) {
+        return false;
+    }
+    if (ewen > 1u || cs > 1u || clk > 1u || di > 1u) {
+        return false;
+    }
+    if ((uint32_t)address >= (UINT32_C(1) << addr_bits)) {
+        return false;
+    }
+    if (busy_until != 0u) {
+        const uint64_t bound = ticks > UINT64_MAX - LYNX__EEPROM_BUSY_TICKS
+                                   ? UINT64_MAX
+                                   : ticks + LYNX__EEPROM_BUSY_TICKS;
+        if (busy_until > bound) {
+            return false;
+        }
+    }
+    switch (phase) {
+    case LYNX__EEPROM_PHASE_IDLE:
+        if (bit_count != 0u) {
+            return false;
+        }
+        break;
+    case LYNX__EEPROM_PHASE_COMMAND: {
+        const uint8_t command_len = (uint8_t)(1u + 2u + addr_bits);
+        if (bit_count > command_len) {
+            return false;
+        }
+        /* A partial frame shifts in from zero, so it cannot set a bit above its
+           own count. bit_count 16 would shift past the 16-bit register. */
+        if (bit_count < 16u && shift >= (uint16_t)(1u << bit_count)) {
+            return false;
+        }
+        break;
+    }
+    case LYNX__EEPROM_PHASE_READ:
+        if (bit_count > data_bits) {
+            return false;
+        }
+        break;
+    default: /* LYNX__EEPROM_PHASE_WRITE_DATA */
+        if (bit_count > data_bits) {
+            return false;
+        }
+        break;
+    }
+    /* The unused tail beyond the device size must be zero. */
+    if (!eeprom_bytes_zero(data + data_size,
+                           LYNX__EEPROM_DATA_MAX - data_size)) {
+        return false;
+    }
+    /* The stored pin levels must agree with the restored cart record. */
+    if (cs != (uint8_t)((cart->counter >> 7) & 1u) ||
+        clk != (uint8_t)((cart->counter >> 1) & 1u) ||
+        di != (uint8_t)((cart->iodat >> 4) & 1u)) {
+        return false;
+    }
+
+    memcpy(state->data, data, LYNX__EEPROM_DATA_MAX);
+    state->config = state_config;
+    state->phase = phase;
+    state->bit_count = bit_count;
+    state->busy_ignore = busy_ignore;
+    state->shift = shift;
+    state->address = address;
+    state->ewen = ewen;
+    state->cs = cs;
+    state->clk = clk;
+    state->di = di;
+    state->busy_until = busy_until;
+    return true;
 }
 
 /* Public save surface. Both directions copy; no caller pointer is retained and

@@ -11,3 +11,4 @@ lynx_add_test(NAME api.eeprom_commands COMMAND lynx-test-eeprom commands LABELS 
 lynx_add_test(NAME api.eeprom_select COMMAND lynx-test-eeprom select LABELS api TIMEOUT 120)
 lynx_add_test(NAME api.eeprom_save COMMAND lynx-test-eeprom save LABELS api TIMEOUT 120)
 lynx_add_test(NAME api.eeprom_snapshot COMMAND lynx-test-eeprom snapshot LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.eeprom_snapshot_refusal COMMAND lynx-test-eeprom snapshot_refusal LABELS api TIMEOUT 120)

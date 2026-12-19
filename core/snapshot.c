@@ -1797,9 +1797,11 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     lynx__uart_state uart_cand;
     lynx__sprite_state sprite_cand;
     lynx__cart_state cart_cand = m->cart;
+    lynx__eeprom_state eeprom_cand;
     uint8_t cpu_page_stream_open = 0u;
     memset(&uart_cand, 0, sizeof uart_cand);
     memset(&sprite_cand, 0, sizeof sprite_cand);
+    memset(&eeprom_cand, 0, sizeof eeprom_cand);
     if (expected_format >= LYNX__SNAPSHOT_FORMAT_EXTENDED) {
         const uint8_t *extension = payload + LYNX__SNAPSHOT_FEATURE_OFFSET;
         if (get_u32(extension) != expected_features) {
@@ -1815,8 +1817,13 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
                 return LYNX_ERR_SNAPSHOT_INVALID;
             }
             if (get_u32(buf + OFF_CART_IMAGE_LEN) != m->object_len ||
-                get_u32(buf + OFF_CART_PRESENT) != 1u ||
-                get_u32(buf + OFF_CART_EEPROM_ORG) != 0u) {
+                get_u32(buf + OFF_CART_PRESENT) != 1u) {
+                return LYNX_ERR_SNAPSHOT_MISMATCH;
+            }
+            /* The organization field carries the raw accepted byte-60
+               selector, so a blob from a different device or organization is a
+               content mismatch rather than a malformed region. */
+            if (get_u32(buf + OFF_CART_EEPROM_ORG) != m->eeprom.config) {
                 return LYNX_ERR_SNAPSHOT_MISMATCH;
             }
             if (!bytes_zero(buf + OFF_CART_COST + 1,
@@ -1824,10 +1831,6 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
                 return LYNX_ERR_SNAPSHOT_INVALID;
             }
             const uint8_t *cart_record = payload + LYNX__SNAPSHOT_CART_OFFSET;
-            const uint8_t *eeprom = payload + LYNX__SNAPSHOT_EEPROM_OFFSET;
-            if (!bytes_zero(eeprom, LYNX__SNAPSHOT_EEPROM_LEN)) {
-                return LYNX_ERR_SNAPSHOT_INVALID;
-            }
             if ((expected_features & LYNX__SNAPSHOT_FEATURE_SUZY) == 0u) {
                 const uint8_t *sprite_record = payload + LYNX__SNAPSHOT_SUZY_OFFSET;
                 if (!bytes_zero(sprite_record, LYNX__SUZY_SPRITE_SNAPSHOT_LEN)) {
@@ -1843,6 +1846,15 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
                image, which the content identity above proved identical. */
             cart_cand.read_data = cart_cand.read_addr != LYNX__CART_READ_ADDR_NONE ?
                                       m->cart_image[cart_cand.read_addr] : 0u;
+            /* The EEPROM region is validated against the accepted config and
+               the restored cart record before the single apply step. A
+               no-device machine requires the whole region zero, which preserves
+               every Phase 13 blob. */
+            if (!lynx__eeprom_snapshot_read(&eeprom_cand,
+                                            payload + LYNX__SNAPSHOT_EEPROM_OFFSET,
+                                            m->eeprom.config, &cart_cand, ticks)) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
         }
         const uint8_t *uart_record = extension + LYNX__SNAPSHOT_FEATURE_MASK_LEN;
         if (!lynx__uart_snapshot_read(&uart_cand, uart_record) ||
@@ -1943,6 +1955,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     m->sprite = sprite_cand;
     m->uart = uart_cand;
     m->cart = cart_cand;
+    m->eeprom = eeprom_cand;
     m->bus_hold = bus_hold;
     m->wake_pending = timer_cand.pending != 0u ||
                       lynx__uart_irq_pending(m) != 0u ? 1u : 0u;
