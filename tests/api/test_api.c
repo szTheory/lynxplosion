@@ -944,6 +944,26 @@ static void lnx_image_sha256(const uint8_t *image, size_t len, uint8_t out[32])
     lynx__sha256_final(&hash, out);
 }
 
+/* Builds a full-capacity synthetic .lnx: the 64-byte header, a data region
+   filled with fill, a JMP $FE00 stub at the start of the cart ROM window and
+   the 0xFE00 vector at capacity-4. Returns NULL on allocation failure. */
+static uint8_t *make_padded_lnx(uint16_t page0, uint16_t page1, uint8_t fill)
+{
+    const size_t capacity = (size_t)page0 * 256u;
+    uint8_t *image = calloc(64u + capacity, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, page0, page1, 1u);
+    memset(image + 64u, fill, capacity);
+    image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
+    image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+    image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+    image[64u + capacity - 4u] = 0x00u;                        /* vector 0xFE00 */
+    image[64u + capacity - 3u] = 0xFEu;
+    return image;
+}
+
 /* CPU-only reads and writes use a BLL program that selects MAPCTL through the
    guest bus before touching one address. The oracle below checks the Epyx
    overlay windows and mapped Suzy/Mikey devices, with unimplemented targets
@@ -1262,18 +1282,26 @@ static void case_lnx_load(void)
         goto done;
     }
 
-    /* A 594-byte image: 64-byte header, 530 data bytes, 1024-byte block size
-       and header version 1. The data pattern is a known, non-zero sequence. */
-    const size_t image_len = 594u;
+    /* A full-capacity image: 64-byte header, 131072 data bytes, 512-byte block
+       size and header version 1. The data pattern is a known, non-zero
+       sequence; the cart ROM window holds a JMP $FE00 stub and the 0xFE00
+       vector. */
+    const size_t capacity = 131072u;
+    const size_t image_len = 64u + capacity;
     image = malloc(image_len);
     CHECK(image != NULL);
     if (image == NULL) {
         goto done;
     }
-    make_lnx_header(image, 1024u, 0u, 1u);
-    for (size_t i = 0u; i < image_len - 64u; i++) {
+    make_lnx_header(image, 512u, 0u, 1u);
+    for (size_t i = 0u; i < capacity; i++) {
         image[64u + i] = (uint8_t)(i * 7u + 3u);
     }
+    image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
+    image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+    image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+    image[64u + capacity - 4u] = 0x00u;
+    image[64u + capacity - 3u] = 0xFEu;
     const uint8_t first_data = image[64u];
     uint8_t want_image_sha[32];
     uint8_t want_payload_sha[32];
@@ -1288,9 +1316,9 @@ static void case_lnx_load(void)
     image = NULL;
     CHECK_EQ_U64(m->cart_image[0], first_data);
     CHECK_EQ_U64(m->cart.present, 1u);
-    CHECK_EQ_U64(m->cart.block_size, 1024u);
-    CHECK_EQ_U64(m->cart.capacity, 262144u);
-    CHECK_EQ_U64(m->cart.data_len, 530u);
+    CHECK_EQ_U64(m->cart.block_size, 512u);
+    CHECK_EQ_U64(m->cart.capacity, 131072u);
+    CHECK_EQ_U64(m->cart.data_len, 131072u);
 
     lynx_identity id;
     memset(&id, 0xA5, sizeof id);
@@ -1299,22 +1327,14 @@ static void case_lnx_load(void)
     CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
     CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
     CHECK_EQ_U64(id.content_addr, 0u);
-    CHECK_EQ_U64(id.content_len, 530u);
+    CHECK_EQ_U64(id.content_len, 131072u);
     CHECK_EQ_U64(id.object_len, image_len);
-    /* The reset vector at capacity-4 is beyond the 530 data bytes, so the
-       zero-filled tail supplies 0 and the CPU starts at 0. */
-    CHECK_EQ_U64(id.entry_addr, 0u);
-    CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0u);
+    /* The accepted image carries a nonzero reset vector, so the CPU starts at
+       it and no zero-vector path can be accepted here. */
+    CHECK_EQ_U64(id.entry_addr, 0xFE00u);
+    CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0xFE00u);
     CHECK(memcmp(id.content_sha256, want_image_sha, 32u) == 0);
     CHECK(memcmp(id.payload_sha256, want_payload_sha, 32u) == 0);
-
-    /* A header-only image (data length 0) is accepted. */
-    uint8_t header_only[64];
-    make_lnx_header(header_only, 1024u, 0u, 1u);
-    CHECK_EQ_U64(lynx_load_lnx(m, header_only, sizeof header_only), LYNX_OK);
-    CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
-    CHECK_EQ_U64(id.content_len, 0u);
-    CHECK_EQ_U64(id.object_len, sizeof header_only);
 
     /* Data over the declared capacity (512-byte block => 131072 bytes) is a
        size refusal and leaves the loaded instance byte-identical. */
@@ -1330,18 +1350,15 @@ static void case_lnx_load(void)
         free(too_big);
     }
 
-    /* A valid nonzero bank1 block size is accepted; banking stays deferred and
-       the normalized descriptor carries bank1 data length 0. */
-    uint8_t *banked = malloc(594u);
+    /* A valid nonzero bank1 block size is accepted on a full-capacity image;
+       banking stays deferred and the normalized descriptor carries bank1 data
+       length 0. */
+    uint8_t *banked = make_padded_lnx(512u, 512u, 0x5Au);
     CHECK(banked != NULL);
     if (banked != NULL) {
-        make_lnx_header(banked, 1024u, 1024u, 1u);
-        for (size_t i = 0u; i < 530u; i++) {
-            banked[64u + i] = (uint8_t)(i * 3u + 1u);
-        }
         uint8_t want_banked[32];
-        lnx_descriptor_sha256(banked, 594u, want_banked);
-        CHECK_EQ_U64(lynx_load_lnx(m, banked, 594u), LYNX_OK);
+        lnx_descriptor_sha256(banked, 64u + capacity, want_banked);
+        CHECK_EQ_U64(lynx_load_lnx(m, banked, 64u + capacity), LYNX_OK);
         CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
         CHECK(memcmp(id.payload_sha256, want_banked, 32u) == 0);
         free(banked);
@@ -1361,37 +1378,50 @@ static void case_lnx_load_refusal(void)
     lynx_config cfg;
     lynx_config_default(&cfg);
     lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *base = NULL;
     if (m == NULL) {
         goto done;
     }
 
-    /* A valid baseline image; every refusal must leave this loaded instance
-       byte-identical. */
-    uint8_t base[66];
-    make_lnx_header(base, 1024u, 0u, 1u);
-    base[64] = 0x5Au;
-    base[65] = 0xA5u;
-    CHECK_EQ_U64(lynx_load_lnx(m, base, sizeof base), LYNX_OK);
+    /* A valid full-capacity baseline image with a two-byte data pattern, the
+       JMP $FE00 stub and the 0xFE00 vector; every refusal must leave this
+       loaded instance byte-identical. */
+    const size_t capacity = 131072u;
+    const size_t base_len = 64u + capacity;
+    base = calloc(base_len, 1u);
+    CHECK(base != NULL);
+    if (base == NULL) {
+        goto done;
+    }
+    make_lnx_header(base, 512u, 0u, 1u);
+    base[64u] = 0x5Au;
+    base[65u] = 0xA5u;
+    base[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
+    base[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+    base[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+    base[64u + capacity - 4u] = 0x00u;
+    base[64u + capacity - 3u] = 0xFEu;
+    CHECK_EQ_U64(lynx_load_lnx(m, base, base_len), LYNX_OK);
 
     /* NULL m, NULL bytes and a zero length. */
-    CHECK_EQ_U64(lynx_load_lnx(NULL, base, sizeof base), LYNX_ERR_ARGUMENT);
-    expect_lnx_refusal(m, NULL, sizeof base, LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_load_lnx(NULL, base, base_len), LYNX_ERR_ARGUMENT);
+    expect_lnx_refusal(m, NULL, base_len, LYNX_ERR_ARGUMENT);
     expect_lnx_refusal(m, base, 0u, LYNX_ERR_ARGUMENT);
 
     /* An uninitialised zeroed instance and a deinitialised instance. */
     CHECK_EQ_U64(lynx_load_lnx((lynx_machine *)(void *)lnx_invalid_instance, base,
-                               sizeof base), LYNX_ERR_STATE);
+                               base_len), LYNX_ERR_STATE);
     lynx_machine *dead = init_in(lnx_legacy_machine_storage, &cfg);
     if (dead != NULL) {
         lynx_machine_deinit(dead);
-        CHECK_EQ_U64(lynx_load_lnx(dead, base, sizeof base), LYNX_ERR_STATE);
+        CHECK_EQ_U64(lynx_load_lnx(dead, base, base_len), LYNX_ERR_STATE);
     }
 
     /* A pointer into the machine and a one-byte partial overlap at its last
        byte are aliasing refusals. */
-    expect_lnx_refusal(m, (const uint8_t *)(const void *)m, sizeof base,
+    expect_lnx_refusal(m, (const uint8_t *)(const void *)m, base_len,
                        LYNX_ERR_ARGUMENT);
-    expect_lnx_refusal(m, (const uint8_t *)(const void *)m + MSIZE - 1u, sizeof base,
+    expect_lnx_refusal(m, (const uint8_t *)(const void *)m + MSIZE - 1u, base_len,
                        LYNX_ERR_ARGUMENT);
 
     /* A short header is a size refusal. */
@@ -1449,65 +1479,75 @@ static void case_lnx_load_refusal(void)
         free(over_capacity);
     }
 
-    /* Every supported block size loads. */
-    const uint16_t good_sizes[3] = {512u, 1024u, 2048u};
-    for (size_t i = 0u; i < 3u; i++) {
-        uint8_t image[66];
-        make_lnx_header(image, good_sizes[i], 0u, 1u);
-        image[64] = (uint8_t)i;
-        image[65] = 0x5Au;
-        CHECK_EQ_U64(lynx_load_lnx(m, image, sizeof image), LYNX_OK);
-        lynx_identity id;
-        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
-        CHECK_EQ_U64(id.content_len, 2u);
-        CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
-    }
+    /* Every zero-vector shape is refused: a 66-byte image, the 594-byte
+       pinned-cc65 shape, a 64-byte header-only image and a banked 594-byte
+       image. Their vectors all lie in the zero-filled tail. */
+    uint8_t unpadded[66];
+    make_lnx_header(unpadded, 1024u, 0u, 1u);
+    unpadded[64] = 0x5Au;
+    unpadded[65] = 0xA5u;
+    expect_lnx_refusal(m, unpadded, sizeof unpadded, LYNX_ERR_LNX_NO_ENTRY);
 
-    /* The pinned-cc65 shape: a 1024-byte block with 530 unpadded data bytes
-       against a declared 256 KiB capacity. */
-    uint8_t *probe = malloc(594u);
-    CHECK(probe != NULL);
-    if (probe != NULL) {
-        make_lnx_header(probe, 1024u, 0u, 1u);
-        for (size_t i = 0u; i < 530u; i++) {
-            probe[64u + i] = (uint8_t)(i * 7u + 3u);
-        }
-        CHECK_EQ_U64(lynx_load_lnx(m, probe, 594u), LYNX_OK);
-        lynx_identity id;
-        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
-        CHECK_EQ_U64(id.content_len, 530u);
-        CHECK_EQ_U64(id.object_len, 594u);
-        free(probe);
+    uint8_t probe[594];
+    make_lnx_header(probe, 1024u, 0u, 1u);
+    for (size_t i = 0u; i < 530u; i++) {
+        probe[64u + i] = (uint8_t)(i * 7u + 3u);
     }
+    expect_lnx_refusal(m, probe, sizeof probe, LYNX_ERR_LNX_NO_ENTRY);
 
-    /* A header-only image loads. */
     uint8_t header_only[64];
     make_lnx_header(header_only, 1024u, 0u, 1u);
-    CHECK_EQ_U64(lynx_load_lnx(m, header_only, sizeof header_only), LYNX_OK);
+    expect_lnx_refusal(m, header_only, sizeof header_only, LYNX_ERR_LNX_NO_ENTRY);
 
-    /* Data equal to the declared capacity loads. */
-    const size_t full_len = 64u + 131072u;
-    uint8_t *full = malloc(full_len);
+    uint8_t banked_unpadded[594];
+    make_lnx_header(banked_unpadded, 1024u, 1024u, 1u);
+    for (size_t i = 0u; i < 530u; i++) {
+        banked_unpadded[64u + i] = (uint8_t)(i * 3u + 1u);
+    }
+    expect_lnx_refusal(m, banked_unpadded, sizeof banked_unpadded,
+                       LYNX_ERR_LNX_NO_ENTRY);
+
+    /* Every supported block size loads as a full-capacity image. */
+    const uint16_t good_sizes[3] = {512u, 1024u, 2048u};
+    for (size_t i = 0u; i < 3u; i++) {
+        const size_t good_capacity = (size_t)good_sizes[i] * 256u;
+        uint8_t *image = make_padded_lnx(good_sizes[i], 0u, (uint8_t)i);
+        CHECK(image != NULL);
+        if (image != NULL) {
+            CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + good_capacity), LYNX_OK);
+            lynx_identity id;
+            CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+            CHECK_EQ_U64(id.content_len, good_capacity);
+            CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
+            free(image);
+        }
+    }
+
+    /* Data equal to the declared capacity loads. An all-0x33 block-512 image
+       has the vector 0x3333, which starts the CPU there. */
+    uint8_t *full = calloc(64u + capacity, 1u);
     CHECK(full != NULL);
     if (full != NULL) {
         make_lnx_header(full, 512u, 0u, 1u);
-        memset(full + 64u, 0x33, 131072u);
-        CHECK_EQ_U64(lynx_load_lnx(m, full, full_len), LYNX_OK);
+        memset(full + 64u, 0x33, capacity);
+        CHECK_EQ_U64(lynx_load_lnx(m, full, 64u + capacity), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.content_len, capacity);
+        CHECK_EQ_U64(id.entry_addr, 0x3333u);
+        CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0x3333u);
         free(full);
     }
 
-    /* A valid nonzero bank1 block size loads; the normalized descriptor still
-       carries bank1 data length 0. */
-    uint8_t *banked = malloc(594u);
+    /* A valid nonzero bank1 block size loads as a padded image; the normalized
+       descriptor still carries bank1 data length 0. */
+    uint8_t *banked = make_padded_lnx(1024u, 1024u, 0x77u);
     CHECK(banked != NULL);
     if (banked != NULL) {
-        make_lnx_header(banked, 1024u, 1024u, 1u);
-        for (size_t i = 0u; i < 530u; i++) {
-            banked[64u + i] = (uint8_t)(i * 3u + 1u);
-        }
+        const size_t banked_capacity = 262144u;
         uint8_t want_banked[32];
-        lnx_descriptor_sha256(banked, 594u, want_banked);
-        CHECK_EQ_U64(lynx_load_lnx(m, banked, 594u), LYNX_OK);
+        lnx_descriptor_sha256(banked, 64u + banked_capacity, want_banked);
+        CHECK_EQ_U64(lynx_load_lnx(m, banked, 64u + banked_capacity), LYNX_OK);
         lynx_identity id;
         CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
         CHECK(memcmp(id.payload_sha256, want_banked, 32u) == 0);
@@ -1515,6 +1555,9 @@ static void case_lnx_load_refusal(void)
     }
 
 done:
+    if (base != NULL) {
+        free(base);
+    }
     printf("TAP version 13\n1..1\n%s 1 - api.lnx_load_refusal\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
@@ -1525,22 +1568,35 @@ static void case_lnx_identity(void)
     lynx_config cfg;
     lynx_config_default(&cfg);
     lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *image = NULL;
     if (m == NULL) {
         goto done;
     }
 
-    /* Image A: a 1024-byte block with 530 data bytes. */
-    uint8_t image[594];
-    make_lnx_header(image, 1024u, 0u, 1u);
-    for (size_t i = 0u; i < 530u; i++) {
+    /* Image A: a full-capacity 512-byte block image with a known data pattern,
+       the JMP $FE00 stub and the 0xFE00 vector. */
+    const size_t capacity = 131072u;
+    const size_t image_len = 64u + capacity;
+    image = calloc(image_len, 1u);
+    CHECK(image != NULL);
+    if (image == NULL) {
+        goto done;
+    }
+    make_lnx_header(image, 512u, 0u, 1u);
+    for (size_t i = 0u; i < capacity; i++) {
         image[64u + i] = (uint8_t)(i * 5u + 1u);
     }
+    image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
+    image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+    image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+    image[64u + capacity - 4u] = 0x00u;
+    image[64u + capacity - 3u] = 0xFEu;
     uint8_t want_image_sha[32];
     uint8_t want_payload_sha[32];
-    lnx_image_sha256(image, sizeof image, want_image_sha);
-    lnx_descriptor_sha256(image, sizeof image, want_payload_sha);
+    lnx_image_sha256(image, image_len, want_image_sha);
+    lnx_descriptor_sha256(image, image_len, want_payload_sha);
 
-    CHECK_EQ_U64(lynx_load_lnx(m, image, sizeof image), LYNX_OK);
+    CHECK_EQ_U64(lynx_load_lnx(m, image, image_len), LYNX_OK);
     lynx_identity id;
     memset(&id, 0xA5, sizeof id);
     CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
@@ -1550,51 +1606,67 @@ static void case_lnx_identity(void)
     CHECK_EQ_U64(id.content_format, LYNX_CONTENT_LNX);
     CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
     CHECK_EQ_U64(id.content_addr, 0u);
-    CHECK_EQ_U64(id.content_len, 530u);
-    CHECK_EQ_U64(id.object_len, sizeof image);
+    CHECK_EQ_U64(id.content_len, capacity);
+    CHECK_EQ_U64(id.object_len, image_len);
+    CHECK_EQ_U64(id.entry_addr, 0xFE00u);
 
-    /* A name-only change moves the whole-image digest and not the normalized
-       digest. */
-    uint8_t name_changed[sizeof image];
-    memcpy(name_changed, image, sizeof image);
-    name_changed[10] ^= 0xFFu;
-    CHECK_EQ_U64(lynx_load_lnx(m, name_changed, sizeof name_changed), LYNX_OK);
-    lynx_identity name_id;
-    CHECK_EQ_U64(lynx_get_identity(m, &name_id), LYNX_OK);
-    CHECK(memcmp(name_id.content_sha256, id.content_sha256, 32u) != 0);
-    CHECK(memcmp(name_id.payload_sha256, id.payload_sha256, 32u) == 0);
+    /* One scratch copy carries each header or data mutation. */
+    uint8_t *changed = malloc(image_len);
+    CHECK(changed != NULL);
+    if (changed != NULL) {
+        /* A name-only change moves the whole-image digest and not the
+           normalized digest. */
+        memcpy(changed, image, image_len);
+        changed[10] ^= 0xFFu;
+        CHECK_EQ_U64(lynx_load_lnx(m, changed, image_len), LYNX_OK);
+        lynx_identity name_id;
+        CHECK_EQ_U64(lynx_get_identity(m, &name_id), LYNX_OK);
+        CHECK(memcmp(name_id.content_sha256, id.content_sha256, 32u) != 0);
+        CHECK(memcmp(name_id.payload_sha256, id.payload_sha256, 32u) == 0);
 
-    /* A manufacturer-only change behaves the same. */
-    uint8_t mfr_changed[sizeof image];
-    memcpy(mfr_changed, image, sizeof image);
-    mfr_changed[42] ^= 0xFFu;
-    CHECK_EQ_U64(lynx_load_lnx(m, mfr_changed, sizeof mfr_changed), LYNX_OK);
-    lynx_identity mfr_id;
-    CHECK_EQ_U64(lynx_get_identity(m, &mfr_id), LYNX_OK);
-    CHECK(memcmp(mfr_id.content_sha256, id.content_sha256, 32u) != 0);
-    CHECK(memcmp(mfr_id.payload_sha256, id.payload_sha256, 32u) == 0);
+        /* A manufacturer-only change behaves the same. */
+        memcpy(changed, image, image_len);
+        changed[42] ^= 0xFFu;
+        CHECK_EQ_U64(lynx_load_lnx(m, changed, image_len), LYNX_OK);
+        lynx_identity mfr_id;
+        CHECK_EQ_U64(lynx_get_identity(m, &mfr_id), LYNX_OK);
+        CHECK(memcmp(mfr_id.content_sha256, id.content_sha256, 32u) != 0);
+        CHECK(memcmp(mfr_id.payload_sha256, id.payload_sha256, 32u) == 0);
 
-    /* A bank0 data byte changes both digests. */
-    uint8_t data_changed[sizeof image];
-    memcpy(data_changed, image, sizeof image);
-    data_changed[64] ^= 0xFFu;
-    CHECK_EQ_U64(lynx_load_lnx(m, data_changed, sizeof data_changed), LYNX_OK);
-    lynx_identity data_id;
-    CHECK_EQ_U64(lynx_get_identity(m, &data_id), LYNX_OK);
-    CHECK(memcmp(data_id.content_sha256, id.content_sha256, 32u) != 0);
-    CHECK(memcmp(data_id.payload_sha256, id.payload_sha256, 32u) != 0);
+        /* A bank0 data byte changes both digests. */
+        memcpy(changed, image, image_len);
+        changed[64] ^= 0xFFu;
+        CHECK_EQ_U64(lynx_load_lnx(m, changed, image_len), LYNX_OK);
+        lynx_identity data_id;
+        CHECK_EQ_U64(lynx_get_identity(m, &data_id), LYNX_OK);
+        CHECK(memcmp(data_id.content_sha256, id.content_sha256, 32u) != 0);
+        CHECK(memcmp(data_id.payload_sha256, id.payload_sha256, 32u) != 0);
+        free(changed);
+    }
 
-    /* A declared-capacity change (1024 to 512, the same 530 data bytes still
-       fit) changes both digests because the capacity is in the descriptor. */
-    uint8_t capacity_changed[sizeof image];
-    memcpy(capacity_changed, image, sizeof image);
-    make_lnx_header(capacity_changed, 512u, 0u, 1u);
-    memcpy(capacity_changed + 64u, image + 64u, 530u);
-    CHECK_EQ_U64(lynx_load_lnx(m, capacity_changed, sizeof capacity_changed), LYNX_OK);
-    lynx_identity capacity_id;
-    CHECK_EQ_U64(lynx_get_identity(m, &capacity_id), LYNX_OK);
-    CHECK(memcmp(capacity_id.content_sha256, id.content_sha256, 32u) != 0);
-    CHECK(memcmp(capacity_id.payload_sha256, id.payload_sha256, 32u) != 0);
+    /* A declared-capacity change (512 to 1024, a full 256 KiB image) changes
+       both digests because the capacity is in the descriptor. */
+    const size_t big_capacity = 262144u;
+    uint8_t *capacity_changed = calloc(64u + big_capacity, 1u);
+    CHECK(capacity_changed != NULL);
+    if (capacity_changed != NULL) {
+        make_lnx_header(capacity_changed, 1024u, 0u, 1u);
+        for (size_t i = 0u; i < big_capacity; i++) {
+            capacity_changed[64u + i] = (uint8_t)(i * 5u + 1u);
+        }
+        capacity_changed[64u + big_capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;
+        capacity_changed[64u + big_capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+        capacity_changed[64u + big_capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+        capacity_changed[64u + big_capacity - 4u] = 0x00u;
+        capacity_changed[64u + big_capacity - 3u] = 0xFEu;
+        CHECK_EQ_U64(lynx_load_lnx(m, capacity_changed, 64u + big_capacity),
+                     LYNX_OK);
+        lynx_identity capacity_id;
+        CHECK_EQ_U64(lynx_get_identity(m, &capacity_id), LYNX_OK);
+        CHECK(memcmp(capacity_id.content_sha256, id.content_sha256, 32u) != 0);
+        CHECK(memcmp(capacity_id.payload_sha256, id.payload_sha256, 32u) != 0);
+        free(capacity_changed);
+    }
 
     /* A BLL identity reports payload_sha256 as all zero. */
     CHECK_EQ_U64(lynx_load_bll(m, bll_tracer, sizeof bll_tracer), LYNX_OK);
@@ -1603,6 +1675,9 @@ static void case_lnx_identity(void)
     CHECK(all_bytes_equal(bll_id.payload_sha256, 32u, 0x00u));
 
 done:
+    if (image != NULL) {
+        free(image);
+    }
     printf("TAP version 13\n1..1\n%s 1 - api.lnx_identity\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
