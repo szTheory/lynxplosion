@@ -127,6 +127,84 @@ static lynx_status load_content(lynx_machine *m, const uint8_t *bytes, size_t le
     return LYNX_ERR_ARGUMENT;
 }
 
+static const char *content_format_name(uint32_t format)
+{
+    switch (format) {
+    case LYNX_CONTENT_BS93: return "bll";
+    case LYNX_CONTENT_LNX: return "lnx";
+    default: return "none";
+    }
+}
+
+static const char *startup_tier_name(uint32_t tier)
+{
+    switch (tier) {
+    case LYNX_STARTUP_A: return "a";
+    case LYNX_STARTUP_CART: return "cart";
+    case LYNX_STARTUP_SHIM: return "shim";
+    default: return "none";
+    }
+}
+
+/* A bounded lowercase [a-z0-9] hint. The raw path is never copied or used as
+   a format string. */
+static void extension_hint(const char *path, char out[9])
+{
+    const char *dot = NULL;
+    if (path != NULL) {
+        for (const char *p = path; *p != '\0'; ++p) {
+            if (*p == '.') {
+                dot = p;
+            }
+        }
+    }
+    size_t n = 0;
+    if (dot != NULL) {
+        for (const char *p = dot + 1; *p != '\0' && n < 8u; ++p) {
+            char c = *p;
+            if (c >= 'A' && c <= 'Z') {
+                c = (char)(c - 'A' + 'a');
+            }
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                out[n++] = c;
+            }
+        }
+    }
+    if (n == 0u) {
+        memcpy(out, "none", 5u);
+        return;
+    }
+    out[n] = '\0';
+}
+
+static void hex_digest(const uint8_t digest[32], char out[65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32u; ++i) {
+        out[2u * i] = digits[digest[i] >> 4];
+        out[2u * i + 1u] = digits[digest[i] & 15u];
+    }
+    out[64] = '\0';
+}
+
+static void log_identity(const lynx_identity *id, const char *path)
+{
+    if (log_message == NULL) {
+        return;
+    }
+    char extension[9];
+    char content_hex[65];
+    char payload_hex[65];
+    extension_hint(path, extension);
+    hex_digest(id->content_sha256, content_hex);
+    hex_digest(id->payload_sha256, payload_hex);
+    log_message(RETRO_LOG_INFO,
+                "Lynxplosion: content format=%s extension=%s startup=%s "
+                "content_sha256=%s payload_sha256=%s\n",
+                content_format_name(id->content_format), extension,
+                startup_tier_name(id->startup_tier), content_hex, payload_hex);
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -170,6 +248,10 @@ bool retro_load_game(const struct retro_game_info *game)
     machine = loaded;
     content = copy;
     content_size = game->size;
+    lynx_identity id;
+    if (lynx_get_identity(machine, &id) == LYNX_OK) {
+        log_identity(&id, game->path);
+    }
     return true;
 }
 

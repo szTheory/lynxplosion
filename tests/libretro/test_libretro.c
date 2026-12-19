@@ -105,6 +105,27 @@ static void adapter_init(void)
     retro_init();
 }
 
+static bool is_hex_char(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+static bool has_hex64(const char *text, const char *label)
+{
+    const char *p = strstr(text, label);
+    if (p == NULL) {
+        return false;
+    }
+    p += strlen(label);
+    for (size_t i = 0; i < 64u; ++i) {
+        if (p[i] == '\0' || !is_hex_char(p[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void write_lnx_header(uint8_t *image, unsigned page0)
 {
     image[0] = 'L';
@@ -197,6 +218,72 @@ static void case_load_lnx(void)
     retro_unload_game();
 }
 
+static void case_identity(void)
+{
+    adapter_init();
+    lynx_identity id;
+    require(!lynxplosion_libretro_identity(&id), "identity before any load");
+
+    uint8_t *image = make_direct_lnx();
+    require(image != NULL, "allocate the direct .lnx fixture");
+    struct retro_game_info game = {
+        .path = "identity.lnx", .data = image, .size = DIRECT_LNX_LEN,
+    };
+    require(retro_load_game(&game), "adapter rejected the identity .lnx");
+    require(lynxplosion_libretro_identity(&id), "identity after the identity .lnx load");
+    require(id.content_format == LYNX_CONTENT_LNX, "identity .lnx content format");
+    require(id.startup_tier == LYNX_STARTUP_CART, "identity .lnx startup tier");
+
+    bool content_nonzero = false;
+    bool payload_nonzero = false;
+    for (size_t i = 0; i < 32u; ++i) {
+        content_nonzero |= id.content_sha256[i] != 0u;
+        payload_nonzero |= id.payload_sha256[i] != 0u;
+    }
+    require(content_nonzero, "identity .lnx content digest is zero");
+    require(payload_nonzero, "identity .lnx payload digest is zero");
+
+    require(strstr(last_log, "format=lnx") != NULL, "log line format");
+    require(strstr(last_log, "extension=lnx") != NULL, "log line extension");
+    require(strstr(last_log, "startup=cart") != NULL, "log line startup");
+    require(has_hex64(last_log, "content_sha256="), "log line content digest");
+    require(has_hex64(last_log, "payload_sha256="), "log line payload digest");
+
+    uint8_t first_content[32];
+    uint8_t first_payload[32];
+    memcpy(first_content, id.content_sha256, 32u);
+    memcpy(first_payload, id.payload_sha256, 32u);
+
+    /* The same bytes load twice with identical digests. */
+    require(retro_load_game(&game), "adapter rejected the same .lnx twice");
+    require(lynxplosion_libretro_identity(&id), "identity after the second load");
+    require(memcmp(id.content_sha256, first_content, 32u) == 0,
+            "content digest is not stable");
+    require(memcmp(id.payload_sha256, first_payload, 32u) == 0,
+            "payload digest is not stable");
+
+    /* One changed data byte changes both digests. */
+    image[64u] = (uint8_t)(image[64u] ^ 0xFFu);
+    require(retro_load_game(&game), "adapter rejected the changed .lnx");
+    require(lynxplosion_libretro_identity(&id), "identity after the changed load");
+    require(memcmp(id.content_sha256, first_content, 32u) != 0,
+            "content digest ignored a byte change");
+    require(memcmp(id.payload_sha256, first_payload, 32u) != 0,
+            "payload digest ignored a byte change");
+    free(image);
+    retro_unload_game();
+
+    /* The BLL case sets its own path so the extension hint is bll. */
+    struct retro_game_info bll_game = {
+        .path = "identity.bll", .data = minimal_bll, .size = sizeof minimal_bll,
+    };
+    require(retro_load_game(&bll_game), "adapter rejected the identity BLL");
+    require(strstr(last_log, "format=bll") != NULL, "BLL log line format");
+    require(strstr(last_log, "extension=bll") != NULL, "BLL log line extension");
+    require(strstr(last_log, "startup=a") != NULL, "BLL log line startup");
+    retro_unload_game();
+}
+
 static void case_reset(void)
 {
     uint8_t *shim = make_shim_lnx();
@@ -240,6 +327,8 @@ int main(int argc, char **argv)
         case_load_lnx();
     } else if (strcmp(argv[1], "reset") == 0) {
         case_reset();
+    } else if (strcmp(argv[1], "identity") == 0) {
+        case_identity();
     } else {
         require(false, "unknown test case");
     }

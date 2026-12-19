@@ -19,3 +19,36 @@ lynx_add_test(NAME libretro.load_lnx
   COMMAND lynx-test-libretro load_lnx LABELS libretro TIMEOUT 30)
 lynx_add_test(NAME libretro.reset
   COMMAND lynx-test-libretro reset LABELS libretro TIMEOUT 30)
+lynx_add_test(NAME libretro.identity
+  COMMAND lynx-test-libretro identity LABELS libretro TIMEOUT 30)
+
+# The exported-symbol proof. The positive check reads the shipped adapter; the
+# negative control reads the core twin, which cannot define the accessor, so a
+# symbol check that silently passed would be caught.
+set(lynx_libretro_nm ${CMAKE_NM})
+if(NOT lynx_libretro_nm)
+  find_program(LYNX_LIBRETRO_NM NAMES llvm-nm nm REQUIRED)
+  set(lynx_libretro_nm ${LYNX_LIBRETRO_NM})
+endif()
+
+lynx_add_test(NAME libretro.abi_symbols
+  COMMAND ${CMAKE_COMMAND}
+    -DLIB=$<TARGET_FILE:lynxplosion_libretro>
+    -DNM=${lynx_libretro_nm}
+    -DSYMBOL=lynxplosion_libretro_identity
+    -DSYSTEM=${CMAKE_SYSTEM_NAME}
+    -P ${PROJECT_SOURCE_DIR}/tests/libretro/abi_symbols.cmake
+  LABELS libretro TIMEOUT 30)
+
+set(lynx_libretro_abi_self_cmd ${CMAKE_COMMAND}
+  -DLIB=$<TARGET_FILE:lynx_core_plain>
+  -DNM=${lynx_libretro_nm}
+  -DSYMBOL=lynxplosion_libretro_identity
+  -DSYSTEM=${CMAKE_SYSTEM_NAME}
+  -P ${PROJECT_SOURCE_DIR}/tests/libretro/abi_symbols.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_libretro_abi_self_cmd "${lynx_libretro_abi_self_cmd}")
+lynx_add_test(NAME libretro.abi_symbols.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_libretro_abi_self_cmd}" -DCODE=1
+    "-DREGEX=lynxplosion_libretro_identity"
+    -P ${PROJECT_SOURCE_DIR}/tests/cmake/expect_fail.cmake
+  LABELS libretro TIMEOUT 30)

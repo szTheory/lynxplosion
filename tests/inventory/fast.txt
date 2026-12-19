@@ -257,6 +257,9 @@ install.consumer	install
 install.consumer.version_refusal	install
 inventory.junit.self_test	inventory
 inventory.registered.self_test	inventory
+libretro.abi_symbols	libretro
+libretro.abi_symbols.self_test	libretro
+libretro.identity	libretro
 libretro.load_bll	libretro
 libretro.load_lnx	libretro
 libretro.reset	libretro
