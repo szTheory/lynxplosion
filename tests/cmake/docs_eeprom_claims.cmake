@@ -6,13 +6,15 @@
 # hardware-accuracy claim. Findings are reported in a fixed order, then the
 # gate fails:
 #   1. each of the eight required claims exists;
-#   2. each existing required claim carries profile = none, startup_tier = shim,
+#   2. each scoped EEPROM document exists, so deleting one cannot silently
+#      remove it from the scan set;
+#   3. each existing required claim carries profile = none, startup_tier = shim,
 #      boot_path = shim and evidence_tier = R;
-#   3. each existing required claim's claim = line names a deterministic
+#   4. each existing required claim's claim = line names a deterministic
 #      software model;
-#   4. the eight claims and docs/eeprom.md never make an unnegated
+#   5. the eight claims and docs/eeprom.md never make an unnegated
 #      hardware-accuracy claim;
-#   5. each existing required claim's content_sha256 matches the pinned
+#   6. each existing required claim's content_sha256 matches the pinned
 #      EEPROM_*_SHA256 constant line in tests/eeprom/test_eeprom.c.
 # The scan set is deliberately scoped: docs_boot_claims still scans every docs
 # file, while this gate owns only the eight EEPROM claims and docs/eeprom.md.
@@ -52,7 +54,16 @@ foreach(name IN LISTS required_claims)
   endif()
 endforeach()
 
-# 2. Every existing required claim carries the four fixed keys.
+# 2. Every scoped document exists. The scan set below only appends a document
+# that exists, so without this rule deleting docs/eeprom.md would remove the
+# only EEPROM-specific hardware-accuracy scan and the gate would still pass.
+foreach(rel IN LISTS scoped_docs)
+  if(NOT EXISTS "${ROOT}/${rel}")
+    string(APPEND findings "docs_eeprom_claims: ${rel}: missing document\n")
+  endif()
+endforeach()
+
+# 3. Every existing required claim carries the four fixed keys.
 foreach(name IN LISTS required_claims)
   set(path "${claim_dir}/${name}")
   if(NOT EXISTS "${path}")
@@ -82,7 +93,7 @@ foreach(name IN LISTS required_claims)
   endif()
 endforeach()
 
-# 3. Every existing required claim names a deterministic software model.
+# 4. Every existing required claim names a deterministic software model.
 foreach(name IN LISTS required_claims)
   set(path "${claim_dir}/${name}")
   if(NOT EXISTS "${path}")
@@ -103,7 +114,7 @@ foreach(name IN LISTS required_claims)
   endif()
 endforeach()
 
-# 4. A hardware-accuracy claim must share its clause with a whole-word negation
+# 5. A hardware-accuracy claim must share its clause with a whole-word negation
 # marker. The clause boundary is `;`, `.` or `:`, so a negation elsewhere on the
 # line does not count. Claims come first, in the fixed order, then the docs.
 set(NEGATION_MARKERS not never without refused refuse "out of scope" "does not" "do not")
@@ -149,7 +160,7 @@ foreach(file IN LISTS scan_files)
   endforeach()
 endforeach()
 
-# 5. Each existing required claim's content_sha256 equals its pinned constant.
+# 6. Each existing required claim's content_sha256 equals its pinned constant.
 set(test_eeprom "${ROOT}/tests/eeprom/test_eeprom.c")
 set(test_eeprom_text "")
 if(EXISTS "${test_eeprom}")

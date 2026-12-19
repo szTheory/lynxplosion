@@ -312,14 +312,15 @@ lynx_add_test(NAME docs.claim_template.self_test
 # docs.eeprom_claims: the eight EEPROM claims carry profile = none,
 # startup_tier = shim, boot_path = shim, evidence_tier = R and deterministic
 # software model wording, each content_sha256 matches its pinned EEPROM_*_SHA256
-# constant, and the eight claims plus docs/eeprom.md make no unnegated
-# hardware-accuracy claim. The self-test copies the real docs tree and the
-# EEPROM test, then plants exactly one fault per rule it must catch: a missing
-# claim, a removed startup_tier, a removed boot_path, a removed deterministic
-# phrase, an appended hardware-accuracy sentence in docs/eeprom.md, an
-# underscore hardware_accuracy spelling in a claim and a wrong content_sha256.
-# It requires all seven findings, in rule order, with the regex anchored so a
-# spurious extra finding cannot hide behind .*.
+# constant, the scoped EEPROM document exists, and the eight claims plus
+# docs/eeprom.md make no unnegated hardware-accuracy claim. The self-test copies
+# the real docs tree and the EEPROM test, then plants exactly one fault per rule
+# it must catch: a missing claim, a removed startup_tier, a removed boot_path, a
+# removed deterministic phrase, an appended hardware-accuracy sentence in
+# docs/eeprom.md, an underscore hardware_accuracy spelling in a claim and a wrong
+# content_sha256. A second fixture removes docs/eeprom.md to prove the
+# missing-document rule. It requires all eight findings, in rule order, with the
+# regex anchored so a spurious extra finding cannot hide behind .*.
 lynx_add_test(NAME docs.eeprom_claims
   COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
     -P ${LYNX_TEST_SCRIPTS}/docs_eeprom_claims.cmake
@@ -335,6 +336,20 @@ foreach(lynx_eeprom_rel IN LISTS lynx_eeprom_docs ITEMS tests/eeprom/test_eeprom
   configure_file(${PROJECT_SOURCE_DIR}/${lynx_eeprom_rel}
     ${lynx_eeprom_fixture}/${lynx_eeprom_rel} COPYONLY)
 endforeach()
+
+# Rule 2 (missing document): the same tree with docs/eeprom.md removed. The gate
+# must report the missing document and fail instead of silently dropping the
+# document from its hardware-accuracy scan.
+set(lynx_eeprom_missing_fixture ${LYNX_SCRATCH_DIR}/gates/eeprom_claims_missing_doc)
+file(REMOVE_RECURSE ${lynx_eeprom_missing_fixture})
+foreach(lynx_eeprom_rel IN LISTS lynx_eeprom_docs ITEMS tests/eeprom/test_eeprom.c)
+  configure_file(${PROJECT_SOURCE_DIR}/${lynx_eeprom_rel}
+    ${lynx_eeprom_missing_fixture}/${lynx_eeprom_rel} COPYONLY)
+endforeach()
+if(NOT EXISTS ${lynx_eeprom_missing_fixture}/docs/eeprom.md)
+  message(FATAL_ERROR "docs.eeprom_claims.self_test: docs/eeprom.md was not copied")
+endif()
+file(REMOVE ${lynx_eeprom_missing_fixture}/docs/eeprom.md)
 
 if(NOT EXISTS ${lynx_eeprom_fixture}/docs/claims/eeprom-93c66.claim)
   message(FATAL_ERROR "docs.eeprom_claims.self_test: eeprom-93c66.claim was not copied")
@@ -390,8 +405,14 @@ file(WRITE ${lynx_eeprom_fixture}/docs/claims/eeprom-refusal.claim "${lynx_eepro
 set(lynx_eeprom_cmd
   ${CMAKE_COMMAND} -DROOT=${lynx_eeprom_fixture} -P ${LYNX_TEST_SCRIPTS}/docs_eeprom_claims.cmake)
 string(REPLACE ";" "$<SEMICOLON>" lynx_eeprom_cmd "${lynx_eeprom_cmd}")
+set(lynx_eeprom_missing_cmd
+  ${CMAKE_COMMAND} -DROOT=${lynx_eeprom_missing_fixture}
+    -P ${LYNX_TEST_SCRIPTS}/docs_eeprom_claims.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_eeprom_missing_cmd "${lynx_eeprom_missing_cmd}")
 lynx_add_test(NAME docs.eeprom_claims.self_test
   COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_eeprom_cmd}" -DCODE=1
     "-DREGEX=^docs_eeprom_claims: docs/claims/eeprom-93c66[.]claim: missing claim\ndocs_eeprom_claims: docs/claims/eeprom-93c86[.]claim: claim must carry profile = none, startup_tier = shim, boot_path = shim and evidence_tier = R\ndocs_eeprom_claims: docs/claims/eeprom-save-key[.]claim: claim must carry profile = none, startup_tier = shim, boot_path = shim and evidence_tier = R\ndocs_eeprom_claims: docs/claims/eeprom-8bit[.]claim: claim must name a deterministic software model\ndocs_eeprom_claims: docs/claims/eeprom-save-key[.]claim: hardware-accuracy claim without a negation: The model has hardware_accuracy[.]\ndocs_eeprom_claims: docs/eeprom[.]md: hardware-accuracy claim without a negation: The model has hardware accuracy[.]\ndocs_eeprom_claims: docs/claims/eeprom-refusal[.]claim: content_sha256 does not match the pinned constant\nCMake Error at .*$"
+    "-DCMD2=${lynx_eeprom_missing_cmd}" -DCODE2=1
+    "-DREGEX2=^docs_eeprom_claims: docs/eeprom[.]md: missing document\nCMake Error at .*$"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS docs TIMEOUT 30)
