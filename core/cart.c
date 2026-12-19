@@ -174,13 +174,32 @@ bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value)
 }
 
 /* The block-size-dependent data-port address. block is 8 bits and block_size
-   is at most 2048, so the result is at most 524287 and always inside the
+   is at most 2048, so a bank-0 result is at most 524287 and always inside the
    512 KiB image. A fixed (block << 11) would be correct only for a 2048-byte
-   block and would misaddress the common 1024-byte cc65 cart. */
-static uint32_t cart_composed_address(const lynx__cart_state *cart)
+   block and would misaddress the common 1024-byte cc65 cart. Bank 1 is based
+   at bank 0's capacity and uses its own block size (page1). */
+static uint32_t cart_composed_address(const lynx__cart_state *cart, bool bank1)
 {
+    if (bank1) {
+        return cart->capacity + (uint32_t)cart->block * cart->block_size1 +
+               ((uint32_t)cart->counter & (cart->block_size1 - 1u));
+    }
     return (uint32_t)cart->block * cart->block_size +
            ((uint32_t)cart->counter & (cart->block_size - 1u));
+}
+
+/* The supplied bank-0 length and the absolute end of the supplied bank-1
+   bytes. A read at or beyond these bounds returns open bus and latches no
+   image address. The bank-1 end deliberately carries data_len1, not
+   block * block_size1, so the bank-1 composition prefix stays unique. */
+static uint32_t cart_bank0_supplied_len(const lynx__cart_state *cart)
+{
+    return cart->data_len - cart->data_len1;
+}
+
+static uint32_t cart_bank1_supplied_end(const lynx__cart_state *cart)
+{
+    return cart->capacity + cart->data_len1;
 }
 
 bool lynx__cart_data_available(const struct lynx_machine *m, uint16_t addr)
@@ -198,7 +217,19 @@ bool lynx__cart_peek(const struct lynx_machine *m, uint16_t addr, uint8_t *resul
     if (result == NULL || !lynx__cart_data_available(m, addr)) {
         return false;
     }
-    *result = m->cart_image[cart_composed_address(&m->cart)];
+    const bool bank1 = addr == LYNX__CART_RCART1;
+    if (bank1 && m->cart.capacity1 == 0u) {
+        *result = LYNX__CART_OPEN_BUS;
+        return true;
+    }
+    const uint32_t composed = cart_composed_address(&m->cart, bank1);
+    const uint32_t supplied_end = bank1 ? cart_bank1_supplied_end(&m->cart)
+                                        : cart_bank0_supplied_len(&m->cart);
+    if (composed < supplied_end) {
+        *result = m->cart_image[composed];
+    } else {
+        *result = LYNX__CART_OPEN_BUS;
+    }
     return true;
 }
 
@@ -222,8 +253,24 @@ bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
         *result = data;
         return true;
     }
-    m->cart.read_addr = cart_composed_address(&m->cart);
-    m->cart.read_data = m->cart_image[m->cart.read_addr];
+    const bool bank1 = addr == LYNX__CART_RCART1;
+    if (bank1 && m->cart.capacity1 == 0u) {
+        m->cart.read_addr = LYNX__CART_READ_ADDR_NONE;
+        m->cart.read_data = LYNX__CART_OPEN_BUS;
+        *result = LYNX__CART_OPEN_BUS;
+        return true;
+    }
+    const uint32_t composed = cart_composed_address(&m->cart, bank1);
+    const uint32_t supplied_end = bank1 ? cart_bank1_supplied_end(&m->cart)
+                                        : cart_bank0_supplied_len(&m->cart);
+    if (composed >= supplied_end) {
+        m->cart.read_addr = LYNX__CART_READ_ADDR_NONE;
+        m->cart.read_data = LYNX__CART_OPEN_BUS;
+        *result = LYNX__CART_OPEN_BUS;
+        return true;
+    }
+    m->cart.read_addr = composed;
+    m->cart.read_data = m->cart_image[composed];
     *result = m->cart.read_data;
     return true;
 }
@@ -333,7 +380,7 @@ bool lynx__cart_valid(const struct lynx__cart_state *cart, uint64_t ticks,
     /* The composed read address must stay inside the loaded image so restore
        can recompute read_data without reading outside the instance region. */
     if (cart->read_addr != LYNX__CART_READ_ADDR_NONE &&
-        (cart->read_addr >= cart->capacity ||
+        (cart->read_addr >= cart->capacity + cart->capacity1 ||
          cart->read_addr >= LYNX__CART_IMAGE_MAX)) {
         return false;
     }

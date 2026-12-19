@@ -540,9 +540,10 @@ static void make_bll_header(uint8_t *object, size_t len, uint16_t load_addr);
 static lynx_status load_bll_at(lynx_machine *m, const uint8_t *payload, size_t payload_len,
                                uint32_t load_addr);
 static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
-                                         const uint8_t *data, size_t data_len);
+                                         uint16_t page1, const uint8_t *data,
+                                         size_t data_len);
 static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *cfg,
-                                             uint16_t block_size,
+                                             uint16_t block_size, uint16_t page1,
                                              const uint8_t *data, size_t data_len);
 
 /* Instance memory for the tests: aligned for any type, sized from the core's
@@ -2411,7 +2412,7 @@ static void case_cart_io(void)
            sizeof cart_io_program);
     data[capacity - 4u] = 0x00u;
     data[capacity - 3u] = 0xFEu;
-    lynx_machine *m = cart_image_instance(lnx_storage_a, 512u, data, capacity);
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 512u, 0u, data, capacity);
     if (m == NULL) {
         free(data);
         goto done;
@@ -2459,7 +2460,7 @@ static void case_cart_io(void)
 
     /* MSB-first discriminator: one sampled 1 then seven sampled 0s leaves the
        block register at 0x80; an LSB-first shift would leave 0x01. */
-    lynx_machine *d = cart_image_instance(lnx_storage_b, 512u, data, capacity);
+    lynx_machine *d = cart_image_instance(lnx_storage_b, 512u, 0u, data, capacity);
     if (d != NULL) {
         CHECK(lynx__cart_io_write(d, LYNX__CART_IODAT, 0x02u));
         CHECK(lynx__cart_io_write(d, LYNX__CART_SYSCTL1, 0x01u));
@@ -2627,48 +2628,51 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
-/* Loads a synthetic .lnx with the given declared block size and data into a
-   fresh instance in storage under cfg. The image is padded to the full
-   declared capacity so the reset vector at capacity-4 always exists. When the
-   caller's data stops before the cart ROM window, a JMP $FE00 stub and the
-   0xFE00 vector are installed there; a caller that fills the window places its
-   own program and vector, and the helper requires that vector to be nonzero.
-   Returns the instance, or NULL after a recorded failure. */
+/* Loads a synthetic .lnx with the given declared block sizes and data into a
+   fresh instance in storage under cfg. Bank 0 is capacity0 = block_size * 256
+   and bank 1 is capacity1 = page1 * 256 at capacity0. The image is padded to
+   the full declared capacity so the reset vector at capacity0-4 always
+   exists. When the caller's data stops before the cart ROM window, a JMP
+   $FE00 stub and the 0xFE00 vector are installed there; a caller that fills
+   the window places its own program and vector, and the helper requires that
+   vector to be nonzero. Returns the instance, or NULL after a recorded
+   failure. */
 static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *cfg,
-                                             uint16_t block_size,
+                                             uint16_t block_size, uint16_t page1,
                                              const uint8_t *data, size_t data_len)
 {
     lynx_machine *m = init_in(storage, cfg);
     if (m == NULL) {
         return NULL;
     }
-    const size_t capacity = (size_t)block_size * 256u;
-    if (data_len > capacity) {
+    const size_t capacity0 = (size_t)block_size * 256u;
+    const size_t capacity1 = (size_t)page1 * 256u;
+    if (data_len > capacity0 + capacity1) {
         fprintf(stderr, "%s:%d: cart data exceeds the declared capacity\n",
                 __FILE__, __LINE__);
         check_failures++;
         return NULL;
     }
-    uint8_t *image = calloc(64u + capacity, 1u);
+    uint8_t *image = calloc(64u + capacity0 + capacity1, 1u);
     CHECK(image != NULL);
     if (image == NULL) {
         return NULL;
     }
-    make_lnx_header(image, block_size, 0u, 1u);
+    make_lnx_header(image, block_size, page1, 1u);
     memcpy(image + 64u, data, data_len);
-    if (data_len <= capacity - LYNX__CART_ROM_WINDOW) {
+    if (data_len <= capacity0 - LYNX__CART_ROM_WINDOW) {
         /* JMP $FE00 at the start of the cart ROM window: the stub the vector
            points at is a self-loop, so the CPU stays where it starts. */
-        image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;
-        image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
-        image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
-        image[64u + capacity - 4u] = 0x00u;
-        image[64u + capacity - 3u] = 0xFEu;
+        image[64u + capacity0 - LYNX__CART_ROM_WINDOW] = 0x4Cu;
+        image[64u + capacity0 - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+        image[64u + capacity0 - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+        image[64u + capacity0 - 4u] = 0x00u;
+        image[64u + capacity0 - 3u] = 0xFEu;
     } else {
-        CHECK(image[64u + capacity - 4u] != 0u ||
-              image[64u + capacity - 3u] != 0u);
+        CHECK(image[64u + capacity0 - 4u] != 0u ||
+              image[64u + capacity0 - 3u] != 0u);
     }
-    const lynx_status status = lynx_load_lnx(m, image, 64u + capacity);
+    const lynx_status status = lynx_load_lnx(m, image, 64u + capacity0 + capacity1);
     free(image);
     CHECK_EQ_U64(status, LYNX_OK);
     if (status != LYNX_OK) {
@@ -2678,11 +2682,12 @@ static lynx_machine *cart_image_instance_cfg(void *storage, const lynx_config *c
 }
 
 static lynx_machine *cart_image_instance(void *storage, uint16_t block_size,
-                                         const uint8_t *data, size_t data_len)
+                                         uint16_t page1, const uint8_t *data,
+                                         size_t data_len)
 {
     lynx_config cfg;
     lynx_config_default(&cfg);
-    return cart_image_instance_cfg(storage, &cfg, block_size, data, data_len);
+    return cart_image_instance_cfg(storage, &cfg, block_size, page1, data, data_len);
 }
 
 static void case_cart_counter(void)
@@ -2711,7 +2716,7 @@ static void case_cart_counter(void)
     };
     for (size_t i = 0u; i < sizeof matrix / sizeof matrix[0]; i++) {
         lynx_machine *m = cart_image_instance(lnx_storage_a, matrix[i].block_size,
-                                              data, sizeof data);
+                                              0u, data, sizeof data);
         if (m == NULL) {
             goto done;
         }
@@ -2721,13 +2726,15 @@ static void case_cart_counter(void)
         CHECK(lynx__cart_peek(m, LYNX__CART_RCART0, &value));
         CHECK_EQ_HEX(value, data[matrix[i].address]);
         CHECK(lynx__cart_peek(m, LYNX__CART_RCART1, &value));
-        CHECK_EQ_HEX(value, data[matrix[i].address]);
+        /* The matrix images declare page1 0, so RCART1 is an absent CS1 and
+           returns LYNX__CART_OPEN_BUS instead of the bank-0 byte. */
+        CHECK_EQ_HEX(value, LYNX__CART_OPEN_BUS);
         /* Neither port touches the counter. */
         CHECK_EQ_U64(m->cart.counter, matrix[i].counter);
         lynx_machine_deinit(m);
     }
 
-    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, 0u, data, sizeof data);
     if (m == NULL) {
         goto done;
     }
@@ -2806,7 +2813,7 @@ static void case_cart_access(void)
     }
 
     /* The composed address through a granted read, with a 512-byte block. */
-    lynx_machine *m = cart_image_instance(lnx_storage_b, 512u, data, sizeof data);
+    lynx_machine *m = cart_image_instance(lnx_storage_b, 512u, 0u, data, sizeof data);
     if (m == NULL) {
         goto done;
     }
@@ -2815,8 +2822,10 @@ static void case_cart_access(void)
     uint8_t value = 0u;
     CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0u, false, 50u, &value));
     CHECK_EQ_HEX(value, data[1315u]);
+    /* This image declares page1 0, so RCART1 is an absent CS1 and reads
+       LYNX__CART_OPEN_BUS rather than the bank-0 byte. */
     CHECK(lynx__cart_peek(m, LYNX__CART_RCART1, &value));
-    CHECK_EQ_HEX(value, data[1315u]);
+    CHECK_EQ_HEX(value, LYNX__CART_OPEN_BUS);
     /* The write is blind and arms ready_tick = release_tick + 12. */
     const uint8_t read_data_before = m->cart.read_data;
     CHECK(lynx__cart_access(m, LYNX__CART_RCART0, 0x5Au, true, 60u, &value));
@@ -2872,7 +2881,9 @@ static void case_cart_access(void)
     CHECK_EQ_U64(lynx_advance(guest, 2000u, &consumed, &stop), LYNX_OK);
     CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
     CHECK_EQ_HEX(guest->ram[0x0400u], 0x3Cu);
-    CHECK_EQ_HEX(guest->ram[0x0401u], 0xC3u);
+    /* The second read is RCART1 on a page1-0 image: an absent CS1 returns
+       LYNX__CART_OPEN_BUS, and the trailing edge still advances the counter. */
+    CHECK_EQ_HEX(guest->ram[0x0401u], LYNX__CART_OPEN_BUS);
     CHECK_EQ_U64(guest->cart.counter, 2u);
     lynx_machine_deinit(guest);
 
@@ -2991,8 +3002,8 @@ static void case_cart_cost(void)
     data[capacity - 4u] = 0x00u;
     data[capacity - 3u] = 0xFEu;
 
-    lynx_machine *slow = cart_image_instance(machine_buf, 512u, data, capacity);
-    lynx_machine *fast = cart_image_instance(buf_b, 512u, data, capacity);
+    lynx_machine *slow = cart_image_instance(machine_buf, 512u, 0u, data, capacity);
+    lynx_machine *fast = cart_image_instance(buf_b, 512u, 0u, data, capacity);
     free(data);
     if (slow == NULL || fast == NULL) {
         goto done;
@@ -3053,9 +3064,9 @@ static void case_cart_cost(void)
                sizeof ram_program);
         ram_data[capacity - 4u] = 0x00u;
         ram_data[capacity - 3u] = 0xFEu;
-        lynx_machine *ram_slow = cart_image_instance(lnx_storage_a, 512u,
+        lynx_machine *ram_slow = cart_image_instance(lnx_storage_a, 512u, 0u,
                                                      ram_data, capacity);
-        lynx_machine *ram_fast = cart_image_instance(lnx_storage_b, 512u,
+        lynx_machine *ram_fast = cart_image_instance(lnx_storage_b, 512u, 0u,
                                                      ram_data, capacity);
         free(ram_data);
         if (ram_slow != NULL && ram_fast != NULL) {
@@ -3097,7 +3108,7 @@ static void case_cart_hold(void)
     static const uint8_t data[8] = {
         0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u, 0x88u
     };
-    lynx_machine *m = cart_image_instance(lnx_storage_b, 512u, data, sizeof data);
+    lynx_machine *m = cart_image_instance(lnx_storage_b, 512u, 0u, data, sizeof data);
     if (m == NULL) {
         goto done;
     }
@@ -7204,7 +7215,7 @@ static void case_cart_snapshot(void)
     };
     memcpy(data, cart_marker, sizeof cart_marker);
 
-    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, 0u, data, sizeof data);
     if (m == NULL) {
         goto done;
     }
@@ -7227,7 +7238,7 @@ static void case_cart_snapshot(void)
     /* Restore into a fresh instance loaded with the same cart: the whole
        instance and both state digests match. */
     memcpy(snap_a, m, MSIZE);
-    lynx_machine *r = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    lynx_machine *r = cart_image_instance(lnx_storage_b, 1024u, 0u, data, sizeof data);
     if (r == NULL) {
         goto done;
     }
@@ -7243,7 +7254,7 @@ static void case_cart_snapshot(void)
 
     /* A 128 KiB cart proves the snapshot size is fixed, not image-sized. */
     static uint8_t small[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
-    lynx_machine *big = cart_image_instance(lnx_storage_b, 512u, small, sizeof small);
+    lynx_machine *big = cart_image_instance(lnx_storage_b, 512u, 0u, small, sizeof small);
     if (big != NULL) {
         CHECK_EQ_U64(lynx_snapshot_size(big, &size), LYNX_OK);
         CHECK_EQ_U64(size, 81096u);
@@ -7303,7 +7314,7 @@ static void case_cart_snapshot(void)
                              sizeof cart_marker));
     }
     memcpy(snap_a, m, MSIZE);
-    lynx_machine *r2 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    lynx_machine *r2 = cart_image_instance(lnx_storage_b, 1024u, 0u, data, sizeof data);
     if (r2 != NULL) {
         CHECK_EQ_U64(cart_restore_into(r2, cart_blob_v), 0);
         cart_same_state(m, r2, snap_a);
@@ -7322,7 +7333,7 @@ static void case_cart_snapshot(void)
     CHECK(m->cart.ready_tick > m->guest_ticks);
     CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
     memcpy(snap_a, m, MSIZE);
-    lynx_machine *r3 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    lynx_machine *r3 = cart_image_instance(lnx_storage_b, 1024u, 0u, data, sizeof data);
     if (r3 != NULL) {
         CHECK_EQ_U64(cart_restore_into(r3, cart_blob_v), 0);
         cart_same_state(m, r3, snap_a);
@@ -7338,7 +7349,7 @@ static void case_cart_snapshot(void)
     m->cart.chip_enable_edge = 0x01u;
     CHECK_EQ_U64(cart_save_into(m, cart_blob_v), 0);
     memcpy(snap_a, m, MSIZE);
-    lynx_machine *r4 = cart_image_instance(lnx_storage_b, 1024u, data, sizeof data);
+    lynx_machine *r4 = cart_image_instance(lnx_storage_b, 1024u, 0u, data, sizeof data);
     if (r4 != NULL) {
         CHECK_EQ_HEX(r4->cart.iodir, 0u);
         CHECK_EQ_U64(cart_restore_into(r4, cart_blob_v), 0);
@@ -7363,7 +7374,7 @@ static void case_cart_snapshot_refusal(void)
     for (size_t i = 0u; i < sizeof data; i++) {
         data[i] = (uint8_t)((i * 11u + 1u) & 0xFFu);
     }
-    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, data, sizeof data);
+    lynx_machine *m = cart_image_instance(lnx_storage_a, 1024u, 0u, data, sizeof data);
     if (m == NULL) {
         goto done;
     }
@@ -7518,7 +7529,7 @@ static void case_cart_snapshot_refusal(void)
     lynx_config suzy_cfg;
     lynx_config_default(&suzy_cfg);
     suzy_cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
-    lynx_machine *suzy = cart_image_instance_cfg(lnx_storage_b, &suzy_cfg, 1024u,
+    lynx_machine *suzy = cart_image_instance_cfg(lnx_storage_b, &suzy_cfg, 1024u, 0u,
                                                  data, sizeof data);
     if (suzy != NULL) {
         install_suzy_sprite_fixture(suzy);
@@ -7553,6 +7564,22 @@ static void case_cart_snapshot_refusal(void)
                            LYNX_ERR_SNAPSHOT_INVALID, snap_b, __LINE__);
         }
         lynx_machine_deinit(suzy);
+    }
+
+    /* A banked instance bounds the read address by capacity0 + capacity1.
+       page0 = 1024 gives capacity0 = 262144 and page1 = 512 gives
+       capacity1 = 131072, so the exact bound is 393216. The payload hash is
+       repaired so the field validator is what refuses the forged address.
+       This runs last because it overwrites cart_blob_v and snap_a. */
+    lynx_machine *bm = cart_image_instance(lnx_storage_b, 1024u, 512u,
+                                           data, sizeof data);
+    if (bm != NULL) {
+        CHECK_EQ_U64(cart_save_into(bm, cart_blob_v), 0);
+        memcpy(snap_a, bm, MSIZE);
+        put_le(v, 393216u, 4u);
+        CART_MUTATE(bm, cart_blob_v, cart_record + 10u, v, 4u, 1,
+                    LYNX_ERR_SNAPSHOT_INVALID, snap_a);
+        lynx_machine_deinit(bm);
     }
 
     lynx_machine_deinit(m);

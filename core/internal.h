@@ -144,6 +144,11 @@ extern const char lynx__build_id[];
    instead of an image byte. */
 #define LYNX__CART_READ_ADDR_NONE 0xFFFFFFFFu
 
+/* A recorded unverified software policy, not a hardware measurement: an absent
+   CS1 (an RCART1 access with page1 == 0) reads as open bus 0x00, and the same
+   constant covers a read beyond the supplied bank data. */
+#define LYNX__CART_OPEN_BUS 0x00u
+
 /* The project-authored shim installed by lynx_load_lnx_shim. The stage-1
    signature is 52 cart bytes (one count byte plus 51 encrypted bytes) and the
    documented plaintext is 50 bytes: the 47 instruction bytes plus 3 zeros. The
@@ -169,9 +174,12 @@ _Static_assert(LYNX__SHIM_READ_COUNT == LYNX__SHIM_SIGNATURE_LEN,
 #define LYNX__CART_IODIR 0xFD8Au
 #define LYNX__CART_IODAT 0xFD8Bu
 
-/* Suzy-space cartridge data port. Both registers return the same composed
-   byte; the block-size-dependent address lives in core/cart.c. They already
-   decode to the Suzy route, so the cart predicate runs before the Suzy one. */
+/* Suzy-space cartridge data port. RCART0 selects bank 0 and RCART1 selects
+   bank 1; both share the block register and the 11-bit counter. With
+   page1 == 0 an RCART1 read returns LYNX__CART_OPEN_BUS and latches no
+   address. The block-size-dependent address lives in core/cart.c. They
+   already decode to the Suzy route, so the cart predicate runs before the
+   Suzy one. */
 #define LYNX__CART_RCART0 0xFCB2u
 #define LYNX__CART_RCART1 0xFCB3u
 
