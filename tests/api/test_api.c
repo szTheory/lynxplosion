@@ -1688,14 +1688,40 @@ static void case_lnx_no_entry(void)
     lynx_config cfg;
     lynx_config_default(&cfg);
     lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *baseline = NULL;
     if (m == NULL) {
         goto done;
     }
 
-    /* The pinned-cc65 shape: a 64-byte header, 530 data bytes and a 1024-byte
-       block. The reset vector at capacity-4 lies in the zero-filled tail, so
-       the load is refused with the named status and the instance is
-       byte-identical. */
+    const size_t capacity = 131072u;
+
+    /* A loaded full-capacity baseline; every refusal must leave it
+       byte-identical and must not touch the recorded identity hashes. */
+    baseline = make_padded_lnx(512u, 0u, 0x11u);
+    CHECK(baseline != NULL);
+    if (baseline == NULL) {
+        goto done;
+    }
+    CHECK_EQ_U64(lynx_load_lnx(m, baseline, 64u + capacity), LYNX_OK);
+    free(baseline);
+    baseline = NULL;
+    lynx_identity before;
+    CHECK_EQ_U64(lynx_get_identity(m, &before), LYNX_OK);
+    uint8_t content_before[32];
+    uint8_t payload_before[32];
+    memcpy(content_before, before.content_sha256, sizeof content_before);
+    memcpy(payload_before, before.payload_sha256, sizeof payload_before);
+
+    /* Every zero-vector shape: a 66-byte image, the 594-byte pinned-cc65
+       shape, a 64-byte header-only image, a full-capacity image whose vector
+       bytes are zero, and an image that ends one byte before the data-region
+       offset capacity-4, so both vector bytes read as zero. */
+    uint8_t unpadded[66];
+    make_lnx_header(unpadded, 1024u, 0u, 1u);
+    unpadded[64] = 0x5Au;
+    unpadded[65] = 0xA5u;
+    expect_lnx_refusal(m, unpadded, sizeof unpadded, LYNX_ERR_LNX_NO_ENTRY);
+
     uint8_t probe[594];
     make_lnx_header(probe, 1024u, 0u, 1u);
     for (size_t i = 0u; i < 530u; i++) {
@@ -1703,28 +1729,67 @@ static void case_lnx_no_entry(void)
     }
     expect_lnx_refusal(m, probe, sizeof probe, LYNX_ERR_LNX_NO_ENTRY);
 
-    /* A full-capacity image whose cart ROM window holds a JMP $FE00 stub and
-       whose vector is 0xFE00 loads and starts the CPU at its vector. */
-    const size_t capacity = 131072u;
-    uint8_t *image = calloc(64u + capacity, 1u);
-    CHECK(image != NULL);
-    if (image != NULL) {
-        make_lnx_header(image, 512u, 0u, 1u);
-        image[64u + capacity - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
-        image[64u + capacity - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
-        image[64u + capacity - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
-        image[64u + capacity - 4u] = 0x00u;
-        image[64u + capacity - 3u] = 0xFEu;
-        CHECK_EQ_U64(lynx_load_lnx(m, image, 64u + capacity), LYNX_OK);
+    uint8_t header_only[64];
+    make_lnx_header(header_only, 1024u, 0u, 1u);
+    expect_lnx_refusal(m, header_only, sizeof header_only, LYNX_ERR_LNX_NO_ENTRY);
+
+    uint8_t *zero_vector = make_padded_lnx(512u, 0u, 0x22u);
+    CHECK(zero_vector != NULL);
+    if (zero_vector != NULL) {
+        zero_vector[64u + capacity - 4u] = 0x00u;
+        zero_vector[64u + capacity - 3u] = 0x00u;
+        expect_lnx_refusal(m, zero_vector, 64u + capacity, LYNX_ERR_LNX_NO_ENTRY);
+        free(zero_vector);
+    }
+
+    const size_t truncated_len = 64u + capacity - 4u;
+    uint8_t *truncated = calloc(truncated_len, 1u);
+    CHECK(truncated != NULL);
+    if (truncated != NULL) {
+        make_lnx_header(truncated, 512u, 0u, 1u);
+        memset(truncated + 64u, 0x33, truncated_len - 64u);
+        expect_lnx_refusal(m, truncated, truncated_len, LYNX_ERR_LNX_NO_ENTRY);
+        free(truncated);
+    }
+
+    /* The refusals ran before hashing: the instance still reports the hashes
+       recorded from the baseline load. */
+    lynx_identity after;
+    CHECK_EQ_U64(lynx_get_identity(m, &after), LYNX_OK);
+    CHECK(memcmp(after.content_sha256, content_before, 32u) == 0);
+    CHECK(memcmp(after.payload_sha256, payload_before, 32u) == 0);
+
+    /* An accepted nonzero vector starts the CPU exactly there: 0x0200 first,
+       then 0xFE00. */
+    uint8_t *at_0200 = make_padded_lnx(512u, 0u, 0x44u);
+    CHECK(at_0200 != NULL);
+    if (at_0200 != NULL) {
+        at_0200[64u + capacity - 4u] = 0x00u;
+        at_0200[64u + capacity - 3u] = 0x02u;
+        CHECK_EQ_U64(lynx_load_lnx(m, at_0200, 64u + capacity), LYNX_OK);
+        lynx_identity id;
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.entry_addr, 0x0200u);
+        CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0x0200u);
+        free(at_0200);
+    }
+
+    uint8_t *at_fe00 = make_padded_lnx(512u, 0u, 0x55u);
+    CHECK(at_fe00 != NULL);
+    if (at_fe00 != NULL) {
+        CHECK_EQ_U64(lynx_load_lnx(m, at_fe00, 64u + capacity), LYNX_OK);
         lynx_identity id;
         CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
         CHECK_EQ_U64(id.entry_addr, 0xFE00u);
         CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
         CHECK_EQ_U64(reg_of(m, LYNX_REG_PC), 0xFE00u);
-        free(image);
+        free(at_fe00);
     }
 
 done:
+    if (baseline != NULL) {
+        free(baseline);
+    }
     printf("TAP version 13\n1..1\n%s 1 - api.lnx_no_entry\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
