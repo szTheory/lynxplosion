@@ -2,9 +2,9 @@
 #   cmake -DROOT=<source dir> -P fuzz_surface.cmake
 #
 # Fault prevented: the fuzz lane silently becomes part of the normal check
-# build, its preset stops being Clang-only, the corpus gets tracked, or the
-# local script loses a bounded option. This check reads the real files and
-# never builds a fuzzer.
+# build, its preset stops being Clang-only, the corpus gets tracked, a harness
+# name disappears from the build or the script, or the weekly lane loses its
+# bounded seconds. This check reads the real files and never builds a fuzzer.
 cmake_minimum_required(VERSION 3.25)
 if(NOT EXISTS "${ROOT}/CMakeLists.txt")
   message(FATAL_ERROR "fuzz_surface: -DROOT=<source dir> is required")
@@ -18,13 +18,21 @@ function(needle file text needle_text)
   endif()
 endfunction()
 
-# --- the opt-in option, the instrumented core and both harnesses -----------
+# --- the opt-in option, the instrumented core and all four harnesses --------
 file(READ "${ROOT}/CMakeLists.txt" cmake_lists)
 needle(CMakeLists.txt "${cmake_lists}" "option(LYNX_FUZZ")
 needle(CMakeLists.txt "${cmake_lists}" "fuzzer-no-link,address,undefined")
 needle(CMakeLists.txt "${cmake_lists}" "lynx_core_fuzz")
 needle(CMakeLists.txt "${cmake_lists}" "fuzz_load_bll")
 needle(CMakeLists.txt "${cmake_lists}" "fuzz_snapshot_restore")
+needle(CMakeLists.txt "${cmake_lists}" "fuzz_load_lnx")
+needle(CMakeLists.txt "${cmake_lists}" "fuzz_cart_eeprom")
+
+# --- the weekly lane keeps its four bounded harnesses ----------------------
+# The `--harness` default is `all`, so the seconds argument is the only lane
+# sizing in the workflow; removing it would make the lane run unbounded.
+file(READ "${ROOT}/.github/workflows/fuzz.yml" fuzz_workflow)
+needle(.github/workflows/fuzz.yml "${fuzz_workflow}" "--seconds 180")
 
 # --- presets: fuzz is Clang, Debug, LYNX_FUZZ=ON, LYNX_TESTS=OFF; check is
 # --- untouched and never selects LYNX_FUZZ ---------------------------------
@@ -104,7 +112,7 @@ foreach(source fuzz/fuzz_common.h fuzz/fuzz_load_bll.c)
   endif()
 endforeach()
 
-# --- the local script is bounded and names both harnesses -----------------
+# --- the local script is bounded and names all four harnesses --------------
 if(NOT EXISTS "${ROOT}/scripts/fuzz.sh")
   string(APPEND problems "  fuzz_surface: scripts/fuzz.sh does not exist\n")
 else()
@@ -115,7 +123,8 @@ else()
   if(NOT help_rc EQUAL 0)
     string(APPEND problems "  fuzz_surface: scripts/fuzz.sh --help exited ${help_rc}\n")
   else()
-    foreach(option "--seconds" "--harness" "fuzz_load_bll" "fuzz_snapshot_restore")
+    foreach(option "--seconds" "--harness" "fuzz_load_bll" "fuzz_snapshot_restore"
+        "fuzz_load_lnx" "fuzz_cart_eeprom")
       string(FIND "${help_out}" "${option}" found)
       if(found EQUAL -1)
         string(APPEND problems "  fuzz_surface: scripts/fuzz.sh --help does not name ${option}\n")
