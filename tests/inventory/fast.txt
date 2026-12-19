@@ -44,6 +44,7 @@ api.lnx_no_entry	api
 api.lnx_shim_counter.self_test	api
 api.lnx_shim_load	api
 api.lnx_shim_refusal	api
+api.lnx_shim_snapshot	api
 api.load_refusal_unchanged	api
 api.memory_peek_pure	api
 api.memory_peek_pure.self_test	api

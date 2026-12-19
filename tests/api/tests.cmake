@@ -94,6 +94,7 @@ lynx_add_test(NAME api.lnx_identity COMMAND lynx-test-api lnx_identity LABELS ap
 lynx_add_test(NAME api.lnx_no_entry COMMAND lynx-test-api lnx_no_entry LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.lnx_shim_load COMMAND lynx-test-api lnx_shim_load LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.lnx_shim_refusal COMMAND lynx-test-api lnx_shim_refusal LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.lnx_shim_snapshot COMMAND lynx-test-api lnx_shim_snapshot LABELS api TIMEOUT 60)
 # The counter-drift control mutates the checked-in shim image's loop tail
 # (CPX #52 -> CPX #51) in a copied tree and requires exactly the named
 # counter-at-jump assertion to fail with exit 1.

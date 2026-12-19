@@ -1979,6 +1979,93 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* A shim instance saves a format-11 snapshot; it round-trips into a fresh shim
+   instance, and a restore after a plain lynx_load_lnx is refused with
+   LYNX_ERR_SNAPSHOT_MISMATCH and leaves the instance byte-identical.
+
+   A same-content isolation is impossible: the shim window must be free while
+   lynx_load_lnx requires a nonzero vector inside that window, so a direct-load
+   image can never carry the shim's content SHA. The refusal is therefore named
+   by identity (content SHA, startup tier and entry) rather than by content
+   alone. Format 11 already writes and compares startup_tier and entry_addr
+   (core/snapshot.c:1594-1595 and 1669-1670), so no format bump is made. */
+static void case_lnx_shim_snapshot(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *image = NULL;
+    unsigned char *blob = NULL;
+    uint8_t *direct = NULL;
+    if (m == NULL) {
+        goto done;
+    }
+
+    image = make_shim_lnx();
+    CHECK(image != NULL);
+    if (image == NULL) {
+        goto done;
+    }
+    const size_t image_len = 64u + 530u;
+    CHECK_EQ_U64(lynx_load_lnx_shim(m, image, image_len), LYNX_OK);
+
+    size_t size = 0u;
+    CHECK_EQ_U64(lynx_snapshot_size(m, &size), LYNX_OK);
+    CHECK_EQ_U64(size, 81096u);
+    blob = malloc(size);
+    CHECK(blob != NULL);
+    if (blob == NULL) {
+        goto done;
+    }
+    size_t written = 0u;
+    CHECK_EQ_U64(lynx_snapshot_save(m, blob, size, &written), LYNX_OK);
+    CHECK_EQ_U64(written, size);
+
+    /* The same shim image in a fresh instance accepts the snapshot and reaches
+       the same state digest. */
+    lynx_machine *twin = init_in(lnx_storage_b, &cfg);
+    CHECK(twin != NULL);
+    if (twin != NULL) {
+        CHECK_EQ_U64(lynx_load_lnx_shim(twin, image, image_len), LYNX_OK);
+        CHECK_EQ_U64(lynx_snapshot_restore(twin, blob, size), LYNX_OK);
+        uint8_t digest_a[32];
+        uint8_t digest_b[32];
+        CHECK_EQ_U64(lynx_state_digest(m, digest_a), LYNX_OK);
+        CHECK_EQ_U64(lynx_state_digest(twin, digest_b), LYNX_OK);
+        CHECK(memcmp(digest_a, digest_b, sizeof digest_a) == 0);
+        lynx_machine_deinit(twin);
+    }
+
+    /* A plain direct load of a full-capacity, vector-bearing image is a cart
+       tier instance. The shim snapshot must be refused and change nothing. */
+    direct = make_padded_lnx(512u, 0u, 0u);
+    CHECK(direct != NULL);
+    if (direct != NULL) {
+        const size_t direct_len = 64u + 512u * 256u;
+        lynx_machine *cart = init_in(lnx_storage_b, &cfg);
+        CHECK(cart != NULL);
+        if (cart != NULL) {
+            CHECK_EQ_U64(lynx_load_lnx(cart, direct, direct_len), LYNX_OK);
+            lynx_identity id;
+            CHECK_EQ_U64(lynx_get_identity(cart, &id), LYNX_OK);
+            CHECK_EQ_U64(id.startup_tier, LYNX_STARTUP_CART);
+            memcpy(snap_a, cart, MSIZE);
+            CHECK_EQ_U64(lynx_snapshot_restore(cart, blob, size),
+                         LYNX_ERR_SNAPSHOT_MISMATCH);
+            CHECK(memcmp(snap_a, cart, MSIZE) == 0);
+            lynx_machine_deinit(cart);
+        }
+    }
+
+done:
+    free(direct);
+    free(blob);
+    free(image);
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_shim_snapshot\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 /* Guest writes the four Mikey cartridge registers, toggles SYSCTL1 bit 0 eight
    times so the block register fills with the IODAT bit-1 sample, writes AUDIN
    (ignored), then stores every latch to $0400-$0403 and loops at the cartridge
@@ -14848,6 +14935,7 @@ static const struct {
     {"lnx_no_entry", case_lnx_no_entry},
     {"lnx_shim_load", case_lnx_shim_load},
     {"lnx_shim_refusal", case_lnx_shim_refusal},
+    {"lnx_shim_snapshot", case_lnx_shim_snapshot},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},
