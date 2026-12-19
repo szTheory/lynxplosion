@@ -1246,7 +1246,8 @@ static void case_save(void)
     CHECK_EQ_U64(lynx_eeprom_key(m1, key_edited), LYNX_OK);
     CHECK_NAMED(memcmp(key1, key_edited, sizeof key1) == 0, "eeprom.key.header");
 
-    /* Wrong key, wrong length and overlap refusals. */
+    /* Wrong key, wrong length and overlap refusals. The 32-byte key span is
+       checked against the instance in both directions, like the byte span. */
     uint8_t wrong[32];
     memcpy(wrong, key1, sizeof wrong);
     wrong[0] = (uint8_t)(wrong[0] ^ 0xFFu);
@@ -1258,6 +1259,10 @@ static void case_save(void)
     CHECK_EQ_U64(lynx_eeprom_save(m1, key1, (uint8_t *)(void *)m1, 128u),
                  LYNX_ERR_ARGUMENT);
     CHECK_EQ_U64(lynx_eeprom_load(m1, key1, (const uint8_t *)(const void *)m1, 128u),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_eeprom_save(m1, (const uint8_t *)(const void *)m1, out, 128u),
+                 LYNX_ERR_ARGUMENT);
+    CHECK_EQ_U64(lynx_eeprom_load(m1, (const uint8_t *)(const void *)m1, out, 128u),
                  LYNX_ERR_ARGUMENT);
     CHECK_EQ_U64(lynx_eeprom_key(m1, (uint8_t *)(void *)m1), LYNX_ERR_ARGUMENT);
 

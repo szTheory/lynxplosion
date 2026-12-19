@@ -521,9 +521,10 @@ bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
 }
 
 /* Public save surface. Both directions copy; no caller pointer is retained and
-   no file is opened. A key mismatch is LYNX_ERR_SAVE_KEY, a wrong length is
-   LYNX_ERR_ARGUMENT, a machine without a device is LYNX_ERR_UNAVAILABLE, and a
-   load is accepted only while the device is idle. */
+   no file is opened. A key mismatch is LYNX_ERR_SAVE_KEY, a wrong length or a
+   key/byte span that overlaps the instance is LYNX_ERR_ARGUMENT, a machine
+   without a device is LYNX_ERR_UNAVAILABLE, and a load is accepted only while
+   the device is idle. */
 lynx_status lynx_eeprom_key(const lynx_machine *m, uint8_t out[32])
 {
     if (m == NULL || out == NULL) {
@@ -551,7 +552,8 @@ lynx_status lynx_eeprom_load(lynx_machine *m, const uint8_t key[32],
     if (!eeprom_machine_valid(m)) {
         return LYNX_ERR_STATE;
     }
-    if (eeprom_ranges_overlap(bytes, len, m, sizeof *m)) {
+    if (eeprom_ranges_overlap(bytes, len, m, sizeof *m) ||
+        eeprom_ranges_overlap(key, 32u, m, sizeof *m)) {
         return LYNX_ERR_ARGUMENT;
     }
     const uint8_t config = m->eeprom.config;
@@ -590,7 +592,8 @@ lynx_status lynx_eeprom_save(const lynx_machine *m, const uint8_t key[32],
     if (!eeprom_machine_valid(m)) {
         return LYNX_ERR_STATE;
     }
-    if (eeprom_ranges_overlap(out, len, m, sizeof *m)) {
+    if (eeprom_ranges_overlap(out, len, m, sizeof *m) ||
+        eeprom_ranges_overlap(key, 32u, m, sizeof *m)) {
         return LYNX_ERR_ARGUMENT;
     }
     const uint8_t config = m->eeprom.config;
