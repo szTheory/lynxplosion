@@ -114,6 +114,10 @@ foreach(file IN LISTS scan_files)
   file(STRINGS "${file}" lines)
   foreach(line IN LISTS lines)
     string(TOLOWER "${line}" lower)
+    # Treat an underscore or hyphen as a word separator so a spelling such as
+    # hardware_accuracy cannot evade the whole-word scan.
+    string(REPLACE "_" " " lower "${lower}")
+    string(REPLACE "-" " " lower "${lower}")
     string(REPLACE ";" "\n" clauses "${lower}")
     string(REPLACE "." "\n" clauses "${clauses}")
     string(REPLACE ":" "\n" clauses "${clauses}")
