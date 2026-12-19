@@ -30,6 +30,18 @@ lynx_add_test(NAME libretro.info_contract
   COMMAND lynx-test-libretro info_contract
     ${PROJECT_SOURCE_DIR}/frontend/libretro/lynxplosion_libretro.info
   LABELS libretro TIMEOUT 30)
+
+# The per-field mutation control needs its scratch parent at configure time so
+# a clean build does not depend on another libretro test running first.
+find_program(LYNX_LIBRETRO_SH sh REQUIRED)
+file(MAKE_DIRECTORY "${LYNX_SCRATCH_DIR}/libretro")
+lynx_add_test(NAME libretro.info_contract.self_test
+  COMMAND ${LYNX_LIBRETRO_SH} ${CMAKE_CURRENT_LIST_DIR}/info_controls.sh
+    ${PROJECT_SOURCE_DIR}
+    $<TARGET_FILE:lynx-test-libretro>
+    ${PROJECT_SOURCE_DIR}/frontend/libretro/lynxplosion_libretro.info
+    ${LYNX_SCRATCH_DIR}/libretro/info-controls
+  LABELS libretro TIMEOUT 60)
 lynx_add_test(NAME libretro.serialize_unloaded
   COMMAND lynx-test-libretro serialize_unloaded LABELS libretro TIMEOUT 30)
 lynx_add_test(NAME libretro.serialize

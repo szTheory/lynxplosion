@@ -264,6 +264,7 @@ libretro.abi_symbols	libretro
 libretro.abi_symbols.self_test	libretro
 libretro.identity	libretro
 libretro.info_contract	libretro
+libretro.info_contract.self_test	libretro
 libretro.input_descriptors	libretro
 libretro.input_empty	libretro
 libretro.input_timing	libretro
