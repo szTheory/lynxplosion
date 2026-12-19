@@ -1,8 +1,8 @@
 # Cartridge substrate
 
-This document specifies the strict `.lnx` loader, the pin-level cartridge port
-and the MAPCTL ROM/vector overlay added in Phase 13. It is a software model of
-the cartridge interface, not a boot-ROM or firmware claim. The cartridge ROM
+This document specifies the strict `.lnx` loader, the pin-level cartridge port,
+banking and the MAPCTL ROM/vector overlay. It is a software model of the
+cartridge interface, not a boot-ROM or firmware claim. The cartridge ROM
 region is the cartridge's own ROM and is never the boot ROM; O3 and O4 remain
 closed.
 
@@ -21,19 +21,24 @@ The loader accepts a 64-byte header followed by the cartridge data:
 | 58 | 1 | rotation | ignored by the normalized descriptor |
 | 59 | 5 | spare | ignored by the normalized descriptor |
 
-A nonzero but valid bank1 block size is accepted while bank1 banking is
-deferred to Phase 15; the normalized descriptor carries bank1 data length
-zero. The data length is `file_len - 64` and must be at most the declared
-bank0 capacity (`block_size * 256`). It need not equal the capacity: real
-pinned-cc65 output is unpadded. A file over 64 + 512 KiB is refused with
-`LYNX_ERR_RANGE`; a short header or over-capacity data is refused with
-`LYNX_ERR_LNX_SIZE`; a bad magic, version or block size is refused with its
-named status. Every refusal leaves the instance byte-identical.
+A nonzero `page1` accepts bank-1 data. The declared total `(page0 + page1) *
+256` must not exceed 512 KiB or the load is refused with `LYNX_ERR_LNX_1MB`.
+The size class is the declared `page0`, never the file length: a 128 KiB file
+that declares 2048 is a 512 KiB cartridge with only 128 KiB populated. The
+data length is `file_len - 64` and must not exceed `capacity0 + capacity1`,
+where `capacity0 = page0 * 256` and `capacity1 = page1 * 256`. A `page1 != 0`
+image whose data length is at or below `capacity0` is accepted with an empty
+bank 1, and bank-1 reads then return open bus. The data need not equal the
+capacity: real pinned-cc65 output is unpadded. A file over 64 + 512 KiB is
+refused with `LYNX_ERR_RANGE`; a short header or over-capacity data is refused
+with `LYNX_ERR_LNX_SIZE`; a bad magic, version or block size is refused with
+its named status. Every refusal leaves the instance byte-identical.
 
-The accepted data bytes are copied into an instance-owned, zero-filled
-512 KiB region. The caller may free its buffer immediately; the loader never
-retains a caller pointer. `content_addr` is zero because the cartridge image
-is not RAM-resident, and `content_len` is the bank0 data length.
+The accepted data bytes are copied into an instance-owned, zero-filled 512 KiB
+region. The caller may free its buffer immediately; the loader never retains a
+caller pointer. `content_addr` is zero because the cartridge image is not
+RAM-resident, and `content_len` is the total supplied data length (bank 0 plus
+bank 1).
 
 ## Two-part identity
 
@@ -42,10 +47,16 @@ is not RAM-resident, and `content_len` is the bank0 data length.
 - `content_sha256` is the hash of the complete accepted file, header included.
 - `payload_sha256` is the hash of the canonical `LNX1` normalized descriptor:
   the four-byte tag `LNX1`, a big-endian u32 declared bank0 capacity, a
-  big-endian u32 actual bank0 data length, a big-endian u32 bank1 data length
-  (zero while banking is deferred), then the bank0 data bytes. Magic, version,
-  name, manufacturer, rotation and spare are excluded, so a cosmetic header
-  change moves only the whole-image digest.
+  big-endian u32 actual bank0 data length, a big-endian u32 actual bank1 data
+  length, then the bank0 data bytes followed by the bank1 data bytes. Magic,
+  version, name, manufacturer, rotation and spare are excluded, so a cosmetic
+  header change moves only the whole-image digest.
+
+A bank-0-only image's payload digest is unchanged from Phase 13. The descriptor
+does not carry the declared bank-1 capacity, so two images with different
+`page1` and no bank-1 data share a normalized digest while their whole-image
+digests differ; the collision is behaviorally harmless because both bank-1
+reads return open bus.
 
 The identity is populated at load and carried in the snapshot; a restore
 compares it and never recomputes it.
@@ -81,21 +92,36 @@ bus write latches or strobes.
 ### Data port
 
 `RCART0`/`RCART1` (`$FCB2`/`$FCB3`) decode to the Suzy route; a cartridge
-predicate runs before the Suzy predicate in all four CPU paths. Both registers
-return the same composed byte at
+predicate runs before the Suzy predicate in all four CPU paths. The block
+register and the 11-bit counter are shared by both ports. `RCART0` selects
+bank 0 and composes
 
 ```
-block * block_size + (counter & (block_size - 1))
+block * page0 + (counter & (page0 - 1))
 ```
 
-where `block_size` is the header's declared bank0 capacity. A fixed
-`block << 11` is correct only for a 2048-byte block and would misaddress the
-common 1024-byte cc65 cart. A read latches the composed byte; a write is blind
-(it returns the written data and keeps the cart's own byte). Both set a
-pending release and advance the 11-bit counter on the trailing edge; the write
-also arms a 12-tick no-Suzy hold, and the sprite grant issuance clamps to it.
-Cart side effects occur only in a granted access, never in a peek or
-precheck.
+`RCART1` selects bank 1 and composes
+
+```
+capacity0 + block * page1 + (counter & (page1 - 1))
+```
+
+where `page0`/`page1` are the header's declared block sizes and
+`capacity0 = page0 * 256`. A fixed `block << 11` is correct only for a
+2048-byte block and would misaddress the common 1024-byte cc65 cart.
+
+An absent `CS1` (`page1 == 0`) makes an `RCART1` read return the named
+`LYNX__CART_OPEN_BUS` value (`0x00`), latch no image address and still advance
+the 11-bit counter. A read beyond the supplied bank data returns the same
+constant and latches no address. A write to `RCART1` keeps the blind-write and
+12-tick hold path. The open-bus value is a recorded unverified software
+policy, not a hardware measurement.
+
+A read latches the composed byte; a write is blind (it returns the written
+data and keeps the cart's own byte). Both set a pending release and advance
+the 11-bit counter on the trailing edge; the write also arms a 12-tick no-Suzy
+hold, and the sprite grant issuance clamps to it. Cart side effects occur only
+in a granted access, never in a peek or precheck.
 
 The cart access is priced through a named `cart_cost_ticks` parameter
 (default 5, an unverified software placeholder) that overrides the flat-5
@@ -106,16 +132,16 @@ silently repriced.
 ## MAPCTL ROM/vector overlay
 
 When a cartridge is present, the existing ROM and vector routes serve the top
-512 bytes of the cartridge image: `$FE00-$FFF7` and `$FFFA-$FFFF`.
-`$FFFC`/`$FFFD` return the reset vector little-endian from
-`cart_image[capacity - 4]`/`[capacity - 3]`, and the loader starts the CPU
-there. `$FFF8`/`$FFF9` stay with the decoder. An absent cartridge keeps the
-existing named refusal in every CPU path.
+512 bytes of bank 0: `$FE00-$FFF7` and `$FFFA-$FFFF`. `$FFFC`/`$FFFD` return
+the reset vector little-endian from `cart_image[capacity0 - 4]`/
+`[capacity0 - 3]`, and the loader starts the CPU there. `$FFF8`/`$FFF9` stay
+with the decoder. An absent cartridge keeps the existing named refusal in
+every CPU path.
 
 A real pinned-cc65 `.lnx` has zeros in that top window, so
 `lynx_load_lnx_shim` supplies the labelled shim startup tier
 (`LYNX_STARTUP_SHIM` = 3) and installs a 512-byte project-authored shim into
-the top of the declared capacity. The shim owns that window for a shim run and
+the top of bank 0 (`capacity0`). The shim owns that window for a shim run and
 supplies the `$FE00` entry; a supplied image byte there is refused.
 `LYNX_STARTUP_CART` (= 2) remains the cart's own reset-vector boot. See
 [Shim boot](shim-boot.md).
@@ -124,8 +150,10 @@ supplies the `$FE00` entry; a supplied image byte there is refused.
 
 - The 12-bit offset counter claim is recorded and refused, never silently
   implemented.
-- `CS1` behavior with an absent chip select and the `AUDIN` second-strobe
-  value are deferred to Phase 15, along with bank 1 and banking.
+- The absent-`CS1` open-bus value `LYNX__CART_OPEN_BUS` (`0x00`) is a recorded
+  unverified software policy, not a hardware measurement.
+- 1 MB/`AUDIN` second-strobe banking is refused with `LYNX_ERR_LNX_1MB` and is
+  never implemented; `AUDIN` stays a zero placeholder.
 - EEPROM devices and saves are deferred to Phase 16.
 
 ## Rights

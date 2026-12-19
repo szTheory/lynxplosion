@@ -207,6 +207,8 @@ det.video_paths	det
 det.video_sensitivity	det
 diag.result_controls	diag
 diag.result_symbol	diag
+docs.bank_claims	docs
+docs.bank_claims.self_test	docs
 docs.boot_claims	docs
 docs.boot_claims.self_test	docs
 docs.claim_template	docs

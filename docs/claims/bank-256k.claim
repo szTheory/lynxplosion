@@ -3,5 +3,5 @@ profile = none
 content_sha256 = 31b02bf4c444e9a72e26102f5cc080c4bfb2a1440df2039885b04be2d78408d3
 startup_tier = cart
 evidence_tier = R
-inventory_sha256 = 12802b2937873f9700bc7e25daf376855c9993578793cf63bf58916a2d7cc91a
+inventory_sha256 = 6cf94931a03a28f24af61d9ae8ce3688a88b1faeeb274f17f0755c5a9086eb9e
 evidence = api.cart_bank_fixture api.cart_bank_map api.cart_bank_map.self_test

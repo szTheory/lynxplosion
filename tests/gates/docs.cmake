@@ -214,6 +214,65 @@ lynx_add_test(NAME docs.boot_claims.self_test
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS docs TIMEOUT 30)
 
+# docs.bank_claims: the five banking claims carry profile = none,
+# startup_tier = cart, evidence_tier = R and synthetic software model wording,
+# each content_sha256 matches its pinned BANK_*_SHA256 constant, and the five
+# claims plus docs/cartridge.md and docs/snapshot-cart.md make no unnegated
+# hardware-accuracy claim. The self-test copies the real docs tree and the API
+# test, then plants one fault per rule it must catch: a missing claim, a
+# removed startup_tier, a removed synthetic phrase and an appended
+# hardware-accuracy sentence. It requires all four findings, in rule order.
+lynx_add_test(NAME docs.bank_claims
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${LYNX_TEST_SCRIPTS}/docs_bank_claims.cmake
+  LABELS docs TIMEOUT 30)
+
+set(lynx_bank_fixture ${LYNX_SCRATCH_DIR}/gates/bank_claims)
+file(REMOVE_RECURSE ${lynx_bank_fixture})
+file(GLOB_RECURSE lynx_bank_docs RELATIVE ${PROJECT_SOURCE_DIR}
+  ${PROJECT_SOURCE_DIR}/docs/*)
+foreach(lynx_bank_rel IN LISTS lynx_bank_docs ITEMS tests/api/test_api.c)
+  # configure_file also re-runs configure when a copied document changes, so the
+  # fixture cannot go stale against the real tree.
+  configure_file(${PROJECT_SOURCE_DIR}/${lynx_bank_rel}
+    ${lynx_bank_fixture}/${lynx_bank_rel} COPYONLY)
+endforeach()
+
+if(NOT EXISTS ${lynx_bank_fixture}/docs/claims/bank-256k.claim)
+  message(FATAL_ERROR "docs.bank_claims.self_test: bank-256k.claim was not copied")
+endif()
+file(REMOVE ${lynx_bank_fixture}/docs/claims/bank-256k.claim)
+
+file(READ ${lynx_bank_fixture}/docs/claims/bank-cs1.claim lynx_bank_before)
+string(REPLACE "startup_tier = cart\n" "" lynx_bank_after "${lynx_bank_before}")
+if(lynx_bank_after STREQUAL lynx_bank_before)
+  message(FATAL_ERROR "docs.bank_claims.self_test: removing startup_tier changed nothing")
+endif()
+file(WRITE ${lynx_bank_fixture}/docs/claims/bank-cs1.claim "${lynx_bank_after}")
+
+file(READ ${lynx_bank_fixture}/docs/claims/bank-512k.claim lynx_bank_before)
+string(REPLACE "synthetic software model" "" lynx_bank_after "${lynx_bank_before}")
+if(lynx_bank_after STREQUAL lynx_bank_before)
+  message(FATAL_ERROR "docs.bank_claims.self_test: removing the synthetic phrase changed nothing")
+endif()
+file(WRITE ${lynx_bank_fixture}/docs/claims/bank-512k.claim "${lynx_bank_after}")
+
+file(READ ${lynx_bank_fixture}/docs/claims/bank-1mb-refusal.claim lynx_bank_before)
+set(lynx_bank_after "${lynx_bank_before}\nThe model has hardware accuracy.\n")
+if(lynx_bank_after STREQUAL lynx_bank_before)
+  message(FATAL_ERROR "docs.bank_claims.self_test: appending a hardware-accuracy sentence changed nothing")
+endif()
+file(WRITE ${lynx_bank_fixture}/docs/claims/bank-1mb-refusal.claim "${lynx_bank_after}")
+
+set(lynx_bank_cmd
+  ${CMAKE_COMMAND} -DROOT=${lynx_bank_fixture} -P ${LYNX_TEST_SCRIPTS}/docs_bank_claims.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_bank_cmd "${lynx_bank_cmd}")
+lynx_add_test(NAME docs.bank_claims.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_bank_cmd}" -DCODE=1
+    "-DREGEX=docs_bank_claims: docs/claims/bank-256k[.]claim: missing claim.*docs_bank_claims: docs/claims/bank-cs1[.]claim: claim must carry profile = none, startup_tier = cart and evidence_tier = R.*docs_bank_claims: docs/claims/bank-512k[.]claim: claim must name a synthetic software model.*docs_bank_claims: docs/claims/bank-1mb-refusal[.]claim: hardware-accuracy claim without a negation"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS docs TIMEOUT 30)
+
 # docs.claim_template: the claim template has exactly the claim keys, and every
 # claim under docs/claims is valid, names a supported profile and holds
 # the SHA-256 of the live tests/inventory/fast.txt. The self-test builds isolated
