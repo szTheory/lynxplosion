@@ -143,6 +143,62 @@ lynx_add_test(NAME docs.suzy_drift.self_test
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS docs TIMEOUT 30)
 
+# docs.boot_claims: the README, every docs/**/*.md, the public header and the
+# claims never describe a shim run as a boot-ROM boot, a shim claim carries
+# evidence_tier = R and boot_path = shim, the header carries the shim label, and
+# no claim says rights-clean while O6 is a draft. The self-test copies the real
+# documents, README, header and claims, then plants exactly one fault per rule it
+# must catch: a positive boot-ROM sentence that also contains the word
+# substitute, the removed label and a rights-clean claim. It requires all three
+# findings, in the order reported.
+lynx_add_test(NAME docs.boot_claims
+  COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${LYNX_TEST_SCRIPTS}/docs_boot_claims.cmake
+  LABELS docs TIMEOUT 30)
+
+set(lynx_boot_fixture ${LYNX_SCRATCH_DIR}/gates/boot_claims)
+file(REMOVE_RECURSE ${lynx_boot_fixture})
+file(GLOB_RECURSE lynx_boot_docs RELATIVE ${PROJECT_SOURCE_DIR}
+  ${PROJECT_SOURCE_DIR}/docs/*)
+foreach(lynx_boot_rel IN LISTS lynx_boot_docs ITEMS
+    README.md include/lynxplosion.h)
+  # configure_file also re-runs configure when a copied document changes, so the
+  # fixture cannot go stale against the real tree.
+  configure_file(${PROJECT_SOURCE_DIR}/${lynx_boot_rel}
+    ${lynx_boot_fixture}/${lynx_boot_rel} COPYONLY)
+endforeach()
+
+file(READ ${lynx_boot_fixture}/docs/shim-boot.md lynx_boot_before)
+set(lynx_boot_after
+  "${lynx_boot_before}\nThe shim boots the cart through the boot ROM via the substitute loader.\n")
+if(lynx_boot_after STREQUAL lynx_boot_before)
+  message(FATAL_ERROR "docs.boot_claims.self_test: planting a positive boot-ROM sentence changed nothing")
+endif()
+file(WRITE ${lynx_boot_fixture}/docs/shim-boot.md "${lynx_boot_after}")
+
+file(READ ${lynx_boot_fixture}/include/lynxplosion.h lynx_boot_before)
+string(REPLACE "cc65-stage1-substitute" "" lynx_boot_after "${lynx_boot_before}")
+if(lynx_boot_after STREQUAL lynx_boot_before)
+  message(FATAL_ERROR "docs.boot_claims.self_test: removing the shim label changed nothing")
+endif()
+file(WRITE ${lynx_boot_fixture}/include/lynxplosion.h "${lynx_boot_after}")
+
+file(READ ${lynx_boot_fixture}/docs/claims/shim-boot-lynx1.claim lynx_boot_before)
+set(lynx_boot_after "${lynx_boot_before}\nThe evidence is rights-clean.\n")
+if(lynx_boot_after STREQUAL lynx_boot_before)
+  message(FATAL_ERROR "docs.boot_claims.self_test: planting a rights-clean claim changed nothing")
+endif()
+file(WRITE ${lynx_boot_fixture}/docs/claims/shim-boot-lynx1.claim "${lynx_boot_after}")
+
+set(lynx_boot_cmd
+  ${CMAKE_COMMAND} -DROOT=${lynx_boot_fixture} -P ${LYNX_TEST_SCRIPTS}/docs_boot_claims.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_boot_cmd "${lynx_boot_cmd}")
+lynx_add_test(NAME docs.boot_claims.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_boot_cmd}" -DCODE=1
+    "-DREGEX=docs_boot_claims: docs/shim-boot[.]md: boot-ROM claim without a negation.*docs_boot_claims: the shim label cc65-stage1-substitute is missing.*docs_boot_claims: docs/claims/shim-boot-lynx1[.]claim: a claim must not say rights-clean while O6 is a draft"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS docs TIMEOUT 30)
+
 # docs.claim_template: the claim template has exactly the claim keys, and every
 # claim under docs/claims is valid, names a supported profile and holds
 # the SHA-256 of the live tests/inventory/fast.txt. The self-test builds isolated
