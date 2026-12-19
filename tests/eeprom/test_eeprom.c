@@ -1556,10 +1556,26 @@ static void case_snapshot_refusal(void)
     b = 1u;
     mutate_expect(m, snapshot_blob, state + EE_S_BIT_COUNT, &b, 1u, 1,
                   LYNX_ERR_SNAPSHOT_INVALID, ref);
-    /* An address at the unit count. */
-    blob_put16(v, 128u);
+    /* The first invalid unit address: a 93C46 in the 16-bit organization has
+       1 << 6 = 64 units, so 64 is the unit count (128 is the byte count). */
+    blob_put16(v, 64u);
     mutate_expect(m, snapshot_blob, state + EE_S_ADDRESS, v, 2u, 1,
                   LYNX_ERR_SNAPSHOT_INVALID, ref);
+    /* Positive control: the last valid unit address (63) restores, so an
+       off-by-one in either direction is caught. */
+    memcpy(snapshot_bad, snapshot_blob, LYNX__SNAPSHOT_CART_TOTAL);
+    blob_put16(v, 63u);
+    memcpy(snapshot_bad + state + EE_S_ADDRESS, v, 2u);
+    snapshot_rehash(snapshot_bad);
+    CHECK_EQ_U64(lynx_snapshot_restore(m, snapshot_bad,
+                                       (size_t)LYNX__SNAPSHOT_CART_TOTAL),
+                 LYNX_OK);
+    CHECK_EQ_U64(m->eeprom.address, 63u);
+    /* Return to the baseline so the remaining refusals compare against ref. */
+    CHECK_EQ_U64(lynx_snapshot_restore(m, snapshot_blob,
+                                       (size_t)LYNX__SNAPSHOT_CART_TOTAL),
+                 LYNX_OK);
+    CHECK(memcmp(ref, m, sizeof *m) == 0);
     /* EWEN outside 0/1. */
     b = 2u;
     mutate_expect(m, snapshot_blob, state + EE_S_EWEN, &b, 1u, 1,
