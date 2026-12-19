@@ -220,8 +220,10 @@ lynx_add_test(NAME docs.boot_claims.self_test
 # claims plus docs/cartridge.md and docs/snapshot-cart.md make no unnegated
 # hardware-accuracy claim. The self-test copies the real docs tree and the API
 # test, then plants one fault per rule it must catch: a missing claim, a
-# removed startup_tier, a removed synthetic phrase and an appended
-# hardware-accuracy sentence. It requires all four findings, in rule order.
+# removed startup_tier, a removed synthetic phrase, an appended
+# hardware-accuracy sentence and a wrong content_sha256. It requires all five
+# findings, in rule order, with the regex anchored so a spurious extra finding
+# cannot hide behind .*.
 lynx_add_test(NAME docs.bank_claims
   COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
     -P ${LYNX_TEST_SCRIPTS}/docs_bank_claims.cmake
@@ -264,12 +266,22 @@ if(lynx_bank_after STREQUAL lynx_bank_before)
 endif()
 file(WRITE ${lynx_bank_fixture}/docs/claims/bank-1mb-refusal.claim "${lynx_bank_after}")
 
+# Rule 5: a wrong 64-hex digest must be reported for the claim that names it.
+file(READ ${lynx_bank_fixture}/docs/claims/bank-128k.claim lynx_bank_before)
+string(REGEX REPLACE "content_sha256 = [0-9a-f]+"
+  "content_sha256 = 0000000000000000000000000000000000000000000000000000000000000000"
+  lynx_bank_after "${lynx_bank_before}")
+if(lynx_bank_after STREQUAL lynx_bank_before)
+  message(FATAL_ERROR "docs.bank_claims.self_test: replacing the content digest changed nothing")
+endif()
+file(WRITE ${lynx_bank_fixture}/docs/claims/bank-128k.claim "${lynx_bank_after}")
+
 set(lynx_bank_cmd
   ${CMAKE_COMMAND} -DROOT=${lynx_bank_fixture} -P ${LYNX_TEST_SCRIPTS}/docs_bank_claims.cmake)
 string(REPLACE ";" "$<SEMICOLON>" lynx_bank_cmd "${lynx_bank_cmd}")
 lynx_add_test(NAME docs.bank_claims.self_test
   COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_bank_cmd}" -DCODE=1
-    "-DREGEX=docs_bank_claims: docs/claims/bank-256k[.]claim: missing claim.*docs_bank_claims: docs/claims/bank-cs1[.]claim: claim must carry profile = none, startup_tier = cart and evidence_tier = R.*docs_bank_claims: docs/claims/bank-512k[.]claim: claim must name a synthetic software model.*docs_bank_claims: docs/claims/bank-1mb-refusal[.]claim: hardware-accuracy claim without a negation"
+    "-DREGEX=^docs_bank_claims: docs/claims/bank-256k[.]claim: missing claim\ndocs_bank_claims: docs/claims/bank-cs1[.]claim: claim must carry profile = none, startup_tier = cart and evidence_tier = R\ndocs_bank_claims: docs/claims/bank-512k[.]claim: claim must name a synthetic software model\ndocs_bank_claims: docs/claims/bank-1mb-refusal[.]claim: hardware-accuracy claim without a negation: The model has hardware accuracy[.]\ndocs_bank_claims: docs/claims/bank-128k[.]claim: content_sha256 does not match the pinned fixture digest\nCMake Error at .*$"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS docs TIMEOUT 30)
 
