@@ -242,3 +242,104 @@ five-run equality and the per-stream comparator controls. No rate assertion
 runs in pull-request CI. Any optimisation must cite a measured bottleneck, and
 every CI cache or matrix change needs its own measurement; neither is part of
 this record.
+
+## Phase 17 new-path baseline (2026-12-19)
+
+This is a new, dated record for the Phase 17 host paths. It does not alter or
+re-run the historical baselines above and makes no cross-host or
+hardware-accuracy claim. It measures four workloads: the strict `.lnx` parser,
+the pinned cc65 shim loader, a synthetic cartridge-port read guest and the
+pinned EEPROM bit-bang guest.
+
+The benchmark target `lynx-path-benchmark` links `lynx_core_plain`, the
+uninstrumented twin that is compiled `-O2` with no ASan/UBSan in both presets.
+The target itself is never sanitized. The `check` and `release` numbers
+therefore differ only in the benchmark driver's own `CMAKE_BUILD_TYPE` flags
+(Debug driver vs Release driver over the same `-O2` core); they are not a
+sanitizer comparison, and both sets are uninstrumented. The benchmark asserts
+only five-run structural equality and that each fixed workload completed.
+
+### Workload identity
+
+| Item | Value |
+| --- | --- |
+| Tested source | `13da18e92ce613970ca45761190ad1dd1ffc2b7e` (the commit that adds the benchmark; this record changes documentation only) |
+| Build id | `git=13da18e92ce613970ca45761190ad1dd1ffc2b7e+dirty cc=AppleClang-21.0.0.21000101 sys=Darwin-arm64`; the `+dirty` reflects an unrelated pre-existing `AGENTS.md` worktree edit, not a benchmark-source change |
+| Host | macOS 26.6.2, Darwin 25.6.0, arm64; Apple M5 Pro |
+| Compiler | AppleClang 21.0.0.21000101 |
+| Clock | `CLOCK_MONOTONIC`, nanosecond report precision |
+| `.lnx` parser fixture | Synthetic 64 + 524,288-byte `.lnx`, page0 2048, vector 0xFE00, built in memory |
+| Shim loader fixture | `build/toolchain/shim-cart.lnx`, 594 bytes, SHA-256 `08e891ea9cbb96763f1aa6d9b647c081beb34142abc84406f2b84fbc16bdb891` |
+| Cartridge read guest | Synthetic 128 KiB `.lnx` with `AD B2 FC` (`LDA $FCB2`), `8D 00 04` (`STA $0400`) and `4C 00 FE` (`JMP $FE00`); 100,000-tick budget |
+| EEPROM guest fixture | `build/toolchain/eeprom/93c46-16.lnx`, 1,756 bytes, SHA-256 `6a7c6a80f1a7b765913d53fe58ca9de636bb36483ec4256e8558c3025d8ad1bf`; 2,000,000-tick budget |
+| Profiles and policies | `none`; `LEGACY_FLAT5` for the parser, shim and cart guest; `SUZY1` plus the additive UART feature for the EEPROM guest, because the pinned cc65 startup writes those registers |
+| Bounded guest work | Cartridge guest 100,000 master ticks; EEPROM guest 2,000,000 master ticks advanced in 1,000-tick A/V slices |
+
+The fixture SHA-256 values are copied from `fixtures/manifests/shim-cart.manifest`
+and `fixtures/manifests/eeprom-93c46-16.manifest`; the full check's manifest
+gate verifies the built files against those values. The benchmark reads only
+these pinned paths; a missing fixture is a named failure instructing the reader
+to run the check `shim-fixtures` step, never a skip.
+
+### Configuration matrix
+
+| Configuration | Driver build | Core | Instrumentation | How built |
+| --- | --- | --- | --- | --- |
+| `check` | Debug | `lynx_core_plain`, `-O2` | none | `cmake --preset check`, target `lynx-path-benchmark` |
+| `release` | Release | `lynx_core_plain`, `-O2` | none | `cmake --preset release`, target `lynx-path-benchmark` |
+
+### Equality result
+
+Each workload ran five fresh times.
+
+- The parser loaded the same 524,352-byte synthetic image five times. All five
+  runs produced equal `content_sha256`, `payload_sha256`, `object_len` and
+  `content_len`.
+- The shim loader loaded the same 594-byte pinned fixture five times. All five
+  runs produced equal `content_sha256`, `payload_sha256`, `object_len` and
+  `content_len`.
+- The cartridge guest ran the fixed 100,000-tick budget five times. One untimed
+  calibration run with the public trace ring counted the cartridge reads, and
+  all five timed runs matched that run's `lynx_state_digest`; the deterministic
+  workload therefore made the same reads in every timed run.
+- The EEPROM guest ran the fixed 2,000,000-tick budget five times through
+  `lynx_advance_av` (the A/V entry point drains the output the pinned cc65
+  startup produces). All five runs matched `lynx_state_digest`.
+
+No run was discarded and no rate was compared with a previous run.
+
+### Rates (median, minimum and maximum of five runs)
+
+| Measurement | Preset | Median | Minimum | Maximum | Unit |
+| --- | --- | ---: | ---: | ---: | --- |
+| `.lnx` parser | check | 101,618,604.651 | 81,840,486.967 | 116,367,509.986 | bytes/s |
+| `.lnx` parser | release | 129,214,391.325 | 100,972,848.064 | 129,693,791.738 | bytes/s |
+| `.lnx` parser | check | 193.798 | 156.079 | 221.926 | loads/s |
+| `.lnx` parser | release | 246.426 | 192.566 | 247.341 | loads/s |
+| Shim loader | check | 54,000,000.000 | 49,500,000.000 | 59,400,000.000 | bytes/s |
+| Shim loader | release | 54,000,000.000 | 54,000,000.000 | 59,400,000.000 | bytes/s |
+| Shim loader | check | 90,909.090 | 83,333.333 | 100,000.000 | loads/s |
+| Shim loader | release | 90,909.090 | 90,909.090 | 100,000.000 | loads/s |
+| Cartridge guest | check | 87,032,201.914 | 49,975,012.493 | 89,525,514.771 | ticks/s |
+| Cartridge guest | release | 85,034,013.605 | 38,986,354.775 | 89,928,057.553 | ticks/s |
+| Cartridge port | check | 1,582,245.430 | 908,545.727 | 1,627,573.858 | reads/s |
+| Cartridge port | release | 1,545,918.367 | 708,771.929 | 1,634,892.086 | reads/s |
+| EEPROM guest | check | 49,852,933.845 | 37,286,998.023 | 54,417,326.476 | ticks/s |
+| EEPROM guest | release | 50,022,510.129 | 48,460,177.848 | 54,832,076.764 | ticks/s |
+
+Each rate is the workload count divided by the summed host-clock interval
+around the public calls, reported in the same ticks-per-second and
+bytes-per-second units as the Phase 11 record. The parser and shim rates cover
+the loader call; the cartridge and EEPROM rates cover the bounded advance loop.
+The shim fixture is small enough that its interval quantizes to a few
+microseconds, so its loads/s and bytes/s values are correspondingly coarse. The
+ranges are the observed run-to-run variance on one shared host, not a
+controlled comparison; the check and release ranges overlap for every
+measurement. The benchmark prints one `name rate=<value> unit=<unit>` line per
+measurement plus the five per-run samples used for this table.
+
+No rate floor, ratio, timeout-derived threshold or comparison against a
+previous run exists in the tests. The benchmark asserts only five-run
+structural equality and that each fixed workload completed. No rate assertion
+runs in pull-request CI. Any optimisation must cite a measured bottleneck; no
+CI cache, concurrency or matrix change is part of this record.
