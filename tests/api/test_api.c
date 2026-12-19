@@ -1191,12 +1191,12 @@ static void case_map_matrix(void)
     static const uint16_t boundaries[] = {
         0xFBFFu, 0xFC00u, 0xFC2Fu, 0xFC30u, 0xFC3Fu, 0xFC40u, 0xFC6Fu, 0xFC70u,
         0xFC7Fu, 0xFCFFu, 0xFD00u, 0xFD1Fu, 0xFD20u,
-        0xFD3Fu, 0xFD40u, 0xFD50u, 0xFD7Fu, 0xFD80u, 0xFD81u, 0xFD82u, 0xFDFFu, 0xFE00u,
+        0xFD3Fu, 0xFD40u, 0xFD44u, 0xFD50u, 0xFD7Fu, 0xFD80u, 0xFD81u, 0xFD82u, 0xFDFFu, 0xFE00u,
         0xFFF7u, 0xFFF8u, 0xFFF9u, 0xFFFAu, 0xFFFFu
     };
     static const uint16_t window_writes[] = {
         0xFC00u, 0xFC2Fu, 0xFC30u, 0xFC3Fu, 0xFC40u, 0xFC6Fu, 0xFC70u,
-        0xFCFFu, 0xFD00u, 0xFD1Fu, 0xFD20u, 0xFD50u, 0xFD7Fu,
+        0xFCFFu, 0xFD00u, 0xFD1Fu, 0xFD20u, 0xFD44u, 0xFD50u, 0xFD7Fu,
         0xFD80u, 0xFD81u, 0xFD82u, 0xFDFFu, 0xFE00u, 0xFFF7u,
         0xFFF8u, 0xFFFAu, 0xFFFFu
     };
@@ -1832,6 +1832,16 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* Writes the MPAN latch ($FD44), reads it back through the guest bus into
+   $0300, then spins on the final JMP. */
+static const uint8_t mpan_program[] = {
+    0xA9u, 0xA5u,             /* LDA #$A5 */
+    0x8Du, 0x44u, 0xFDu,      /* STA $FD44: MPAN */
+    0xADu, 0x44u, 0xFDu,      /* LDA $FD44 */
+    0x8Du, 0x00u, 0x03u,      /* STA $0300 */
+    0x4Cu, 0x0Bu, 0x02u       /* JMP $020B */
+};
+
 static void case_lnx_shim_load(void)
 {
     const int failures_before = check_failures;
@@ -1897,6 +1907,16 @@ static void case_lnx_shim_load(void)
     for (size_t i = 0u; i < LYNX__SHIM_PLAINTEXT_LEN; i++) {
         CHECK_EQ_HEX(m->ram[0x0200u + i], lynx__shim_plaintext[i]);
     }
+
+    /* The MPAN latch ($FD44) accepts a guest write and returns it on a guest
+       read; the bus path is exercised end to end. */
+    CHECK_EQ_U64(load_bll_at(m, mpan_program, sizeof mpan_program, 0x0200u), LYNX_OK);
+    ADVANCE_EXPECT(m, 100u, 100u, LYNX_STOP_BUDGET);
+    CHECK_EQ_HEX(m->audio.mpan, 0xA5u);
+    CHECK_EQ_HEX(m->ram[0x0300u], 0xA5u);
+    uint8_t mpan_read = 0u;
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD44u, &mpan_read, 1u), LYNX_OK);
+    CHECK_EQ_HEX(mpan_read, 0xA5u);
 
 done:
     if (image != NULL) {
@@ -2094,22 +2114,47 @@ static void case_lnx_shim_snapshot(void)
     if (blob == NULL) {
         goto done;
     }
+    /* The audio record begins at payload offset 77948; MPAN is its byte 117.
+       A format-11 snapshot prefixes the payload with the 320-byte header. */
+    const size_t mpan_offset =
+        (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART + 77948u + 117u;
     size_t written = 0u;
     CHECK_EQ_U64(lynx_snapshot_save(m, blob, size, &written), LYNX_OK);
     CHECK_EQ_U64(written, size);
+    /* The reset MPAN is zero, so the byte a pre-MPAN consumer reads as reserved
+       zero stays zero. */
+    CHECK_EQ_U64(blob[mpan_offset], 0u);
 
-    /* The same shim image in a fresh instance accepts the snapshot and reaches
-       the same state digest. */
+    /* A $FD44 write is stored, not silently dropped, and the public read path
+       returns it. */
+    CHECK(lynx__audio_write(&m->audio, 0xFD44u, 0xA5u, 0u, NULL));
+    uint8_t mpan_read = 0u;
+    CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD44u, &mpan_read, 1u), LYNX_OK);
+    CHECK_EQ_HEX(mpan_read, 0xA5u);
+    CHECK_EQ_HEX(m->audio.mpan, 0xA5u);
+
+    CHECK_EQ_U64(lynx_snapshot_save(m, blob, size, &written), LYNX_OK);
+    CHECK_EQ_U64(written, size);
+    CHECK_EQ_HEX(blob[mpan_offset], 0xA5u);
+
+    /* The same shim image in a fresh instance accepts the snapshot, restores
+       the MPAN byte and reaches the same state digest. The digest includes the
+       audio record, so mutating the restored MPAN must move it. */
     lynx_machine *twin = init_in(lnx_storage_b, &cfg);
     CHECK(twin != NULL);
     if (twin != NULL) {
         CHECK_EQ_U64(lynx_load_lnx_shim(twin, image, image_len), LYNX_OK);
         CHECK_EQ_U64(lynx_snapshot_restore(twin, blob, size), LYNX_OK);
+        CHECK_EQ_HEX(twin->audio.mpan, 0xA5u);
         uint8_t digest_a[32];
         uint8_t digest_b[32];
         CHECK_EQ_U64(lynx_state_digest(m, digest_a), LYNX_OK);
         CHECK_EQ_U64(lynx_state_digest(twin, digest_b), LYNX_OK);
         CHECK(memcmp(digest_a, digest_b, sizeof digest_a) == 0);
+        twin->audio.mpan ^= 0xFFu;
+        uint8_t digest_mutated[32];
+        CHECK_EQ_U64(lynx_state_digest(twin, digest_mutated), LYNX_OK);
+        CHECK(memcmp(digest_a, digest_mutated, sizeof digest_a) != 0);
         lynx_machine_deinit(twin);
     }
 
