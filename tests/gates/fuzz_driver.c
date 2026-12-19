@@ -185,6 +185,56 @@ int main(void)
            fuzz_stats_apply, fuzz_stats_refused);
     return 0;
 }
+#elif defined(DRIVER_CART_EEPROM)
+extern unsigned long long fuzz_stats_apply;
+extern unsigned long long fuzz_stats_refused;
+
+static int fail(const char *what)
+{
+    fprintf(stderr, "fuzz_driver: %s\n", what);
+    return 1;
+}
+
+static int counted(const uint8_t *data, size_t size, const char *what)
+{
+    const unsigned long long before = fuzz_stats_apply + fuzz_stats_refused;
+
+    if (LLVMFuzzerTestOneInput(data, size) != 0) {
+        return fail(what);
+    }
+    if (fuzz_stats_apply + fuzz_stats_refused == before) {
+        return fail("no cart/EEPROM operation outcome was counted");
+    }
+    return 0;
+}
+
+int main(void)
+{
+    /* One input per operation and selector class: guest time with no EEPROM,
+       a no-device refusal, load/save on 93C46/66/86, their 8-bit
+       organizations, and snapshot round trips on device-bearing images. */
+    static const uint8_t operations[][2] = {
+        {0u, 0u}, {1u, 0u}, {1u, 1u}, {2u, 2u},
+        {3u, 3u}, {1u, 4u}, {2u, 5u}, {3u, 6u}
+    };
+    size_t index;
+
+    if (LLVMFuzzerTestOneInput(NULL, 0u) != 0) {
+        return fail("an empty input aborted");
+    }
+    for (index = 0u; index < sizeof operations / sizeof operations[0]; index++) {
+        if (counted(operations[index], 2u,
+                    "a cart/EEPROM operation aborted") != 0) {
+            return 1;
+        }
+    }
+    if (fuzz_stats_apply == 0u || fuzz_stats_refused == 0u) {
+        return fail("the fixed operation set did not reach both outcomes");
+    }
+    printf("cart_eeprom ok: %llu applied, %llu refused\n",
+           fuzz_stats_apply, fuzz_stats_refused);
+    return 0;
+}
 #else
 static int fail(const char *what)
 {

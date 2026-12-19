@@ -23,8 +23,8 @@ Builds the Clang fuzz preset and runs the selected libFuzzer harness for a
 bounded wall time over the untracked corpus in fuzz/corpus/.
 
   --seconds N     per-harness time limit in seconds (default 60)
-  --harness NAME  fuzz_load_bll, fuzz_snapshot_restore, fuzz_load_lnx or all
-                  (default all)
+  --harness NAME  fuzz_load_bll, fuzz_snapshot_restore, fuzz_load_lnx,
+                  fuzz_cart_eeprom or all (default all)
   --help          print this text and exit
 
 The corpus is project-authored and untracked; every crash artifact goes to
@@ -62,7 +62,7 @@ case "$seconds" in
   ''|*[!0-9]*) printf 'fuzz: --seconds must be a non-negative integer\n' >&2; exit 2 ;;
 esac
 case "$harness" in
-  all|fuzz_load_bll|fuzz_snapshot_restore|fuzz_load_lnx) : ;;
+  all|fuzz_load_bll|fuzz_snapshot_restore|fuzz_load_lnx|fuzz_cart_eeprom) : ;;
   *) printf 'fuzz: unknown harness: %s\n' "$harness" >&2; exit 2 ;;
 esac
 
@@ -71,7 +71,7 @@ corpus_root=fuzz/corpus
 artifact_root=fuzz/artifacts
 
 mkdir -p "$corpus_root/fuzz_load_bll" "$corpus_root/fuzz_snapshot_restore" \
-  "$corpus_root/fuzz_load_lnx" "$artifact_root"
+  "$corpus_root/fuzz_load_lnx" "$corpus_root/fuzz_cart_eeprom" "$artifact_root"
 
 # Appends $1 zero bytes to the file named $2, using octal escapes.
 write_zeros() {
@@ -118,6 +118,16 @@ if [ ! -f "$shim_seed" ]; then
   write_zeros 54 "$shim_seed"
   printf '\377\266\273\202\325\237\110\317\043\067\216\007\070\365\266\060\326\057\022\051\237\103\133\056\365\146\134\333\223\032\170\125\136\311\015\162\033\351\330\115\057\344\225\300\117\177\033\146\213\247\374\041' >>"$shim_seed"
   write_zeros 478 "$shim_seed"
+fi
+cart_guest_seed="$corpus_root/fuzz_cart_eeprom/guest.seed"
+if [ ! -f "$cart_guest_seed" ]; then
+  # Operation 0 (bounded guest time) with selector index 0 (no EEPROM).
+  printf '\000\000' >"$cart_guest_seed"
+fi
+cart_snapshot_seed="$corpus_root/fuzz_cart_eeprom/snapshot.seed"
+if [ ! -f "$cart_snapshot_seed" ]; then
+  # Operation 3 (snapshot round trip) with selector index 3 (93C86).
+  printf '\003\003' >"$cart_snapshot_seed"
 fi
 
 # LYNX_FUZZ_CC names a Clang when the default has no libFuzzer runtime.
@@ -178,6 +188,9 @@ if [ "$harness" = all ] || [ "$harness" = fuzz_snapshot_restore ]; then
 fi
 if [ "$harness" = all ] || [ "$harness" = fuzz_load_lnx ]; then
   run_one fuzz_load_lnx
+fi
+if [ "$harness" = all ] || [ "$harness" = fuzz_cart_eeprom ]; then
+  run_one fuzz_cart_eeprom
 fi
 
 printf 'fuzz: bounded run complete; artifacts (if any) are under %s/\n' "$artifact_root"

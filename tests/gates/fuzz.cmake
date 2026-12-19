@@ -54,3 +54,17 @@ lynx_add_test(NAME fuzz.lnx_smoke
     -DMODE=lnx
     -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
   LABELS fuzz TIMEOUT 60)
+
+# The cartridge/EEPROM harness: the driver seeds a valid .lnx, runs a bounded
+# guest budget, and drives the EEPROM key/load/save and snapshot round trip
+# across every accepted byte-60 selector class without an abort.
+lynx_add_test(NAME fuzz.cart_eeprom_smoke
+  COMMAND ${CMAKE_COMMAND}
+    -DROOT=${PROJECT_SOURCE_DIR}
+    -DCC=${CMAKE_C_COMPILER}
+    -DCORE_LIB=$<TARGET_FILE:lynx_core>
+    -DWORK=${LYNX_SCRATCH_DIR}/gates/fuzz-cart-eeprom
+    -DHARNESS=${PROJECT_SOURCE_DIR}/fuzz/fuzz_cart_eeprom.c
+    -DMODE=cart_eeprom
+    -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
+  LABELS fuzz TIMEOUT 60)
