@@ -19,3 +19,20 @@ lynx_add_test(NAME toolchain.eeprom_guest
     -DIMAGES=${PROJECT_SOURCE_DIR}/fixtures/eeprom/images.sha256
     -P ${PROJECT_SOURCE_DIR}/tests/cmake/toolchain_eeprom_guest.cmake
   LABELS toolchain TIMEOUT 60)
+lynx_add_test(NAME det.eeprom_transcript
+  COMMAND lynx-test-eeprom transcript
+    ${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx
+    ${PROJECT_SOURCE_DIR}/fixtures/eeprom/93c46-16-transcript.txt
+    ${PROJECT_SOURCE_DIR}/build/toolchain/eeprom
+  LABELS det TIMEOUT 300)
+lynx_add_test(NAME det.eeprom_transcript.self_test
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DBUILD_DIR=${PROJECT_BINARY_DIR}
+    -DTEST_BINARY=$<TARGET_FILE:lynx-test-eeprom>
+    -DC_COMPILER=${CMAKE_C_COMPILER}
+    -DTRANSCRIPT=${PROJECT_SOURCE_DIR}/fixtures/eeprom/93c46-16-transcript.txt
+    -DGUEST_DIR=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom
+    -DFAULT_IDS=one_access_per_edge,do_from_latch,ewen_strict,busy_ignored,key_ignores_config
+    -P ${PROJECT_SOURCE_DIR}/tests/eeprom/fault_controls.cmake
+  LABELS det TIMEOUT 600)

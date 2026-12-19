@@ -3,5 +3,5 @@ profile = none
 content_sha256 = aef298cb2ce5a8cbd417d5e9de0fd4cc24c74f3598532aa7b7e1d2ddba1ed663
 startup_tier = cart
 evidence_tier = R
-inventory_sha256 = cd12a05a23ff20ef19db209be57008c8bf7857928ee63152dabd617785d0dcc7
+inventory_sha256 = ec8d71f8c9ed34e1a63337dc75842409f2eeb583d70ddafd6d61e2c1bfc40a74
 evidence = api.cart_bank_fixture api.cart_bank_1mb api.lnx_shim_refusal

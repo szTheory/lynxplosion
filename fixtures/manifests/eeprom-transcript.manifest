@@ -1,0 +1,11 @@
+source = fixtures/eeprom/93c46-16-transcript.txt (project-authored)
+revision = in-repo
+recipe = derived from the guest's intended EWEN/WRITE/READ/ERASE/EWDS pin sequence and the datasheet Microwire command frame
+sha256 = eed1d9726affff444f2b4645ea30a678dea3fbeb9189e954c2cbfda8f25f4597
+licence = Apache-2.0 project source
+notices = project-authored; no third-party notice
+allowed_use = EEPROM transcript evidence only
+startup_tier = shim
+profile = none
+evidence_tier = R
+files = fixtures/eeprom/93c46-16-transcript.txt

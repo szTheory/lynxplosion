@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "bundle.h"
 #include "internal.h"
 #include "lynxplosion.h"
 #include "sha256.h"
@@ -108,6 +109,27 @@ static lynx_machine *init_machine(void *storage)
     lynx_config_default(&cfg);
     lynx_machine *m = NULL;
     CHECK_EQ_U64(lynx_machine_init(storage, sizeof(struct lynx_machine), &cfg, &m),
+                 LYNX_OK);
+    return m;
+}
+
+/* The pinned cc65 Lynx runtime writes the Suzy control registers, DISPCTL and
+   the UART SERCTL register, so a cartridge boot needs the UART feature and a
+   non-legacy timing policy. lynx_advance_av is also unavailable under
+   LEGACY_FLAT5, and the guest run drains A/V output each slice. The cart
+   counter and the EEPROM pin seam are independent of this configuration. */
+static lynx_machine *init_guest_machine(void *storage)
+{
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    lynx_machine_options options;
+    memset(&options, 0, sizeof options);
+    options.struct_size = (uint32_t)sizeof options;
+    options.flags = LYNX_MACHINE_UART;
+    lynx_machine *m = NULL;
+    CHECK_EQ_U64(lynx_machine_init_ex(storage, sizeof(struct lynx_machine), &cfg,
+                                      &options, &m),
                  LYNX_OK);
     return m;
 }
@@ -245,7 +267,7 @@ static uint64_t poll_ready(lynx_machine *m, uint64_t *tick, uint64_t busy_start)
 static uint64_t poll_busy(lynx_machine *m, uint64_t *tick)
 {
     CHECK_NAMED(m->eeprom.busy_until >= LYNX__EEPROM_BUSY_TICKS,
-                "eeprom.busy.set");
+                "eeprom.busy.window");
     const uint64_t busy_start = m->eeprom.busy_until - LYNX__EEPROM_BUSY_TICKS;
     return poll_ready(m, tick, busy_start);
 }
@@ -413,6 +435,344 @@ static void mutate_expect(lynx_machine *m, const unsigned char *src, size_t off,
                                        (size_t)LYNX__SNAPSHOT_CART_TOTAL),
                  want);
     CHECK_NAMED(memcmp(ref, m, sizeof *m) == 0, "eeprom.snapshot.refusal_identical");
+}
+
+/* ---- Bit-bang guest runner, independent pin decoder and transcript ------- */
+
+/* The pinned cc65 stage-2 loader plus twelve 128-access CS frames generate
+   about 232,000 records (measured), so the ring holds 524,288 (8 MiB). The
+   invariant the test asserts is unchanged: overwritten is zero and every
+   record is drained in order. */
+#define GUEST_TRACE_CAPACITY 524288u
+#define GUEST_BUDGET 2000000u
+#define TRANSCRIPT_MAX 4096u
+
+/* The caller-owned trace ring for one guest run. The instance never allocates
+   it; this file-scope array is disjoint from every machine buffer. */
+static _Alignas(max_align_t) lynx_trace_record guest_trace[GUEST_TRACE_CAPACITY];
+
+struct transcript_line {
+    uint8_t di;
+    char dout;
+};
+
+/* Loads one built guest .lnx through the shim loader. Returns NULL on a
+   refusal so the caller can assert its own named failure. */
+static lynx_machine *load_guest(lynx_machine *m, const char *path)
+{
+    uint8_t *bytes = NULL;
+    size_t len = 0u;
+    if (bundle_read_lnx(path, &bytes, &len) != 0) {
+        return NULL;
+    }
+    const lynx_status status = lynx_load_lnx_shim(m, bytes, len);
+    free(bytes);
+    return status == LYNX_OK ? m : NULL;
+}
+
+/* Advances one bounded AV slice, discarding the frame/PCM/event output. The
+   guest's cc65 startup writes Mikey registers, so a plain lynx_advance would
+   stop when the audio event ring fills; the AV entry point lets the host drain
+   it each slice. */
+static lynx_stop_reason advance_guest_av(lynx_machine *m, uint64_t budget,
+                                         uint64_t *consumed)
+{
+    static _Alignas(max_align_t) uint8_t pens[LYNX_FRAME_PENS_CAPACITY];
+    static _Alignas(max_align_t) uint8_t palettes[LYNX_FRAME_PALETTE_CAPACITY];
+    static _Alignas(max_align_t) uint64_t line_ticks[LYNX_FRAME_LINE_TICKS_CAPACITY];
+    static lynx_pcm_frame pcm[8];
+    static lynx_audio_event events[LYNX_AV_MIN_EVENT_CAPACITY];
+    lynx_av_buffers buffers;
+    lynx_av_result result;
+    memset(&buffers, 0, sizeof buffers);
+    buffers.struct_size = (uint32_t)sizeof buffers;
+    buffers.frame.struct_size = (uint32_t)sizeof buffers.frame;
+    buffers.frame.pens = pens;
+    buffers.frame.pens_capacity = sizeof pens;
+    buffers.frame.palettes = palettes;
+    buffers.frame.palettes_capacity = sizeof palettes;
+    buffers.frame.line_ticks = line_ticks;
+    buffers.frame.line_ticks_capacity =
+        sizeof line_ticks / sizeof line_ticks[0];
+    buffers.pcm = pcm;
+    buffers.pcm_capacity = sizeof pcm / sizeof pcm[0];
+    buffers.events = events;
+    buffers.event_capacity = sizeof events / sizeof events[0];
+    memset(&result, 0, sizeof result);
+    result.struct_size = (uint32_t)sizeof result;
+    *consumed = 0u;
+    if (lynx_advance_av(m, budget, &buffers, &result) != LYNX_OK) {
+        return LYNX_STOP_HALT;
+    }
+    *consumed = result.ticks_consumed;
+    return result.stop;
+}
+
+/* Advances in 1000-tick slices until the guest writes the $5A marker to $8000
+   or the budget is spent. Returns the consumed guest ticks. */
+static uint64_t run_guest_to_marker(lynx_machine *m, const char *marker_name)
+{
+    uint64_t ticks = 0u;
+    uint8_t marker = 0u;
+    while (ticks < GUEST_BUDGET) {
+        uint64_t consumed = 0u;
+        const lynx_stop_reason stop = advance_guest_av(m, 1000u, &consumed);
+        ticks += consumed;
+        CHECK_EQ_U64(lynx_read_memory(m, 0x8000u, &marker, 1u), LYNX_OK);
+        if (marker == 0x5A) {
+            break;
+        }
+        if (consumed == 0u && stop != LYNX_STOP_OUTPUT) {
+            break;
+        }
+    }
+    CHECK_NAMED(marker == 0x5A, marker_name);
+    return ticks;
+}
+
+/* Asserts the caller-owned ring kept every record and drains it. Returns a
+   malloc'd array (or NULL when empty/refused) and its count. */
+static lynx_trace_record *drain_guest_trace(lynx_machine *m, size_t *count)
+{
+    lynx_trace_state state;
+    *count = 0u;
+    CHECK_EQ_U64(lynx_trace_status(m, &state), LYNX_OK);
+    CHECK_NAMED(state.overwritten == 0u, "eeprom.transcript.ring");
+    CHECK_NAMED(state.total_written <= state.capacity, "eeprom.transcript.ring");
+    if (state.queued == 0u) {
+        return NULL;
+    }
+    lynx_trace_record *records =
+        malloc((size_t)state.queued * sizeof(lynx_trace_record));
+    if (records == NULL) {
+        CHECK_NAMED(0, "eeprom.transcript.ring");
+        return NULL;
+    }
+    CHECK_EQ_U64(lynx_trace_drain(m, records, (size_t)state.queued, count),
+                 LYNX_OK);
+    return records;
+}
+
+/* The independent decoder. It replays only the trace records and never calls
+   core/eeprom.c: CS is counter bit 7, CLK is bit 1, DI/DO is the IODAT latch
+   bit 4, and a $FD8B read supplies DO while IODIR bit 4 is an input. It emits
+   one line per CLK falling edge while CS is high. The line for an edge is held
+   until the next edge so a read-data bit can take its DO from the read that
+   follows the edge. */
+struct pin_decoder {
+    unsigned counter; /* 11-bit cart counter */
+    uint8_t sysctl1;
+    uint8_t iodir;
+    uint8_t iodat;
+    uint8_t prev_cs;
+    uint8_t prev_clk;
+    int have_prev;
+    unsigned frame_bit; /* falling edges since CS rose */
+    uint8_t opcode;
+    uint8_t is_read;
+    uint8_t is_write;
+    int pending_valid;
+    uint8_t pending_di;
+    char pending_dout;
+    int pending_wants_read;
+};
+
+static void transcript_emit(const struct pin_decoder *d,
+                            struct transcript_line *lines, size_t *count,
+                            size_t max)
+{
+    if (!d->pending_valid) {
+        return;
+    }
+    if (*count < max) {
+        lines[*count].di = d->pending_di;
+        lines[*count].dout = d->pending_dout;
+    }
+    (*count)++;
+}
+
+static void transcript_step(struct pin_decoder *d,
+                            const lynx_trace_record *record,
+                            unsigned addr_bits, struct transcript_line *lines,
+                            size_t *count, size_t max)
+{
+    if (record->kind == LYNX_TRACE_KIND_BUS_WRITE) {
+        if (record->addr == LYNX__CART_RCART0) {
+            d->counter = (d->counter + 1u) & 0x7FFu;
+        } else if (record->addr == LYNX__CART_SYSCTL1) {
+            if (((record->value ^ d->sysctl1) & 1u) != 0u) {
+                d->counter = 0u;
+            }
+            d->sysctl1 = record->value;
+        } else if (record->addr == LYNX__CART_IODIR) {
+            d->iodir = record->value;
+        } else if (record->addr == LYNX__CART_IODAT) {
+            d->iodat = record->value;
+        }
+    } else if (record->kind == LYNX_TRACE_KIND_BUS_READ) {
+        if (record->addr == LYNX__CART_IODAT && (d->iodir & 0x10u) == 0u) {
+            if (d->pending_valid && d->pending_wants_read) {
+                d->pending_dout =
+                    ((record->value >> 4) & 1u) != 0u ? '1' : '0';
+                d->pending_wants_read = 0;
+            }
+        }
+    }
+
+    const uint8_t cs = (uint8_t)((d->counter >> 7) & 1u);
+    const uint8_t clk = (uint8_t)((d->counter >> 1) & 1u);
+    if (d->have_prev) {
+        if (d->prev_cs != 0u && cs == 0u) {
+            transcript_emit(d, lines, count, max);
+            d->pending_valid = 0;
+            d->frame_bit = 0u;
+            d->opcode = 0u;
+            d->is_read = 0u;
+            d->is_write = 0u;
+        } else if (d->prev_cs != 0u && cs != 0u && d->prev_clk != 0u &&
+                   clk == 0u) {
+            transcript_emit(d, lines, count, max);
+            const uint8_t di = (uint8_t)((d->iodat >> 4) & 1u);
+            const unsigned command_len = 3u + addr_bits;
+            if (d->frame_bit == 0u) {
+                /* start bit */
+            } else if (d->frame_bit == 1u) {
+                d->opcode = (uint8_t)(di << 1);
+            } else if (d->frame_bit == 2u) {
+                d->opcode |= di;
+                d->is_read = (uint8_t)(d->opcode == 2u);
+                d->is_write = (uint8_t)(d->opcode == 1u);
+            }
+            d->pending_valid = 1;
+            d->pending_di = di;
+            d->pending_dout = 'x';
+            d->pending_wants_read =
+                (int)(d->frame_bit >= command_len && d->is_read != 0u);
+            d->frame_bit++;
+        }
+    }
+    d->prev_cs = cs;
+    d->prev_clk = clk;
+    d->have_prev = 1;
+}
+
+/* Parses one "<di> <do>" line per non-comment, non-blank transcript line. */
+static int transcript_load(const char *path, struct transcript_line *lines,
+                           size_t max, size_t *count)
+{
+    FILE *file = fopen(path, "r");
+    char line[128];
+    *count = 0u;
+    if (file == NULL) {
+        return -1;
+    }
+    while (fgets(line, sizeof line, file) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0u && (line[len - 1u] == '\n' || line[len - 1u] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0u || line[0] == '#') {
+            continue;
+        }
+        if (len != 3u || (line[0] != '0' && line[0] != '1') || line[1] != ' ' ||
+            (line[2] != '0' && line[2] != '1' && line[2] != 'x')) {
+            fclose(file);
+            return -1;
+        }
+        if (*count >= max) {
+            fclose(file);
+            return -1;
+        }
+        lines[*count].di = (uint8_t)(line[0] - '0');
+        lines[*count].dout = line[2];
+        (*count)++;
+    }
+    fclose(file);
+    return 0;
+}
+
+/* Compares line for line and fails at eeprom.transcript.edge on the first
+   differing or missing line. */
+static void transcript_compare(const struct transcript_line *got,
+                               size_t got_count,
+                               const struct transcript_line *want,
+                               size_t want_count)
+{
+    const size_t common = got_count < want_count ? got_count : want_count;
+    size_t bad = common;
+    for (size_t i = 0u; i < common; i++) {
+        if (got[i].di != want[i].di || got[i].dout != want[i].dout) {
+            bad = i;
+            break;
+        }
+    }
+    if (bad != common || got_count != want_count) {
+        fprintf(stderr, "eeprom transcript: first difference at line %zu\n",
+                bad);
+        CHECK_NAMED(0, "eeprom.transcript.edge");
+    }
+}
+
+/* The guest stores its four read results at $0400 (little-endian words for the
+   16-bit organization, one byte each for the 8-bit one). */
+static void assert_guest_results(lynx_machine *m, uint8_t config)
+{
+    uint8_t result[8] = {0};
+    CHECK_EQ_U64(lynx_read_memory(m, 0x0400u, result, sizeof result), LYNX_OK);
+    if (lynx__eeprom_data_bits(config) == 8u) {
+        CHECK_NAMED(result[0] == 0x34u && result[1] == 0xFFu &&
+                        result[2] == 0x00u && result[3] == 0x5Au,
+                    "eeprom.readback");
+    } else {
+        CHECK_NAMED(result[0] == 0x34u && result[1] == 0x12u &&
+                        result[2] == 0xFFu && result[3] == 0xFFu &&
+                        result[4] == 0x00u && result[5] == 0x00u &&
+                        result[6] == 0x5Au && result[7] == 0x5Au,
+                    "eeprom.readback");
+    }
+}
+
+/* The final save image: unit 0 written, unit 1 erased, unit 2 ignored after
+   EWDS and unit 3 written after EWEN, with a zero tail. The primary 93C46
+   16-bit word-0 assertion carries its own name. */
+static void assert_guest_save(const lynx_machine *m, uint8_t config,
+                              int primary)
+{
+    static const uint8_t expect8[4] = {0x34u, 0xFFu, 0x00u, 0x5Au};
+    static const uint8_t expect16[8] = {0x34u, 0x12u, 0xFFu, 0xFFu,
+                                        0x00u, 0x00u, 0x5Au, 0x5Au};
+    uint8_t key[32];
+    const uint32_t size = lynx__eeprom_data_size(config);
+    if (size == 0u) {
+        CHECK_NAMED(0, "eeprom.save.data");
+        return;
+    }
+    uint8_t *out = malloc((size_t)size);
+    if (out == NULL) {
+        CHECK_NAMED(0, "eeprom.save.data");
+        return;
+    }
+    CHECK_EQ_U64(lynx_eeprom_key(m, key), LYNX_OK);
+    CHECK_EQ_U64(lynx_eeprom_save(m, key, out, (size_t)size), LYNX_OK);
+    if (lynx__eeprom_data_bits(config) == 8u) {
+        for (size_t i = 0u; i < sizeof expect8; i++) {
+            CHECK_EQ_HEX(out[i], expect8[i]);
+        }
+        for (size_t i = sizeof expect8; i < size; i++) {
+            CHECK_EQ_U64(out[i], 0u);
+        }
+        CHECK_NAMED(out[0] == 0x34u, "eeprom.save.data");
+    } else {
+        for (size_t i = 0u; i < sizeof expect16; i++) {
+            CHECK_EQ_HEX(out[i], expect16[i]);
+        }
+        for (size_t i = sizeof expect16; i < size; i++) {
+            CHECK_EQ_U64(out[i], 0u);
+        }
+        CHECK_NAMED(out[0] == 0x34u && out[1] == 0x12u,
+                    primary ? "eeprom.save.word0" : "eeprom.save.data");
+    }
+    free(out);
 }
 
 /* ---- Cases --------------------------------------------------------------- */
@@ -1186,7 +1546,104 @@ static void case_snapshot_refusal(void)
     }
 }
 
+/* The independent transcript control: the 93C46 16-bit guest runs with the
+   trace ring armed, the decoded pin waveform is compared line for line with the
+   committed datasheet-derived transcript, and all six device/organization
+   variants are checked for their RAM readback and final save image. */
+static void case_transcript(int argc, char **argv)
+{
+    static const char *names[6] = {
+        "93c46-16", "93c66-16", "93c86-16", "93c46-8", "93c66-8", "93c86-8",
+    };
+    static const uint8_t configs[6] = {
+        LYNX__EEPROM_93C46, LYNX__EEPROM_93C66, LYNX__EEPROM_93C86,
+        0x81u,              0x83u,              0x85u,
+    };
+    if (argc != 5) {
+        fprintf(stderr,
+                "usage: lynx-test-eeprom transcript <lnx> <transcript> "
+                "<guest-dir>\n");
+        check_failures++;
+        return;
+    }
+
+    /* The committed transcript is the 93C46 16-bit variant. */
+    lynx_machine *m = init_guest_machine(eeprom_storage);
+    if (m == NULL) {
+        return;
+    }
+    if (load_guest(m, argv[2]) == NULL) {
+        CHECK_NAMED(0, "eeprom.transcript.load");
+        return;
+    }
+    CHECK_EQ_U64(lynx_trace_configure(m, guest_trace, GUEST_TRACE_CAPACITY),
+                 LYNX_OK);
+    const uint64_t ticks = run_guest_to_marker(m, "eeprom.transcript.marker");
+    CHECK_NAMED(ticks >= LYNX__EEPROM_BUSY_TICKS, "eeprom.busy.window");
+
+    size_t count = 0u;
+    lynx_trace_record *records = drain_guest_trace(m, &count);
+    struct transcript_line *got = calloc(TRANSCRIPT_MAX, sizeof *got);
+    struct transcript_line *want = calloc(TRANSCRIPT_MAX, sizeof *want);
+    if (records != NULL && got != NULL && want != NULL) {
+        struct pin_decoder decoder;
+        size_t got_count = 0u;
+        size_t want_count = 0u;
+        memset(&decoder, 0, sizeof decoder);
+        for (size_t i = 0u; i < count; i++) {
+            transcript_step(&decoder, &records[i], 6u, got, &got_count,
+                            TRANSCRIPT_MAX);
+        }
+        transcript_emit(&decoder, got, &got_count, TRANSCRIPT_MAX);
+        if (transcript_load(argv[3], want, TRANSCRIPT_MAX, &want_count) != 0) {
+            CHECK_NAMED(0, "eeprom.transcript.file");
+        } else {
+            transcript_compare(got, got_count, want, want_count);
+        }
+    }
+    free(records);
+    free(got);
+    free(want);
+
+    /* The readback and save assertions follow the transcript comparison, so a
+       DO-path mutant fails at eeprom.transcript.edge first. */
+    assert_guest_results(m, LYNX__EEPROM_93C46);
+    assert_guest_save(m, LYNX__EEPROM_93C46, 1);
+
+    /* The other five device/organization variants run the same sequence. */
+    for (size_t v = 1u; v < 6u; v++) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/%s.lnx", argv[4], names[v]);
+        lynx_machine *mv = init_guest_machine(eeprom_storage);
+        if (mv == NULL) {
+            return;
+        }
+        if (load_guest(mv, path) == NULL) {
+            CHECK_NAMED(0, "eeprom.transcript.load");
+            continue;
+        }
+        CHECK_EQ_U64(
+            lynx_trace_configure(mv, guest_trace, GUEST_TRACE_CAPACITY),
+            LYNX_OK);
+        run_guest_to_marker(mv, "eeprom.transcript.marker");
+        size_t other_count = 0u;
+        lynx_trace_record *other = drain_guest_trace(mv, &other_count);
+        free(other);
+        assert_guest_results(mv, configs[v]);
+        assert_guest_save(mv, configs[v], 0);
+    }
+}
+
 /* ---- Dispatch ------------------------------------------------------------ */
+
+struct eeprom_arg_case {
+    const char *name;
+    void (*run)(int argc, char **argv);
+};
+
+static const struct eeprom_arg_case arg_cases[] = {
+    {"transcript", case_transcript},
+};
 
 struct eeprom_case {
     const char *name;
@@ -1204,9 +1661,15 @@ static const struct eeprom_case cases[] = {
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
+    if (argc < 2) {
         fprintf(stderr, "usage: lynx-test-eeprom <case>\n");
         return 2;
+    }
+    for (size_t i = 0; i < sizeof arg_cases / sizeof arg_cases[0]; i++) {
+        if (strcmp(argv[1], arg_cases[i].name) == 0) {
+            arg_cases[i].run(argc, argv);
+            CHECK_DONE();
+        }
     }
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         if (strcmp(argv[1], cases[i].name) == 0) {
