@@ -463,17 +463,21 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
         return LYNX_ERR_LNX_PAGE;
     }
     const size_t data_len = len - 64u;
-    const uint32_t capacity = page0 * 256u;
-    if (data_len > (size_t)capacity) {
+    const uint32_t capacity0 = page0 * 256u;
+    const uint32_t capacity1 = page1 * 256u;
+    if (data_len > (size_t)(capacity0 + capacity1)) {
         return LYNX_ERR_LNX_SIZE;
     }
+    const uint32_t bank0_len = data_len <= capacity0 ? (uint32_t)data_len : capacity0;
+    const uint32_t bank1_len = (uint32_t)data_len - bank0_len;
 
     /* A zero cart reset vector would start the CPU at 0 with no program. The
        pinned cc65 .lnx supplies no reset vector, so a vector that lies beyond
-       the supplied bytes reads as zero and is refused. The check runs before
-       hashing and before lynx__power_on, so a refusal leaves the whole
+       the supplied bytes reads as zero and is refused. The vector stays at the
+       top of bank 0 (capacity0), so a banked image still boots. The check runs
+       before hashing and before lynx__power_on, so a refusal leaves the whole
        instance byte-identical. */
-    const size_t vector_offset = 64u + (size_t)capacity - 4u;
+    const size_t vector_offset = 64u + (size_t)capacity0 - 4u;
     const uint8_t entry_lo = (len > vector_offset) ? bytes[vector_offset] : 0u;
     const uint8_t entry_hi =
         (len > vector_offset + 1u) ? bytes[vector_offset + 1u] : 0u;
@@ -489,32 +493,39 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
 
     /* The normalized payload is the canonical LNX1 descriptor: the tag, the
        declared bank0 capacity, the actual bank0 data length, the actual bank1
-       data length (zero while banking is deferred), then the bank0 bytes.
+       data length, then the bank0 bytes and, when present, the bank1 bytes.
        Magic, version, name, manufacturer, rotation and spare are excluded. */
     uint8_t descriptor[16];
     descriptor[0] = 'L';
     descriptor[1] = 'N';
     descriptor[2] = 'X';
     descriptor[3] = '1';
-    put_be32(descriptor + 4u, capacity);
-    put_be32(descriptor + 8u, (uint32_t)data_len);
-    put_be32(descriptor + 12u, 0u);
+    put_be32(descriptor + 4u, capacity0);
+    put_be32(descriptor + 8u, bank0_len);
+    put_be32(descriptor + 12u, bank1_len);
     uint8_t payload_sha256[32];
     lynx__sha256 payload_hash;
     lynx__sha256_init(&payload_hash);
     lynx__sha256_update(&payload_hash, descriptor, sizeof descriptor);
-    lynx__sha256_update(&payload_hash, bytes + 64u, data_len);
+    lynx__sha256_update(&payload_hash, bytes + 64u, bank0_len);
+    if (bank1_len != 0u) {
+        lynx__sha256_update(&payload_hash, bytes + 64u + capacity0, bank1_len);
+    }
     lynx__sha256_final(&payload_hash, payload_sha256);
 
     lynx__power_on(m);
     memcpy(m->cart_image, bytes + 64u, data_len);
     m->cart.present = 1u;
     m->cart.block_size = page0;
-    m->cart.capacity = capacity;
+    m->cart.capacity = capacity0;
     m->cart.data_len = (uint32_t)data_len;
+    m->cart.block_size1 = page1;
+    m->cart.capacity1 = capacity1;
+    m->cart.data_len1 = bank1_len;
     m->has_content = 1u;
     /* The cartridge image is not RAM-resident, so content_addr is zero and
-       content_len is the bank0 data length. */
+       content_len is the total supplied cartridge data length; bank 1 follows
+       bank 0 at capacity0. */
     m->content_addr = 0u;
     m->content_len = (uint32_t)data_len;
     m->content_format = LYNX_CONTENT_LNX;
@@ -522,8 +533,8 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len)
     m->object_len = (uint32_t)len;
     memcpy(m->content_sha256, image_sha256, sizeof m->content_sha256);
     memcpy(m->payload_sha256, payload_sha256, sizeof m->payload_sha256);
-    const uint32_t vector = (uint32_t)m->cart_image[capacity - 4u] |
-                            ((uint32_t)m->cart_image[capacity - 3u] << 8);
+    const uint32_t vector = (uint32_t)m->cart_image[capacity0 - 4u] |
+                            ((uint32_t)m->cart_image[capacity0 - 3u] << 8);
     m->entry_addr = vector;
     lynx__cpu_start_at(&m->cpu, lynx__cpu_table(m->cpu.profile), (uint16_t)vector);
     return LYNX_OK;
@@ -566,10 +577,13 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
         return LYNX_ERR_LNX_PAGE;
     }
     const size_t data_len = len - 64u;
-    const uint32_t capacity = page0 * 256u;
-    if (data_len > (size_t)capacity) {
+    const uint32_t capacity0 = page0 * 256u;
+    const uint32_t capacity1 = page1 * 256u;
+    if (data_len > (size_t)(capacity0 + capacity1)) {
         return LYNX_ERR_LNX_SIZE;
     }
+    const uint32_t bank0_len = data_len <= capacity0 ? (uint32_t)data_len : capacity0;
+    const uint32_t bank1_len = (uint32_t)data_len - bank0_len;
 
     /* The pinned stage-1 signature is the first 52 data bytes. A truncated
        region is a signature refusal, not a size refusal: the container is well
@@ -579,10 +593,10 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
         return LYNX_ERR_LNX_STAGE1;
     }
 
-    /* The shim owns the top 512 bytes of the declared capacity. Refuse when
-       the supplied data still holds cartridge bytes there; a byte beyond
-       data_len reads as the zero-filled tail, so it is free. */
-    const size_t window_start = (size_t)capacity - LYNX__CART_ROM_WINDOW;
+    /* The shim owns the top 512 bytes of bank 0 (capacity0). Refuse when the
+       supplied data still holds cartridge bytes there; a byte beyond data_len
+       reads as the zero-filled tail, so it is free. */
+    const size_t window_start = (size_t)capacity0 - LYNX__CART_ROM_WINDOW;
     for (size_t i = 0u; i < LYNX__CART_ROM_WINDOW; i++) {
         const size_t index = window_start + i;
         if (index < data_len && bytes[64u + index] != 0u) {
@@ -601,24 +615,30 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
     descriptor[1] = 'N';
     descriptor[2] = 'X';
     descriptor[3] = '1';
-    put_be32(descriptor + 4u, capacity);
-    put_be32(descriptor + 8u, (uint32_t)data_len);
-    put_be32(descriptor + 12u, 0u);
+    put_be32(descriptor + 4u, capacity0);
+    put_be32(descriptor + 8u, bank0_len);
+    put_be32(descriptor + 12u, bank1_len);
     uint8_t payload_sha256[32];
     lynx__sha256 payload_hash;
     lynx__sha256_init(&payload_hash);
     lynx__sha256_update(&payload_hash, descriptor, sizeof descriptor);
-    lynx__sha256_update(&payload_hash, bytes + 64u, data_len);
+    lynx__sha256_update(&payload_hash, bytes + 64u, bank0_len);
+    if (bank1_len != 0u) {
+        lynx__sha256_update(&payload_hash, bytes + 64u + capacity0, bank1_len);
+    }
     lynx__sha256_final(&payload_hash, payload_sha256);
 
     lynx__power_on(m);
     memcpy(m->cart_image, bytes + 64u, data_len);
-    memcpy(m->cart_image + capacity - LYNX__CART_ROM_WINDOW, lynx__shim_image,
+    memcpy(m->cart_image + capacity0 - LYNX__CART_ROM_WINDOW, lynx__shim_image,
            LYNX__CART_ROM_WINDOW);
     m->cart.present = 1u;
     m->cart.block_size = page0;
-    m->cart.capacity = capacity;
+    m->cart.capacity = capacity0;
     m->cart.data_len = (uint32_t)data_len;
+    m->cart.block_size1 = page1;
+    m->cart.capacity1 = capacity1;
+    m->cart.data_len1 = bank1_len;
     m->has_content = 1u;
     m->content_addr = 0u;
     m->content_len = (uint32_t)data_len;

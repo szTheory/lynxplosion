@@ -915,33 +915,40 @@ static void make_lnx_header(uint8_t *image, uint16_t page0, uint16_t page1,
 
 /* SHA-256 of the canonical LNX1 normalized descriptor for a well-formed image:
    tag, big-endian declared bank0 capacity, big-endian actual bank0 data
-   length, big-endian bank1 data length (zero), then the bank0 data bytes. */
+   length, big-endian actual bank1 data length, then the bank0 data bytes and,
+   when present, the bank1 data bytes (whose base is capacity0). For a
+   bank-0-only image this is byte-identical to the Phase 13 helper. */
 static void lnx_descriptor_sha256(const uint8_t *image, size_t len, uint8_t out[32])
 {
     const uint32_t page0 = (uint32_t)image[4] | ((uint32_t)image[5] << 8);
-    const uint32_t capacity = page0 * 256u;
+    const uint32_t capacity0 = page0 * 256u;
     const uint32_t data_len = (uint32_t)(len - 64u);
+    const uint32_t bank0_len = data_len <= capacity0 ? data_len : capacity0;
+    const uint32_t bank1_len = data_len - bank0_len;
     uint8_t descriptor[16];
     descriptor[0] = 'L';
     descriptor[1] = 'N';
     descriptor[2] = 'X';
     descriptor[3] = '1';
-    descriptor[4] = (uint8_t)(capacity >> 24);
-    descriptor[5] = (uint8_t)(capacity >> 16);
-    descriptor[6] = (uint8_t)(capacity >> 8);
-    descriptor[7] = (uint8_t)capacity;
-    descriptor[8] = (uint8_t)(data_len >> 24);
-    descriptor[9] = (uint8_t)(data_len >> 16);
-    descriptor[10] = (uint8_t)(data_len >> 8);
-    descriptor[11] = (uint8_t)data_len;
-    descriptor[12] = 0u;
-    descriptor[13] = 0u;
-    descriptor[14] = 0u;
-    descriptor[15] = 0u;
+    descriptor[4] = (uint8_t)(capacity0 >> 24);
+    descriptor[5] = (uint8_t)(capacity0 >> 16);
+    descriptor[6] = (uint8_t)(capacity0 >> 8);
+    descriptor[7] = (uint8_t)capacity0;
+    descriptor[8] = (uint8_t)(bank0_len >> 24);
+    descriptor[9] = (uint8_t)(bank0_len >> 16);
+    descriptor[10] = (uint8_t)(bank0_len >> 8);
+    descriptor[11] = (uint8_t)bank0_len;
+    descriptor[12] = (uint8_t)(bank1_len >> 24);
+    descriptor[13] = (uint8_t)(bank1_len >> 16);
+    descriptor[14] = (uint8_t)(bank1_len >> 8);
+    descriptor[15] = (uint8_t)bank1_len;
     lynx__sha256 hash;
     lynx__sha256_init(&hash);
     lynx__sha256_update(&hash, descriptor, sizeof descriptor);
-    lynx__sha256_update(&hash, image + 64u, data_len);
+    lynx__sha256_update(&hash, image + 64u, bank0_len);
+    if (bank1_len != 0u) {
+        lynx__sha256_update(&hash, image + 64u + capacity0, bank1_len);
+    }
     lynx__sha256_final(&hash, out);
 }
 
@@ -973,6 +980,30 @@ static uint8_t *make_padded_lnx(uint16_t page0, uint16_t page1, uint8_t fill)
     return image;
 }
 
+/* Builds a full-capacity banked .lnx: the 64-byte header, bank 0 filled with
+   fill0 and bank 1 filled with fill1, a JMP $FE00 stub at the start of the
+   top-512 window of bank 0 and the 0xFE00 vector at capacity0-4. Bank 1
+   follows bank 0 at capacity0. Returns NULL on allocation failure. */
+static uint8_t *make_banked_lnx(uint16_t page0, uint16_t page1, uint8_t fill0,
+                                uint8_t fill1)
+{
+    const size_t capacity0 = (size_t)page0 * 256u;
+    const size_t capacity1 = (size_t)page1 * 256u;
+    uint8_t *image = calloc(64u + capacity0 + capacity1, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, page0, page1, 1u);
+    memset(image + 64u, fill0, capacity0);
+    memset(image + 64u + capacity0, fill1, capacity1);
+    image[64u + capacity0 - LYNX__CART_ROM_WINDOW] = 0x4Cu;     /* JMP $FE00 */
+    image[64u + capacity0 - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+    image[64u + capacity0 - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+    image[64u + capacity0 - 4u] = 0x00u;                        /* vector 0xFE00 */
+    image[64u + capacity0 - 3u] = 0xFEu;
+    return image;
+}
+
 /* The pinned 52-byte cc65 stage-1 signature, repeated here so the tests do not
    merely read back the table they are meant to pin. */
 static const uint8_t shim_pinned_signature[LYNX__SHIM_SIGNATURE_LEN] = {
@@ -999,6 +1030,24 @@ static uint8_t *make_shim_lnx(void)
     }
     make_lnx_header(image, 1024u, 0u, 1u);
     memcpy(image + 64u, shim_pinned_signature, LYNX__SHIM_SIGNATURE_LEN);
+    return image;
+}
+
+/* Builds a banked pinned-cc65 image: page0 = page1 = 512, the first 52 data
+   bytes equal to the pinned stage-1 signature, the top 512 bytes of bank 0 all
+   zero (a free shim window, including the vector), and bank 1 filled with
+   0x5A. Returns NULL on allocation failure. */
+static uint8_t *make_banked_shim_lnx(void)
+{
+    const size_t capacity0 = 512u * 256u;
+    const size_t capacity1 = 512u * 256u;
+    uint8_t *image = calloc(64u + capacity0 + capacity1, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, 512u, 512u, 1u);
+    memcpy(image + 64u, shim_pinned_signature, LYNX__SHIM_SIGNATURE_LEN);
+    memset(image + 64u + capacity0, 0x5Au, capacity1);
     return image;
 }
 
@@ -1388,9 +1437,9 @@ static void case_lnx_load(void)
         free(too_big);
     }
 
-    /* A valid nonzero bank1 block size is accepted on a full-capacity image;
-       banking stays deferred and the normalized descriptor carries bank1 data
-       length 0. */
+    /* A valid nonzero bank1 block size with no bank-1 bytes loads as a padded
+       image; the normalized descriptor carries bank1 data length 0, so its
+       digest is unchanged from Phase 13. */
     uint8_t *banked = make_padded_lnx(512u, 512u, 0x5Au);
     CHECK(banked != NULL);
     if (banked != NULL) {
@@ -1400,6 +1449,41 @@ static void case_lnx_load(void)
         CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
         CHECK(memcmp(id.payload_sha256, want_banked, 32u) == 0);
         free(banked);
+    }
+
+    /* A full banked image: page0 = page1 = 512, 262144 supplied bytes split
+       into two 131072-byte banks. The descriptor carries the actual bank1
+       length and hashes bank 0 then bank 1. */
+    uint8_t *banked_image = make_banked_lnx(512u, 512u, 0x11u, 0x22u);
+    CHECK(banked_image != NULL);
+    if (banked_image != NULL) {
+        const size_t banked_len = 64u + 262144u;
+        uint8_t want_payload[32];
+        lnx_descriptor_sha256(banked_image, banked_len, want_payload);
+        CHECK_EQ_U64(lynx_load_lnx(m, banked_image, banked_len), LYNX_OK);
+        CHECK_EQ_U64(m->cart.capacity, 131072u);
+        CHECK_EQ_U64(m->cart.capacity1, 131072u);
+        CHECK_EQ_U64(m->cart.block_size1, 512u);
+        CHECK_EQ_U64(m->cart.data_len, 262144u);
+        CHECK_EQ_U64(m->cart.data_len1, 131072u);
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK_EQ_U64(id.content_len, 262144u);
+        CHECK_EQ_U64(id.entry_addr, 0xFE00u);
+        CHECK(memcmp(id.payload_sha256, want_payload, 32u) == 0);
+        /* A bank-1 data byte change moves the payload digest; a cosmetic
+           header change does not. */
+        uint8_t banked_before[32];
+        memcpy(banked_before, id.payload_sha256, sizeof banked_before);
+        banked_image[64u + 131072u] ^= 0xFFu;
+        CHECK_EQ_U64(lynx_load_lnx(m, banked_image, banked_len), LYNX_OK);
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK(memcmp(id.payload_sha256, banked_before, 32u) != 0);
+        banked_image[64u + 131072u] ^= 0xFFu;
+        banked_image[10u] ^= 0xFFu;
+        CHECK_EQ_U64(lynx_load_lnx(m, banked_image, banked_len), LYNX_OK);
+        CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+        CHECK(memcmp(id.payload_sha256, banked_before, 32u) == 0);
+        free(banked_image);
     }
 
 done:
@@ -1577,8 +1661,9 @@ static void case_lnx_load_refusal(void)
         free(full);
     }
 
-    /* A valid nonzero bank1 block size loads as a padded image; the normalized
-       descriptor still carries bank1 data length 0. */
+    /* A valid nonzero bank1 block size with no bank-1 bytes loads as a padded
+       image; the descriptor carries bank1 data length 0, so its digest is
+       unchanged from Phase 13. */
     uint8_t *banked = make_padded_lnx(1024u, 1024u, 0x77u);
     CHECK(banked != NULL);
     if (banked != NULL) {
@@ -1921,6 +2006,30 @@ static void case_lnx_shim_load(void)
     uint8_t mpan_read = 0u;
     CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFD44u, &mpan_read, 1u), LYNX_OK);
     CHECK_EQ_HEX(mpan_read, 0xA5u);
+
+    /* A banked pinned-cc65 image (page0 = page1 = 512) loads through the shim
+       loader with the same bank split and descriptor semantics as the plain
+       loader; the shim is installed at the top of bank 0 (capacity0). */
+    uint8_t *banked_shim = make_banked_shim_lnx();
+    CHECK(banked_shim != NULL);
+    if (banked_shim != NULL) {
+        const size_t banked_len = 64u + 262144u;
+        uint8_t want_banked_payload[32];
+        lnx_descriptor_sha256(banked_shim, banked_len, want_banked_payload);
+        CHECK_EQ_U64(lynx_load_lnx_shim(m, banked_shim, banked_len), LYNX_OK);
+        free(banked_shim);
+        banked_shim = NULL;
+        lynx_identity banked_id;
+        CHECK_EQ_U64(lynx_get_identity(m, &banked_id), LYNX_OK);
+        CHECK_EQ_U64(m->cart.capacity, 131072u);
+        CHECK_EQ_U64(m->cart.capacity1, 131072u);
+        CHECK_EQ_U64(m->cart.data_len1, 131072u);
+        CHECK_EQ_U64(banked_id.content_len, 262144u);
+        CHECK_EQ_U64(banked_id.entry_addr, LYNX__SHIM_ENTRY);
+        CHECK(memcmp(m->cart_image + m->cart.capacity - LYNX__CART_ROM_WINDOW,
+                     lynx__shim_image, LYNX__CART_ROM_WINDOW) == 0);
+        CHECK(memcmp(banked_id.payload_sha256, want_banked_payload, 32u) == 0);
+    }
 
 done:
     if (image != NULL) {

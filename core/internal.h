@@ -181,12 +181,19 @@ _Static_assert(LYNX__CART_COUNTER_MASK == 0x7FFu, "cart offset counter is 11 bit
 /* Cartridge device state. The load/reset path is Plan 13-01, the Mikey I/O
    and MAPCTL overlay are Plan 13-02, and the Suzy-space data port, cost and
    hold are Plan 13-03. The snapshot record and the EEPROM region arrive in
-   Plan 13-04. */
+   Plan 13-04. Phase 15 adds the bank split: capacity and data_len are the
+   bank 0 capacity and the total supplied data length, while block_size1,
+   capacity1 and data_len1 are the bank 1 block size, capacity and actual
+   supplied length. These are load-time identity in the C struct, never cart
+   record fields. */
 typedef struct lynx__cart_state {
     uint8_t present;
     uint32_t block_size;
-    uint32_t capacity;
-    uint32_t data_len;
+    uint32_t capacity;      /* bank 0 capacity: block_size * 256 */
+    uint32_t data_len;      /* total supplied data length: bank 0 then bank 1 */
+    uint32_t block_size1;   /* bank 1 block size (page1); zero when absent */
+    uint32_t capacity1;     /* bank 1 capacity: block_size1 * 256 */
+    uint32_t data_len1;     /* actual supplied bank 1 length */
     uint8_t block;
     uint16_t counter;
     uint8_t iodir;

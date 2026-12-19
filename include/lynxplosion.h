@@ -270,37 +270,40 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
 /* Load a strict .lnx cartridge image. The accepted subset is the pinned-cc65
    container: a 64-byte header whose magic is "LYNX", whose header version word
    is 1, whose bank0 block size is 512, 1024 or 2048 bytes and whose bank1
-   block size is zero or one of those values. The data length is
-   len - 64 and must not exceed the declared bank0 capacity (block size times
-   256); the complete image must not exceed 64 + 512 KiB. A nonzero but valid
-   bank1 block size is accepted while banking stays deferred. The core copies
-   the accepted data bytes into instance-owned storage and never retains the
-   caller pointer, so the caller may free its buffer immediately. The
-   normalized-payload SHA-256 covers the canonical LNX1 descriptor (tag,
-   declared bank0 capacity, actual bank0 data length, actual bank1 data length
-   zero, then the bank0 data bytes); content_sha256 covers the complete image.
-   The CPU starts at the cart reset vector fetched from the top of the declared
-   capacity. A zero vector is refused with LYNX_ERR_LNX_NO_ENTRY and starts no
-   CPU, because the pinned cc65 .lnx supplies no reset vector; a pinned-cc65
-   image is loaded through lynx_load_lnx_shim, declared below. Refusals are
-   distinct: a NULL, zero-length or aliasing argument
-   is LYNX_ERR_ARGUMENT, an uninitialised instance is LYNX_ERR_STATE, an image
-   over 64 + 512 KiB is LYNX_ERR_RANGE, the header and length failures use
-   LYNX_ERR_LNX_MAGIC, LYNX_ERR_LNX_VERSION, LYNX_ERR_LNX_PAGE and
-   LYNX_ERR_LNX_SIZE, and a zero cart reset vector is
-   LYNX_ERR_LNX_NO_ENTRY. Every refusal leaves the full instance
-   byte-identical. */
+   block size is zero or one of those values. The declared bank0 capacity is
+   page0 * 256 and the declared bank1 capacity is page1 * 256; a page1 of zero
+   means bank 1 is absent. The data length is len - 64 and must not exceed
+   capacity0 + capacity1; the complete image must not exceed 64 + 512 KiB. A
+   nonzero page1 accepts bank-1 data, whose base is capacity0 (bank 0 must be
+   fully populated before bank-1 bytes follow). The core copies the accepted
+   data bytes into instance-owned storage and never retains the caller pointer,
+   so the caller may free its buffer immediately. The normalized-payload
+   SHA-256 covers the canonical LNX1 descriptor (tag, declared bank0 capacity,
+   actual bank0 data length, actual bank1 data length, then the bank0 data
+   bytes followed by the bank1 data bytes); content_sha256 covers the complete
+   image. The CPU starts at the cart reset vector fetched from the top of bank
+   0 (capacity0 - 4 / capacity0 - 3), so a banked image still boots. A zero
+   vector is refused with LYNX_ERR_LNX_NO_ENTRY and starts no CPU, because the
+   pinned cc65 .lnx supplies no reset vector; a pinned-cc65 image is loaded
+   through lynx_load_lnx_shim, declared below. Refusals are distinct: a NULL,
+   zero-length or aliasing argument is LYNX_ERR_ARGUMENT, an uninitialised
+   instance is LYNX_ERR_STATE, an image over 64 + 512 KiB is LYNX_ERR_RANGE,
+   the header and length failures use LYNX_ERR_LNX_MAGIC, LYNX_ERR_LNX_VERSION,
+   LYNX_ERR_LNX_PAGE and LYNX_ERR_LNX_SIZE, a declared total over 512 KiB is
+   LYNX_ERR_LNX_1MB, and a zero cart reset vector is LYNX_ERR_LNX_NO_ENTRY.
+   Every refusal leaves the full instance byte-identical. */
 lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
 
 /* Load a strict .lnx image through the project-authored shim. The accepted
-   container is the same pinned-cc65 subset as lynx_load_lnx. The image must
+   container is the same pinned-cc65 subset as lynx_load_lnx, including the
+   bank split and the LYNX_ERR_LNX_1MB declared-total refusal. The image must
    also be a pinned-cc65 image whose first 52 data bytes equal the pinned
-   stage-1 signature. The top 512 bytes of the declared capacity must be free:
-   any supplied image byte in [capacity - 512, capacity) that is nonzero is
+   stage-1 signature. The top 512 bytes of bank 0 (capacity0 - 512 through
+   capacity0) must be free: any supplied image byte there that is nonzero is
    refused, because the shim is installed there. The core validates the
    signature and the window with side-effect-free reads of the caller bytes,
    then hashes, powers on, copies the data, installs the 512-byte shim into the
-   top of the declared capacity, and starts the CPU at 0xFE00.
+   top of bank 0, and starts the CPU at 0xFE00.
 
    The guest shim consumes exactly 52 RCART0 reads, compares each byte with the
    pinned signature, copies the documented 50 plaintext bytes to $0200, leaves
@@ -696,10 +699,11 @@ lynx_status lynx_guest_ticks(const lynx_machine *m, uint64_t *ticks);
    object; the host never supplies it. payload_sha256 is the normalized-payload
    SHA-256, zero unless content_format is LYNX_CONTENT_LNX. For BS93,
    content_addr/content_len identify the payload in RAM. For LNX, content_addr
-   is 0 because the cartridge image is not RAM-resident, content_len is the
-   bank0 data length and object_len is the complete image length including the
-   64-byte header. entry_addr is the first CPU address. Before any load, the
-   content and startup fields are zero. reserved is always zero.
+   is 0 because the cartridge image is not RAM-resident.
+   content_len is the total supplied cartridge data length
+   (bank 0 followed by bank 1), and object_len is the complete image length
+   including the 64-byte header. entry_addr is the first CPU address. Before
+   any load, the content and startup fields are zero. reserved is always zero.
    timing_policy is the immutable LYNX_TIMING_POLICY_* chosen at
    initialization. */
 typedef struct lynx_identity {
