@@ -3287,8 +3287,12 @@ static const char BANK_1MB_REFUSED_SHA256[] = "aef298cb2ce5a8cbd417d5e9de0fd4cc2
 /* Regenerates the five synthetic banking fixtures and pins each whole-image
    SHA-256. The four loadable shapes are full-capacity pattern images (128 KiB,
    256 KiB, 512 KiB and a 512+512 banked image); the fifth is the refused 1 MB
-   header shape. These digests are the content identity the banking claims
-   name; the fixtures are synthetic software models, not hardware captures. */
+   header shape. Each loadable fixture is also loaded and its
+   lynx_get_identity().content_sha256 is compared to the same constant, so the
+   claim digest binds directly to the loader's content identity rather than
+   only to the fixture bytes. These digests are the content identity the
+   banking claims name; the fixtures are synthetic software models, not
+   hardware captures. */
 static void case_cart_bank_fixture(void)
 {
     const int failures_before = check_failures;
@@ -3303,6 +3307,9 @@ static void case_cart_bank_fixture(void)
         {512u, 512u, BANK_CS1_SHA256},
     };
     char hex[65];
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(lnx_storage_a, &cfg);
     for (size_t i = 0u; i < sizeof fixtures / sizeof fixtures[0]; i++) {
         const uint32_t capacity0 = (uint32_t)fixtures[i].page0 * 256u;
         const uint32_t capacity1 = (uint32_t)fixtures[i].page1 * 256u;
@@ -3316,7 +3323,17 @@ static void case_cart_bank_fixture(void)
         lnx_image_sha256(image, len, digest);
         render_sha256_hex(digest, hex);
         CHECK(strcmp(hex, fixtures[i].expected) == 0);
+        if (m != NULL) {
+            CHECK_EQ_U64(lynx_load_lnx(m, image, len), LYNX_OK);
+            lynx_identity id;
+            CHECK_EQ_U64(lynx_get_identity(m, &id), LYNX_OK);
+            render_sha256_hex(id.content_sha256, hex);
+            CHECK(strcmp(hex, fixtures[i].expected) == 0);
+        }
         free(image);
+    }
+    if (m != NULL) {
+        lynx_machine_deinit(m);
     }
 
     /* The refused 1 MB image: page0 and page1 both 2048 with 530 data bytes. */
