@@ -1,0 +1,239 @@
+#!/bin/sh
+# Planted controls for scripts/verify-deck-preview.sh, run as
+#   tests/gates/deck_roundtrip_controls.sh REPO_ROOT WORK positive|controls
+#
+# positive: a synthetic archive with the exact payload members and a matching
+#   sidecar passes the verifier with --archive-only.
+# controls: one fault at a time is derived from that baseline and the verifier
+#   must fail at its named diagnostic: a removed member, one appended archive
+#   byte, an unexpected member and a removed SHA256SUMS line (the completeness
+#   check, because sha256sum -c alone ignores unlisted files).
+#
+# No network, no build and no production fault switch is used. WORK is removed
+# on success and preserved on failure.
+set -eu
+
+if [ "$#" -ne 3 ]; then
+  printf 'usage: deck_roundtrip_controls.sh REPO_ROOT WORK positive|controls\n' >&2
+  exit 2
+fi
+
+project=$(cd "$1" && pwd -P)
+work=$2
+mode=$3
+case $mode in
+  positive | controls) ;;
+  *)
+    printf 'deck_roundtrip_controls: mode must be positive or controls\n' >&2
+    exit 2
+    ;;
+esac
+
+refuse_work() {
+  printf 'deck_roundtrip_controls: refusing unsafe WORK %s: %s\n' "$work" "$1" >&2
+  exit 2
+}
+
+# Validate WORK before any recursive delete. The caller-supplied path must
+# resolve to a scratch directory that is not the project root, a checked
+# directory, the home directory or the filesystem root, and must not be an
+# ancestor of the project. The parent must exist so aliases and symlinks cannot
+# hide the real target.
+case $work in
+  '' | / | . | .. | */ | *//* | ./* | ../* | */./* | */../* | */. | */..)
+    refuse_work "path is empty, aliased, or contains traversal"
+    ;;
+esac
+case $work in
+  /*) work_abs=$work ;;
+  *) work_abs=$(pwd -P)/$work ;;
+esac
+work_parent=${work_abs%/*}
+work_leaf=${work_abs##*/}
+[ -n "$work_parent" ] && [ -n "$work_leaf" ] ||
+  refuse_work "path has no final directory name"
+[ -d "$work_parent" ] || refuse_work "parent directory does not exist"
+canonical_parent=$(CDPATH='' cd -P "$work_parent" 2>/dev/null && pwd -P) ||
+  refuse_work "parent cannot be resolved"
+work=$canonical_parent/$work_leaf
+case $work/ in
+  "$project"/) refuse_work "the project root is not scratch" ;;
+  "$project"/docs/* | "$project"/scripts/* | "$project"/tests/inventory/*)
+    refuse_work "path is inside a checked directory"
+    ;;
+esac
+if [ -n "${HOME:-}" ] && [ "$work" = "$HOME" ]; then
+  refuse_work "the home directory is not scratch"
+fi
+case $project/ in
+  "$work"/*) refuse_work "path is an ancestor of the project" ;;
+esac
+
+rm -rf "$work"
+mkdir -p "$work"
+work=$(cd "$work" && pwd -P)
+
+verifier=$project/scripts/verify-deck-preview.sh
+if [ ! -f "$verifier" ]; then
+  printf 'deck_roundtrip_controls: the verifier is missing: %s\n' "$verifier" >&2
+  exit 1
+fi
+
+trap 'exit 1' INT TERM
+
+fail() {
+  printf 'deck_roundtrip_controls: %s: FAILED: %s\n' "$1" "$2" >&2
+  exit 1
+}
+ok() {
+  printf 'deck_roundtrip_controls: %s: ok\n' "$1"
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+write_sidecar() {
+  directory=$1
+  name=$2
+  hash=$(sha256_of "$directory/$name")
+  printf '%s  %s\n' "$hash" "$name" >"$directory/$name.sha256"
+}
+
+# make_sums DIRECTORY: one SHA256SUMS line per name on standard input, every
+# payload file except SHA256SUMS itself.
+make_sums() {
+  directory=$1
+  : >"$directory/SHA256SUMS"
+  while IFS= read -r name; do
+    if [ -n "$name" ]; then
+      hash=$(sha256_of "$directory/$name")
+      printf '%s  %s\n' "$hash" "$name" >>"$directory/SHA256SUMS"
+    fi
+  done
+}
+
+make_payload() {
+  root=$1
+  mkdir -p "$root/lynxplosion"
+  for name in \
+    lynxplosion_libretro.so \
+    lynxplosion_libretro.info \
+    av_probe.bll \
+    audio_probe.bll \
+    shim-cart.lnx \
+    LICENSE \
+    deck-preview.md \
+    muhtari-MIT.txt \
+    libretro-MIT.txt \
+    SOURCE-COMMIT; do
+    printf 'deck round-trip control fixture: %s\n' "$name" >"$root/lynxplosion/$name"
+  done
+  make_sums "$root/lynxplosion" <<'EOF'
+lynxplosion_libretro.so
+lynxplosion_libretro.info
+av_probe.bll
+audio_probe.bll
+shim-cart.lnx
+LICENSE
+deck-preview.md
+muhtari-MIT.txt
+libretro-MIT.txt
+SOURCE-COMMIT
+EOF
+}
+
+make_archive() {
+  source_dir=$1
+  archive=$2
+  tar -C "$source_dir" -czf "$archive" lynxplosion
+  archive_dir=$(dirname "$archive")
+  archive_name=$(basename "$archive")
+  write_sidecar "$archive_dir" "$archive_name"
+}
+
+run_verifier() {
+  label=$1
+  archive=$2
+  shift 2
+  mkdir -p "$work/verify-$label"
+  if sh "$verifier" "$archive" "$work/verify-$label" "$@" >"$work/$label.log" 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+expect_pass() {
+  label=$1
+  archive=$2
+  if ! run_verifier "$label" "$archive" --archive-only; then
+    fail "$label" "the verifier rejected a valid archive: $(cat "$work/$label.log")"
+  fi
+  ok "$label"
+}
+
+expect_fail() {
+  label=$1
+  archive=$2
+  expect=$3
+  shift 3
+  if run_verifier "$label" "$archive" "$@"; then
+    fail "$label" "the verifier accepted a planted fault"
+  fi
+  if ! grep -Fq -- "$expect" "$work/$label.log"; then
+    fail "$label" "expected '$expect'; got: $(cat "$work/$label.log")"
+  fi
+  ok "$label"
+}
+
+baseline=$work/baseline
+make_payload "$baseline"
+baseline_archive=$work/lynxplosion-linux-x86_64.tar.gz
+make_archive "$baseline" "$baseline_archive"
+
+if [ "$mode" = positive ]; then
+  expect_pass positive "$baseline_archive"
+  printf 'deck_roundtrip_controls: the valid archive round-tripped\n'
+  rm -rf "$work"
+  exit 0
+fi
+
+# A removed payload member fails at the exact-member assertion.
+variant=$work/variant-member
+cp -R "$baseline" "$variant"
+rm "$variant/lynxplosion/shim-cart.lnx"
+archive=$work/variant-member.tar.gz
+make_archive "$variant" "$archive"
+expect_fail member "$archive" 'archive members differ' --archive-only
+
+# One appended archive byte fails at the sidecar, before extraction.
+archive=$work/variant-byte.tar.gz
+cp "$baseline_archive" "$archive"
+write_sidecar "$work" variant-byte.tar.gz
+printf 'x' >>"$archive"
+expect_fail byte "$archive" 'archive checksum does not match its sidecar' --archive-only
+
+# An unexpected member fails at the exact-member assertion.
+variant=$work/variant-extra
+cp -R "$baseline" "$variant"
+printf 'unexpected\n' >"$variant/lynxplosion/extra.txt"
+archive=$work/variant-extra.tar.gz
+make_archive "$variant" "$archive"
+expect_fail extra "$archive" 'archive members differ' --archive-only
+
+# A removed SHA256SUMS line leaves every listed file matching, so the failure
+# must come from the completeness check, not sha256sum -c.
+variant=$work/variant-sums
+cp -R "$baseline" "$variant"
+grep -v 'shim-cart.lnx$' "$variant/lynxplosion/SHA256SUMS" >"$variant/lynxplosion/SHA256SUMS.new"
+mv "$variant/lynxplosion/SHA256SUMS.new" "$variant/lynxplosion/SHA256SUMS"
+archive=$work/variant-sums.tar.gz
+make_archive "$variant" "$archive"
+expect_fail completeness "$archive" 'SHA256SUMS does not list shim-cart.lnx' --archive-only
+
+printf 'deck_roundtrip_controls: all planted controls failed at their named assertions\n'
+rm -rf "$work"

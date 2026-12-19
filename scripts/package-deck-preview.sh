@@ -42,6 +42,11 @@ build/pins/cc65/bin/ld65 -C "$audio_config" -o "$payload/audio_probe.bll" "$work
 audio_guest_sha=$(sed -n 's/^av_guest_sha256 = //p' "$audio_manifest")
 printf '%s  %s\n' "$audio_guest_sha" "$payload/audio_probe.bll" | sha256sum -c -
 
+sh scripts/build-shim-cart.sh --root "$PWD" --cc65 "$PWD/build/pins/cc65"
+shim_sha=$(sed -n 's/^sha256 = //p' fixtures/manifests/shim-cart.manifest)
+printf '%s  %s\n' "$shim_sha" build/toolchain/shim-cart.lnx | sha256sum -c -
+cp build/toolchain/shim-cart.lnx "$payload/"
+
 cmake -S . -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLYNX_LIBRETRO=ON
 cmake --build "$work/build" --target lynx-libretro-smoke
 "$work/build/lynx-libretro-smoke" "$payload/av_probe.bll"
@@ -51,7 +56,8 @@ cp frontend/libretro/lynxplosion_libretro.info LICENSE docs/deck-preview.md "$pa
 cp docs/licenses/muhtari-MIT.txt "$payload/"
 sed -n '12,27s/^ \* \{0,1\}//p' third_party/libretro/libretro.h > "$payload/libretro-MIT.txt"
 git rev-parse HEAD > "$payload/SOURCE-COMMIT"
-(cd "$payload" && sha256sum lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll audio_probe.bll > SHA256SUMS)
+(cd "$payload" && sha256sum lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll audio_probe.bll shim-cart.lnx LICENSE deck-preview.md muhtari-MIT.txt libretro-MIT.txt SOURCE-COMMIT > SHA256SUMS)
 archive=lynxplosion-linux-x86_64.tar.gz
 tar -C "$work" -czf "$out/$archive" lynxplosion
 (cd "$out" && sha256sum "$archive" > "$archive.sha256")
+sh scripts/verify-deck-preview.sh "$out/$archive"

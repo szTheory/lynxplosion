@@ -285,6 +285,8 @@ policy.pins.self_test	policy
 policy.ratchet.self_test	policy
 policy.vectors_pin	policy
 policy.vectors_pin.self_test	policy
+release.deck_roundtrip	release
+release.deck_roundtrip.self_test	release
 release.dry_run_controls	release
 release.notices	release
 release.output_parity	release
