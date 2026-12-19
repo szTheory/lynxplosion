@@ -18,13 +18,18 @@ The format does not copy C structure padding.
 | 111 | 1 | Same-tick device state: visit count in bits 0..3, audio-applied bit 7 |
 | 112 | 1 | Same-tick sample cursor |
 | 113 | 1 | Same-tick event cursor valid flag |
-| 114 | 4 | Reserved zero |
+| 114 | 3 | Reserved zero |
+| 117 | 1 | FD44 MPAN (reset 0) |
 | 118 | 4 | Event sequence within the current guest tick |
 | 122 | 8 | Event cursor tick |
 | 130 | 8 | Next sample guest tick |
 | 138 | 8 | Next sample ordinal |
 | 146 | 8 | Absolute deferred-work deadline |
 | 154 | 6 | Reserved zero |
+
+Byte 117 is the guest MPAN latch. Restore validates it only as a guest-written
+byte, not against a narrower hardware range, so a nonzero panning value is a
+valid record.
 
 The serializer preserves the full byte domain of guest audio latches unless a
 field has structural reserved bits: shift must fit 12 bits and CTLB's high
