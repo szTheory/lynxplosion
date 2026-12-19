@@ -90,6 +90,101 @@ int main(void)
            fuzz_stats_apply, fuzz_stats_refused);
     return 0;
 }
+#elif defined(DRIVER_LNX)
+extern unsigned long long fuzz_stats_apply;
+extern unsigned long long fuzz_stats_refused;
+
+static int fail(const char *what)
+{
+    fprintf(stderr, "fuzz_driver: %s\n", what);
+    return 1;
+}
+
+/* Runs one input and requires the harness to count at least one loader
+   outcome. Every non-empty input reaches the direct loader and the
+   fresh-machine shim loader, so the counters always advance. */
+static int counted(const uint8_t *data, size_t size, const char *what)
+{
+    const unsigned long long before = fuzz_stats_apply + fuzz_stats_refused;
+
+    if (LLVMFuzzerTestOneInput(data, size) != 0) {
+        return fail(what);
+    }
+    if (fuzz_stats_apply + fuzz_stats_refused == before) {
+        return fail("no .lnx loader outcome was counted");
+    }
+    return 0;
+}
+
+static void make_lnx_header(uint8_t *image, uint16_t page0, uint16_t page1)
+{
+    memset(image, 0, 64u);
+    image[0] = 'L';
+    image[1] = 'Y';
+    image[2] = 'N';
+    image[3] = 'X';
+    image[4] = (uint8_t)(page0 & 0xFFu);
+    image[5] = (uint8_t)(page0 >> 8);
+    image[6] = (uint8_t)(page1 & 0xFFu);
+    image[7] = (uint8_t)(page1 >> 8);
+    image[8] = 0x01u;
+    image[9] = 0x00u;
+}
+
+int main(void)
+{
+    static const uint8_t minimal_bll[] = {
+        0x80u, 0x08u, 0x02u, 0x00u, 0x00u, 0x0cu, 'B', 'S', '9', '3',
+        0x80u, 0xfeu
+    };
+    static const uint8_t pinned_signature[52] = {
+        0xFFu, 0xB6u, 0xBBu, 0x82u, 0xD5u, 0x9Fu, 0x48u, 0xCFu,
+        0x23u, 0x37u, 0x8Eu, 0x07u, 0x38u, 0xF5u, 0xB6u, 0x30u,
+        0xD6u, 0x2Fu, 0x12u, 0x29u, 0x9Fu, 0x43u, 0x5Bu, 0x2Eu,
+        0xF5u, 0x66u, 0x5Cu, 0xDBu, 0x93u, 0x1Au, 0x78u, 0x55u,
+        0x5Eu, 0xC9u, 0x0Du, 0x72u, 0x1Bu, 0xE9u, 0xD8u, 0x4Du,
+        0x2Fu, 0xE4u, 0x95u, 0xC0u, 0x4Fu, 0x7Fu, 0x1Bu, 0x66u,
+        0x8Bu, 0xA7u, 0xFCu, 0x21u
+    };
+    static const uint8_t truncated[] = {'L', 'Y', 'N'};
+    uint8_t header_lnx[64u + 64u];
+    uint8_t shim_lnx[64u + 530u];
+    uint8_t empty = 0u;
+
+    if (LLVMFuzzerTestOneInput(&empty, 0u) != 0) {
+        return fail("an empty input aborted");
+    }
+
+    if (counted(minimal_bll, sizeof minimal_bll,
+                "the minimal BLL aborted") != 0) {
+        return 1;
+    }
+    if (counted(truncated, sizeof truncated,
+                "a truncated .lnx aborted") != 0) {
+        return 1;
+    }
+
+    memset(header_lnx, 0, sizeof header_lnx);
+    make_lnx_header(header_lnx, 512u, 0u);
+    if (counted(header_lnx, sizeof header_lnx,
+                "the header-shaped .lnx aborted") != 0) {
+        return 1;
+    }
+
+    memset(shim_lnx, 0, sizeof shim_lnx);
+    make_lnx_header(shim_lnx, 1024u, 0u);
+    memcpy(shim_lnx + 64u, pinned_signature, sizeof pinned_signature);
+    if (counted(shim_lnx, sizeof shim_lnx, "the shim .lnx aborted") != 0) {
+        return 1;
+    }
+    if (fuzz_stats_apply == 0u || fuzz_stats_refused == 0u) {
+        return fail("the fixed input set did not reach both loader paths");
+    }
+
+    printf("lnx ok: %llu applied, %llu refused\n",
+           fuzz_stats_apply, fuzz_stats_refused);
+    return 0;
+}
 #else
 static int fail(const char *what)
 {

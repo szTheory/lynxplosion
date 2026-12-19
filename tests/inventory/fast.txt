@@ -235,6 +235,7 @@ fixture.bll_header	fixture
 fixture.bll_header.self_test	fixture
 fixtures.cpu_asm	toolchain
 fixtures.cpu_asm.self_test	toolchain
+fuzz.lnx_smoke	fuzz
 fuzz.load_smoke	fuzz
 fuzz.restore_smoke	fuzz
 fuzz.surface	fuzz

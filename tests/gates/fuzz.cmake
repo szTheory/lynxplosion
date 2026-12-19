@@ -40,3 +40,17 @@ lynx_add_test(NAME fuzz.restore_smoke
     -DMODE=restore
     -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
   LABELS fuzz TIMEOUT 60)
+
+# The .lnx parser harness: the driver feeds the minimal BLL, a truncated image,
+# the header-shaped seed and the pinned-cc65 shim seed. The direct loader and
+# the fresh-machine shim loader must both be reached without an abort.
+lynx_add_test(NAME fuzz.lnx_smoke
+  COMMAND ${CMAKE_COMMAND}
+    -DROOT=${PROJECT_SOURCE_DIR}
+    -DCC=${CMAKE_C_COMPILER}
+    -DCORE_LIB=$<TARGET_FILE:lynx_core>
+    -DWORK=${LYNX_SCRATCH_DIR}/gates/fuzz-lnx
+    -DHARNESS=${PROJECT_SOURCE_DIR}/fuzz/fuzz_load_lnx.c
+    -DMODE=lnx
+    -P ${LYNX_FUZZ_GATE_SCRIPTS}/fuzz_smoke.cmake
+  LABELS fuzz TIMEOUT 60)

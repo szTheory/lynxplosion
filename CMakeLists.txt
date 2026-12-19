@@ -173,7 +173,7 @@ if(LYNX_FUZZ)
   # Each harness is built from its own source. The sources are added by the
   # plan tasks that write them, so this loop names every harness present and
   # never registers one with CTest.
-  foreach(lynx_fuzz_harness fuzz_load_bll fuzz_snapshot_restore)
+  foreach(lynx_fuzz_harness fuzz_load_bll fuzz_snapshot_restore fuzz_load_lnx)
     if(NOT EXISTS ${PROJECT_SOURCE_DIR}/fuzz/${lynx_fuzz_harness}.c)
       message(STATUS "fuzz: ${lynx_fuzz_harness} has no source; not built")
       continue()

@@ -23,7 +23,8 @@ Builds the Clang fuzz preset and runs the selected libFuzzer harness for a
 bounded wall time over the untracked corpus in fuzz/corpus/.
 
   --seconds N     per-harness time limit in seconds (default 60)
-  --harness NAME  fuzz_load_bll, fuzz_snapshot_restore or all (default all)
+  --harness NAME  fuzz_load_bll, fuzz_snapshot_restore, fuzz_load_lnx or all
+                  (default all)
   --help          print this text and exit
 
 The corpus is project-authored and untracked; every crash artifact goes to
@@ -61,7 +62,7 @@ case "$seconds" in
   ''|*[!0-9]*) printf 'fuzz: --seconds must be a non-negative integer\n' >&2; exit 2 ;;
 esac
 case "$harness" in
-  all|fuzz_load_bll|fuzz_snapshot_restore) : ;;
+  all|fuzz_load_bll|fuzz_snapshot_restore|fuzz_load_lnx) : ;;
   *) printf 'fuzz: unknown harness: %s\n' "$harness" >&2; exit 2 ;;
 esac
 
@@ -69,7 +70,18 @@ build_dir=build/fuzz
 corpus_root=fuzz/corpus
 artifact_root=fuzz/artifacts
 
-mkdir -p "$corpus_root/fuzz_load_bll" "$corpus_root/fuzz_snapshot_restore" "$artifact_root"
+mkdir -p "$corpus_root/fuzz_load_bll" "$corpus_root/fuzz_snapshot_restore" \
+  "$corpus_root/fuzz_load_lnx" "$artifact_root"
+
+# Appends $1 zero bytes to the file named $2, using octal escapes.
+write_zeros() {
+  count=$1
+  file=$2
+  while [ "$count" -gt 0 ]; do
+    printf '\000' >>"$file"
+    count=$((count - 1))
+  done
+}
 
 # Project-authored seeds. A seed is only written when absent so a fuzzer-grown
 # corpus is not reset; none of these bytes are rights-bearing.
@@ -87,6 +99,25 @@ header_seed="$corpus_root/fuzz_snapshot_restore/header.seed"
 if [ ! -f "$header_seed" ]; then
   # Mode 1 (header), field 0 (magic), byte 0, xor 0xff.
   printf '\001\000\000\377' >"$header_seed"
+fi
+
+lnx_seed="$corpus_root/fuzz_load_lnx/header.lnx"
+if [ ! -f "$lnx_seed" ]; then
+  # 64-byte header (LYNX, page0 512, page1 0, version 1, byte 60 zero) and 64
+  # zero data bytes. There is no JMP and no vector, so the direct loader
+  # refuses and the shim loader refuses at the stage-1 signature.
+  printf 'LYNX\000\002\000\000\001\000' >"$lnx_seed"
+  write_zeros 118 "$lnx_seed"
+fi
+shim_seed="$corpus_root/fuzz_load_lnx/shim.lnx"
+if [ ! -f "$shim_seed" ]; then
+  # 64-byte header (LYNX, page0 1024, page1 0, version 1, byte 60 zero) and
+  # 530 data bytes: the pinned 52-byte stage-1 signature then 478 zero bytes.
+  # The top-512 window is beyond the supplied data, so the shim loader accepts.
+  printf 'LYNX\000\004\000\000\001\000' >"$shim_seed"
+  write_zeros 54 "$shim_seed"
+  printf '\377\266\273\202\325\237\110\317\043\067\216\007\070\365\266\060\326\057\022\051\237\103\133\056\365\146\134\333\223\032\170\125\136\311\015\162\033\351\330\115\057\344\225\300\117\177\033\146\213\247\374\041' >>"$shim_seed"
+  write_zeros 478 "$shim_seed"
 fi
 
 # LYNX_FUZZ_CC names a Clang when the default has no libFuzzer runtime.
@@ -144,6 +175,9 @@ if [ "$harness" = all ] || [ "$harness" = fuzz_load_bll ]; then
 fi
 if [ "$harness" = all ] || [ "$harness" = fuzz_snapshot_restore ]; then
   run_one fuzz_snapshot_restore
+fi
+if [ "$harness" = all ] || [ "$harness" = fuzz_load_lnx ]; then
+  run_one fuzz_load_lnx
 fi
 
 printf 'fuzz: bounded run complete; artifacts (if any) are under %s/\n' "$artifact_root"
