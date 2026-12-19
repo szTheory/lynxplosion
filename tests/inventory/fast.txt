@@ -16,6 +16,7 @@ api.cart_bank1_compose.self_test	api
 api.cart_bank_1mb	api
 api.cart_bank_cs1	api
 api.cart_bank_cs1.self_test	api
+api.cart_bank_fixture	api
 api.cart_bank_map	api
 api.cart_bank_map.self_test	api
 api.cart_cost	api

@@ -3226,6 +3226,78 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* Renders a 32-byte digest as 64 lowercase hex characters plus a NUL. */
+static void render_sha256_hex(const uint8_t digest[32], char out[65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0u; i < 32u; i++) {
+        out[2u * i] = digits[digest[i] >> 4];
+        out[2u * i + 1u] = digits[digest[i] & 0x0Fu];
+    }
+    out[64] = '\0';
+}
+
+/* Pinned whole-image SHA-256 digests of the synthetic banking fixtures built
+   by case_cart_bank_fixture. Each docs/claims/bank-*.claim binds its
+   content_sha256 to the exact constant line below; docs.bank_claims rule 5
+   fails if a claim digest drifts from the fixture it names. */
+static const char BANK_128K_SHA256[] = "df9e8cd7f119f7e69ceb029e1baa74882fedaf89d73ea8d62b3655204e339a29";
+static const char BANK_256K_SHA256[] = "31b02bf4c444e9a72e26102f5cc080c4bfb2a1440df2039885b04be2d78408d3";
+static const char BANK_512K_SHA256[] = "20b28a14eff4631ece49743f013633b2708f0af57248a948bde665ec7c841a2a";
+static const char BANK_CS1_SHA256[] = "7292a88a02c79daf1edde2710557ec4a6e40754855066d9a499188b751d1e6cd";
+static const char BANK_1MB_REFUSED_SHA256[] = "aef298cb2ce5a8cbd417d5e9de0fd4cc24c74f3598532aa7b7e1d2ddba1ed663";
+
+/* Regenerates the five synthetic banking fixtures and pins each whole-image
+   SHA-256. The four loadable shapes are full-capacity pattern images (128 KiB,
+   256 KiB, 512 KiB and a 512+512 banked image); the fifth is the refused 1 MB
+   header shape. These digests are the content identity the banking claims
+   name; the fixtures are synthetic software models, not hardware captures. */
+static void case_cart_bank_fixture(void)
+{
+    const int failures_before = check_failures;
+    static const struct {
+        uint16_t page0;
+        uint16_t page1;
+        const char *expected;
+    } fixtures[] = {
+        {512u, 0u, BANK_128K_SHA256},
+        {1024u, 0u, BANK_256K_SHA256},
+        {2048u, 0u, BANK_512K_SHA256},
+        {512u, 512u, BANK_CS1_SHA256},
+    };
+    char hex[65];
+    for (size_t i = 0u; i < sizeof fixtures / sizeof fixtures[0]; i++) {
+        const uint32_t capacity0 = (uint32_t)fixtures[i].page0 * 256u;
+        const uint32_t capacity1 = (uint32_t)fixtures[i].page1 * 256u;
+        const size_t len = 64u + (size_t)capacity0 + (size_t)capacity1;
+        uint8_t *image = make_pattern_lnx(fixtures[i].page0, fixtures[i].page1);
+        CHECK(image != NULL);
+        if (image == NULL) {
+            continue;
+        }
+        uint8_t digest[32];
+        lnx_image_sha256(image, len, digest);
+        render_sha256_hex(digest, hex);
+        CHECK(strcmp(hex, fixtures[i].expected) == 0);
+        free(image);
+    }
+
+    /* The refused 1 MB image: page0 and page1 both 2048 with 530 data bytes. */
+    uint8_t probe[594];
+    memset(probe, 0, sizeof probe);
+    make_lnx_header(probe, 2048u, 2048u, 1u);
+    for (size_t i = 0u; i < 530u; i++) {
+        probe[64u + i] = (uint8_t)((i * 7u + 3u) & 0xFFu);
+    }
+    uint8_t digest[32];
+    lnx_image_sha256(probe, sizeof probe, digest);
+    render_sha256_hex(digest, hex);
+    CHECK(strcmp(hex, BANK_1MB_REFUSED_SHA256) == 0);
+
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_bank_fixture\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 static void case_cart_cost(void)
 {
     const int failures_before = check_failures;
@@ -15671,6 +15743,7 @@ static const struct {
     {"cart_bank1_compose", case_cart_bank1_compose},
     {"cart_bank_1mb", case_cart_bank_1mb},
     {"cart_bank_cs1", case_cart_bank_cs1},
+    {"cart_bank_fixture", case_cart_bank_fixture},
     {"cart_bank_map", case_cart_bank_map},
     {"cart_cost", case_cart_cost},
     {"cart_counter", case_cart_counter},

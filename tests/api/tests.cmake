@@ -57,6 +57,9 @@ lynx_add_test(NAME api.build_id.refresh
 lynx_add_test(NAME api.cart_counter COMMAND lynx-test-api cart_counter LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_access COMMAND lynx-test-api cart_access LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_bank_1mb COMMAND lynx-test-api cart_bank_1mb LABELS api TIMEOUT 30)
+# Pins the whole-image SHA-256 of the five synthetic banking fixtures; the five
+# banking claims bind their content_sha256 to these constants.
+lynx_add_test(NAME api.cart_bank_fixture COMMAND lynx-test-api cart_bank_fixture LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.cart_bank_map COMMAND lynx-test-api cart_bank_map LABELS api TIMEOUT 60)
 # Plan 15-02 seeds three bank-0 mapping mutants (a fixed shift-11, a fixed
 # 1024-byte block and a constant pattern). One batch entry reuses the proven

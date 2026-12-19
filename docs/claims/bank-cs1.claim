@@ -1,0 +1,7 @@
+claim = Bank 1 selected by RCART1 and the absent-CS1 open-bus policy are a synthetic software model (R), not hardware accuracy
+profile = none
+content_sha256 = 7292a88a02c79daf1edde2710557ec4a6e40754855066d9a499188b751d1e6cd
+startup_tier = cart
+evidence_tier = R
+inventory_sha256 = 12802b2937873f9700bc7e25daf376855c9993578793cf63bf58916a2d7cc91a
+evidence = api.cart_bank_fixture api.cart_bank1_compose api.cart_bank1_compose.self_test api.cart_bank_cs1 api.cart_bank_cs1.self_test api.cart_snapshot
