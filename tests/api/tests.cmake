@@ -93,6 +93,19 @@ lynx_add_test(NAME api.lnx_load_refusal COMMAND lynx-test-api lnx_load_refusal L
 lynx_add_test(NAME api.lnx_identity COMMAND lynx-test-api lnx_identity LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.lnx_no_entry COMMAND lynx-test-api lnx_no_entry LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.lnx_shim_load COMMAND lynx-test-api lnx_shim_load LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.lnx_shim_refusal COMMAND lynx-test-api lnx_shim_refusal LABELS api TIMEOUT 60)
+# The counter-drift control mutates the checked-in shim image's loop tail
+# (CPX #52 -> CPX #51) in a copied tree and requires exactly the named
+# counter-at-jump assertion to fail with exit 1.
+lynx_add_test(NAME api.lnx_shim_counter.self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DFAULT_ID=shim_counter_drift"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/cart_fault_controls.cmake
+  LABELS api TIMEOUT 300)
 lynx_add_test(NAME api.profile_select COMMAND lynx-test-api profile_select LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.request_boundary COMMAND lynx-test-api request_boundary LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.request_hold COMMAND lynx-test-api request_hold LABELS api TIMEOUT 30)

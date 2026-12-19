@@ -845,6 +845,14 @@ static void expect_lnx_refusal(lynx_machine *m, const uint8_t *bytes, size_t len
     CHECK_UNCHANGED(m, snap_a);
 }
 
+static void expect_shim_refusal(lynx_machine *m, const uint8_t *bytes, size_t len,
+                                lynx_status want)
+{
+    memcpy(snap_a, m, MSIZE);
+    CHECK_EQ_U64(lynx_load_lnx_shim(m, bytes, len), want);
+    CHECK_UNCHANGED(m, snap_a);
+}
+
 static void make_bll_header(uint8_t *object, size_t len, uint16_t load_addr)
 {
     object[0] = 0x80u;
@@ -1895,6 +1903,79 @@ done:
         free(image);
     }
     printf("TAP version 13\n1..1\n%s 1 - api.lnx_shim_load\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
+static void case_lnx_shim_refusal(void)
+{
+    const int failures_before = check_failures;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    lynx_machine *m = init_in(machine_buf, &cfg);
+    uint8_t *base = NULL;
+    if (m == NULL) {
+        goto done;
+    }
+
+    /* A valid pinned image is the unchanged baseline for every refusal. */
+    base = make_shim_lnx();
+    CHECK(base != NULL);
+    if (base == NULL) {
+        goto done;
+    }
+    const size_t base_len = 64u + 530u;
+    CHECK_EQ_U64(lynx_load_lnx_shim(m, base, base_len), LYNX_OK);
+
+    /* A one-byte mutation at data offset 0. */
+    base[64u] ^= 0xFFu;
+    expect_shim_refusal(m, base, base_len, LYNX_ERR_LNX_STAGE1);
+    base[64u] ^= 0xFFu;
+
+    /* A mutation of a middle signature byte. */
+    base[64u + 26u] ^= 0xFFu;
+    expect_shim_refusal(m, base, base_len, LYNX_ERR_LNX_STAGE1);
+    base[64u + 26u] ^= 0xFFu;
+
+    /* A truncated stage-1 region: 51 supplied data bytes. */
+    expect_shim_refusal(m, base, 64u + 51u, LYNX_ERR_LNX_STAGE1);
+
+    /* A full-capacity image with the pinned signature and a nonzero byte in
+       the shim window is an occupied-window refusal. */
+    const size_t capacity = 512u * 256u;
+    uint8_t *occupied = calloc(64u + capacity, 1u);
+    CHECK(occupied != NULL);
+    if (occupied != NULL) {
+        make_lnx_header(occupied, 512u, 0u, 1u);
+        memcpy(occupied + 64u, shim_pinned_signature, LYNX__SHIM_SIGNATURE_LEN);
+        occupied[64u + capacity - LYNX__CART_ROM_WINDOW] = 0xAAu;
+        expect_shim_refusal(m, occupied, 64u + capacity, LYNX_ERR_LNX_WINDOW);
+        free(occupied);
+    }
+
+    /* The refusals changed nothing: the baseline still loads. */
+    CHECK_EQ_U64(lynx_load_lnx_shim(m, base, base_len), LYNX_OK);
+
+    /* The guest re-check is separate from the host pre-check: the loaded image
+       already passed the host signature test, then a white-box mutation of the
+       instance copy must make the shim write its failure marker. */
+    m->cart_image[0] ^= 0xFFu;
+    CHECK_EQ_U64(lynx_watch_configure(m, 0x8000u, 1u), LYNX_OK);
+    uint64_t consumed = 0u;
+    lynx_stop_reason stop = LYNX_STOP_BUDGET;
+    CHECK_EQ_U64(lynx_advance(m, 20000u, &consumed, &stop), LYNX_OK);
+    CHECK_EQ_U64(stop, LYNX_STOP_WATCH);
+    lynx_watch_event event;
+    memset(&event, 0, sizeof event);
+    CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
+    CHECK_EQ_HEX(event.value & 0xFFu, 0xE1u);
+    CHECK_EQ_U64(m->cart.counter, 1u);
+    CHECK_EQ_HEX(m->ram[0x8000u], 0xE1u);
+
+done:
+    if (base != NULL) {
+        free(base);
+    }
+    printf("TAP version 13\n1..1\n%s 1 - api.lnx_shim_refusal\n",
            check_failures == failures_before ? "ok" : "not ok");
 }
 
@@ -14766,6 +14847,7 @@ static const struct {
     {"lnx_identity", case_lnx_identity},
     {"lnx_no_entry", case_lnx_no_entry},
     {"lnx_shim_load", case_lnx_shim_load},
+    {"lnx_shim_refusal", case_lnx_shim_refusal},
     {"profile_divergence", case_profile_divergence},
     {"profile_select", case_profile_select},
     {"palette_boundary", case_palette_boundary},
