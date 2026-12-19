@@ -2892,6 +2892,184 @@ done:
            check_failures == failures_before ? "ok" : "not ok");
 }
 
+/* Test-only independent address composition. This is the sweep oracle and
+   never calls the production cart_composed_address. */
+static uint32_t expected_bank_address(bool bank1, uint8_t block, uint16_t counter,
+                                      uint16_t page0, uint16_t page1,
+                                      uint32_t capacity0)
+{
+    if (bank1) {
+        return capacity0 + (uint32_t)block * (uint32_t)page1 +
+               ((uint32_t)counter & ((uint32_t)page1 - 1u));
+    }
+    return (uint32_t)block * (uint32_t)page0 +
+           ((uint32_t)counter & ((uint32_t)page0 - 1u));
+}
+
+/* Drives the 8-bit block register through eight SYSCTL1 falling edges, MSB
+   first. Every SYSCTL1 write changes bit 0, so each write resets the 11-bit
+   offset counter; each falling edge shifts one IODAT bit into the block
+   register. */
+static void drive_block(lynx_machine *m, uint8_t block)
+{
+    for (int bit = 7; bit >= 0; bit--) {
+        lynx__cart_io_write(m, LYNX__CART_IODAT,
+                            (uint8_t)((((uint32_t)block >> bit) & 1u) << 1));
+        lynx__cart_io_write(m, LYNX__CART_SYSCTL1, 0x01u);
+        lynx__cart_io_write(m, LYNX__CART_SYSCTL1, 0x00u);
+    }
+}
+
+/* An address-dependent pattern byte. The page-index term times 73 is a
+   bijection modulo 256 because 73 is odd, so all 256 pages of a bank are
+   distinct at the sampled offsets. The bank-index term (absolute /
+   capacity0) * 101u keeps bank 1 from aliasing bank 0 at the same page and
+   offset; it is zero throughout bank 0, so it does not disturb the page
+   bijection. */
+static uint8_t bank_pattern(uint32_t absolute, uint16_t page0)
+{
+    const uint32_t capacity0 = (uint32_t)page0 * 256u;
+    return (uint8_t)((((absolute / page0) * 73u) +
+                      ((absolute % page0) * 29u) +
+                      ((absolute / capacity0) * 101u) + 11u) & 0xFFu);
+}
+
+/* Builds a full-capacity .lnx with every data byte from bank_pattern and the
+   JMP $FE00 stub plus the 0xFE00 vector at the top of bank 0. Bank 1 follows
+   bank 0 at capacity0 and carries the same pattern function. */
+static uint8_t *make_pattern_lnx(uint16_t page0, uint16_t page1)
+{
+    const uint32_t capacity0 = (uint32_t)page0 * 256u;
+    const uint32_t capacity1 = (uint32_t)page1 * 256u;
+    uint8_t *image = calloc(64u + (size_t)capacity0 + (size_t)capacity1, 1u);
+    if (image == NULL) {
+        return NULL;
+    }
+    make_lnx_header(image, page0, page1, 1u);
+    for (uint32_t absolute = 0u; absolute < capacity0 + capacity1; absolute++) {
+        image[64u + absolute] = bank_pattern(absolute, page0);
+    }
+    image[64u + capacity0 - LYNX__CART_ROM_WINDOW] = 0x4Cu;
+    image[64u + capacity0 - LYNX__CART_ROM_WINDOW + 1u] = 0x00u;
+    image[64u + capacity0 - LYNX__CART_ROM_WINDOW + 2u] = 0xFEu;
+    image[64u + capacity0 - 4u] = 0x00u;
+    image[64u + capacity0 - 3u] = 0xFEu;
+    return image;
+}
+
+/* Proves bank-0 address composition for all three sizes over all 256 pages
+   and offsets 0, size/2 and size-1. The expected address comes from
+   expected_bank_address, never the production helper, and the block register
+   is driven by eight SYSCTL1 falling edges. Every condition is aggregated so
+   a seeded mutant emits exactly one named ASSERT and no raw CHECK. */
+static void case_cart_bank_map(void)
+{
+    const int failures_before = check_failures;
+    static const uint16_t sizes[] = {512u, 1024u, 2048u};
+    bool all_ok = true;
+    bool nonzero_ok = false;
+    bool distinct_ok = true;
+    bool read_count_ok = true;
+    lynx_config cfg;
+    lynx_config_default(&cfg);
+    uint64_t tick = 1u;
+    for (size_t s = 0u; s < sizeof sizes / sizeof sizes[0]; s++) {
+        const uint16_t size = sizes[s];
+        const uint32_t capacity0 = (uint32_t)size * 256u;
+        uint8_t *image = make_pattern_lnx(size, 0u);
+        if (image == NULL) {
+            all_ok = false;
+            continue;
+        }
+        lynx_machine *m = init_in(lnx_storage_a, &cfg);
+        if (m == NULL) {
+            free(image);
+            all_ok = false;
+            continue;
+        }
+        if (lynx_load_lnx(m, image, 64u + capacity0) != LYNX_OK) {
+            all_ok = false;
+            lynx_machine_deinit(m);
+            free(image);
+            continue;
+        }
+        uint32_t read_count = 0u;
+        bool distinct = true;
+        uint32_t signatures[256];
+        const uint16_t offsets[3] = {0u, (uint16_t)(size / 2u),
+                                     (uint16_t)(size - 1u)};
+        for (uint32_t block = 0u; block < 256u; block++) {
+            for (size_t o = 0u; o < 3u; o++) {
+                const uint16_t offset = offsets[o];
+                drive_block(m, (uint8_t)block);
+                for (uint16_t k = 0u; k < offset; k++) {
+                    uint8_t granted = 0u;
+                    bool ok = lynx__cart_access(m, LYNX__CART_RCART0, 0u, false,
+                                                tick, &granted);
+                    lynx__cart_event(m, tick);
+                    tick++;
+                    all_ok = all_ok && ok;
+                    read_count++;
+                }
+                uint8_t observed = 0u;
+                bool peeked = lynx__cart_peek(m, LYNX__CART_RCART0, &observed);
+                all_ok = all_ok && peeked;
+                const uint32_t expected = expected_bank_address(
+                    false, (uint8_t)block, offset, size, 0u, capacity0);
+                all_ok = all_ok && observed == image[64u + expected];
+                nonzero_ok = nonzero_ok || observed != 0u;
+                if (offset == (uint16_t)(size - 1u)) {
+                    /* One more granted read: after its trailing edge the
+                       counter masks back to offset 0 of the same page. */
+                    uint8_t wrap = 0u;
+                    bool ok = lynx__cart_access(m, LYNX__CART_RCART0, 0u, false,
+                                                tick, &wrap);
+                    lynx__cart_event(m, tick);
+                    tick++;
+                    all_ok = all_ok && ok;
+                    read_count++;
+                    bool wrap_peek = lynx__cart_peek(m, LYNX__CART_RCART0, &wrap);
+                    all_ok = all_ok && wrap_peek;
+                    const uint32_t expected0 = expected_bank_address(
+                        false, (uint8_t)block, 0u, size, 0u, capacity0);
+                    all_ok = all_ok && wrap == image[64u + expected0];
+                    if (size == 512u && block == 255u) {
+                        /* The page-255 boundary is the last byte of bank 0. */
+                        all_ok = all_ok && expected == capacity0 - 1u &&
+                                 observed == image[64u + capacity0 - 1u];
+                    }
+                }
+            }
+            /* A 24-bit page signature from the pattern at the three expected
+               addresses; a repeated signature means two pages alias. */
+            uint32_t signature = 0u;
+            for (size_t o = 0u; o < 3u; o++) {
+                const uint32_t absolute = expected_bank_address(
+                    false, (uint8_t)block, offsets[o], size, 0u, capacity0);
+                signature = (signature << 8) |
+                            (uint32_t)bank_pattern(absolute, size);
+            }
+            for (uint32_t earlier = 0u; earlier < block; earlier++) {
+                if (signatures[earlier] == signature) {
+                    distinct = false;
+                }
+            }
+            signatures[block] = signature;
+        }
+        distinct_ok = distinct_ok && distinct;
+        read_count_ok =
+            read_count_ok &&
+            read_count == 256u * ((uint32_t)size / 2u + (uint32_t)size);
+        lynx_machine_deinit(m);
+        free(image);
+    }
+    CHECK_NAMED(all_ok && nonzero_ok, "cart.fault.bank-map-address-composition");
+    CHECK_NAMED(distinct_ok, "cart.fault.bank-map-distinct-pages");
+    CHECK_NAMED(read_count_ok, "cart.fault.bank-map-read-count");
+    printf("TAP version 13\n1..1\n%s 1 - api.cart_bank_map\n",
+           check_failures == failures_before ? "ok" : "not ok");
+}
+
 /* A declared total over 512 KiB is refused with the appended LYNX_ERR_LNX_1MB
    in both loaders, before the zero-vector and stage-1 signature checks, while
    the exact 512 KiB boundary loads in both shapes. Every refusal leaves the
@@ -15247,6 +15425,7 @@ static const struct {
     {"build_id", case_build_id},
     {"cart_access", case_cart_access},
     {"cart_bank_1mb", case_cart_bank_1mb},
+    {"cart_bank_map", case_cart_bank_map},
     {"cart_cost", case_cart_cost},
     {"cart_counter", case_cart_counter},
     {"cart_hold", case_cart_hold},

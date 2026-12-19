@@ -12,6 +12,8 @@ api.build_id	api
 api.build_id.refresh	api
 api.cart_access	api
 api.cart_bank_1mb	api
+api.cart_bank_map	api
+api.cart_bank_map.self_test	api
 api.cart_cost	api
 api.cart_counter	api
 api.cart_counter.self_test	api

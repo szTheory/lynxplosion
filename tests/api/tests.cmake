@@ -57,6 +57,19 @@ lynx_add_test(NAME api.build_id.refresh
 lynx_add_test(NAME api.cart_counter COMMAND lynx-test-api cart_counter LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_access COMMAND lynx-test-api cart_access LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_bank_1mb COMMAND lynx-test-api cart_bank_1mb LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.cart_bank_map COMMAND lynx-test-api cart_bank_map LABELS api TIMEOUT 60)
+# Plan 15-02 seeds three bank-0 mapping mutants (a fixed shift-11, a fixed
+# 1024-byte block and a constant pattern). One batch entry reuses the proven
+# copy-mutate-rebuild harness and requires exactly one named assertion each.
+lynx_add_test(NAME api.cart_bank_map.self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DFAULT_IDS=block_shift_11,fixed_block_1024,constant_pattern"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/cart_bank_fault_batch.cmake
+  LABELS api TIMEOUT 600)
 lynx_add_test(NAME api.cart_cost COMMAND lynx-test-api cart_cost LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.cart_hold COMMAND lynx-test-api cart_hold LABELS api TIMEOUT 60)
 # Plan 13-03 seeds the counter width and the sprite grant clamp. Each control
