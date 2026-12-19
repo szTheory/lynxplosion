@@ -63,6 +63,7 @@ static bool guest_stopped_logged;
 static char last_log[512];
 static const struct retro_input_descriptor *reported_descriptors;
 static unsigned descriptor_calls;
+static unsigned core_option_calls;
 static bool press_a;
 
 static void require(bool condition, const char *message)
@@ -71,6 +72,127 @@ static void require(bool condition, const char *message)
         fprintf(stderr, "libretro test: %s\n", message);
         exit(EXIT_FAILURE);
     }
+}
+
+/* A strict key = value reader for the committed .info. A non-comment line
+   without '=', an empty key, an over-long key or value, or an unreadable file
+   is a hard failure: the contract may not skip a malformed line silently.
+   One pair of surrounding quotes is stripped from each value. */
+enum {
+    INFO_LINE_MAX = 512,
+    INFO_KEY_MAX = 64,
+    INFO_VALUE_MAX = 256,
+    INFO_MAX_ENTRIES = 32,
+};
+
+struct info_entry {
+    char key[INFO_KEY_MAX];
+    char value[INFO_VALUE_MAX];
+};
+
+struct info_file {
+    struct info_entry entries[INFO_MAX_ENTRIES];
+    size_t count;
+};
+
+static char *trim_space(char *text)
+{
+    while (*text == ' ' || *text == '\t') {
+        ++text;
+    }
+    size_t length = strlen(text);
+    while (length > 0u && (text[length - 1u] == ' ' || text[length - 1u] == '\t')) {
+        text[--length] = '\0';
+    }
+    return text;
+}
+
+static bool parse_info_file(const char *path, struct info_file *info)
+{
+    FILE *file = fopen(path, "r");
+    if (file == NULL) {
+        fprintf(stderr, "info_contract: cannot open %s\n", path);
+        return false;
+    }
+    char line[INFO_LINE_MAX];
+    unsigned number = 0u;
+    bool ok = true;
+    while (ok && fgets(line, (int)sizeof line, file) != NULL) {
+        ++number;
+        size_t length = strlen(line);
+        while (length > 0u &&
+               (line[length - 1u] == '\n' || line[length - 1u] == '\r')) {
+            line[--length] = '\0';
+        }
+        char *text = trim_space(line);
+        if (*text == '\0' || *text == '#') {
+            continue;
+        }
+        char *equals = strchr(text, '=');
+        if (equals == NULL) {
+            fprintf(stderr, "info_contract: malformed line %u (missing '=')\n", number);
+            ok = false;
+            break;
+        }
+        *equals = '\0';
+        char *key = trim_space(text);
+        char *value = trim_space(equals + 1);
+        if (*key == '\0') {
+            fprintf(stderr, "info_contract: malformed line %u (empty key)\n", number);
+            ok = false;
+            break;
+        }
+        const size_t value_length = strlen(value);
+        if (value_length >= 2u && value[0] == '"' &&
+            value[value_length - 1u] == '"') {
+            value[value_length - 1u] = '\0';
+            ++value;
+        }
+        if (strlen(key) >= INFO_KEY_MAX) {
+            fprintf(stderr, "info_contract: line %u key is too long\n", number);
+            ok = false;
+            break;
+        }
+        if (strlen(value) >= INFO_VALUE_MAX) {
+            fprintf(stderr, "info_contract: line %u value is too long\n", number);
+            ok = false;
+            break;
+        }
+        if (info->count >= INFO_MAX_ENTRIES) {
+            fprintf(stderr, "info_contract: too many entries in %s\n", path);
+            ok = false;
+            break;
+        }
+        strcpy(info->entries[info->count].key, key);
+        strcpy(info->entries[info->count].value, value);
+        ++info->count;
+    }
+    if (ferror(file)) {
+        fprintf(stderr, "info_contract: cannot read %s\n", path);
+        ok = false;
+    }
+    fclose(file);
+    return ok;
+}
+
+static const char *info_lookup(const struct info_file *info, const char *key)
+{
+    for (size_t i = 0; i < info->count; ++i) {
+        if (strcmp(info->entries[i].key, key) == 0) {
+            return info->entries[i].value;
+        }
+    }
+    return NULL;
+}
+
+static const char *info_require(const struct info_file *info, const char *key)
+{
+    const char *value = info_lookup(info, key);
+    if (value == NULL) {
+        fprintf(stderr, "info_contract: missing required key %s\n", key);
+        exit(EXIT_FAILURE);
+    }
+    return value;
 }
 
 static void log_printf(enum retro_log_level level, const char *fmt, ...)
@@ -87,6 +209,24 @@ static void log_printf(enum retro_log_level level, const char *fmt, ...)
 
 static retro_log_printf_t log_callback = log_printf;
 
+/* The .info contract asserts the binary advertises no core options, so every
+   command that would publish options or variables is counted. */
+static bool is_core_options_command(unsigned command)
+{
+    switch (command) {
+    case RETRO_ENVIRONMENT_SET_VARIABLES:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool environment(unsigned command, void *data)
 {
     if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT) {
@@ -96,6 +236,10 @@ static bool environment(unsigned command, void *data)
         reported_descriptors = data;
         ++descriptor_calls;
         return true;
+    }
+    if (is_core_options_command(command)) {
+        ++core_option_calls;
+        return false;
     }
     if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
         struct retro_log_callback *callback = data;
@@ -311,6 +455,102 @@ static void close_machine(lynx_machine *m)
 {
     lynx_machine_deinit(m);
     free(m);
+}
+
+/* HOST-04: the committed .info is the frontend's contract. Every advertised
+   field is compared with the binary's own reported values, the captured
+   environment calls and a live synthetic cartridge load. A mismatch names its
+   field so the per-field mutation controls can prove they failed for their own
+   reason. */
+static void case_info_contract(const char *path)
+{
+    struct info_file info;
+    memset(&info, 0, sizeof info);
+    require(parse_info_file(path, &info), "cannot parse the committed .info");
+
+    /* Two calls must return byte-identical structs. Both buffers start equal so
+       any padding the callee leaves untouched cannot differ. */
+    struct retro_system_info first;
+    struct retro_system_info second;
+    memset(&first, 0, sizeof first);
+    memset(&second, 0, sizeof second);
+    retro_get_system_info(&first);
+    retro_get_system_info(&second);
+    require(memcmp(&first, &second, sizeof first) == 0,
+            "info_contract: retro_get_system_info is not stable");
+
+    const char *corename = info_require(&info, "corename");
+    require(strcmp(corename, first.library_name) == 0,
+            "info_contract: corename does not match the binary library_name");
+
+    const char *extensions = info_require(&info, "supported_extensions");
+    require(strcmp(extensions, first.valid_extensions) == 0,
+            "info_contract: supported_extensions does not match the binary valid_extensions");
+    require(strcmp(extensions, "bll|lnx") == 0,
+            "info_contract: supported_extensions is not exactly bll|lnx");
+
+    const char *systemname = info_require(&info, "systemname");
+    require(*systemname != '\0', "info_contract: systemname is empty");
+    const char *database = info_require(&info, "database");
+    require(*database != '\0', "info_contract: database is empty");
+
+    const char *firmware_count = info_require(&info, "firmware_count");
+    require(strcmp(firmware_count, "0") == 0,
+            "info_contract: firmware_count is not 0");
+    require(first.need_fullpath == false,
+            "info_contract: firmware_count is 0 but the binary needs a full path");
+
+    const char *needs_fullpath = info_require(&info, "needs_fullpath");
+    require(strcmp(needs_fullpath, "false") == 0,
+            "info_contract: needs_fullpath is not false");
+    require(first.need_fullpath == false,
+            "info_contract: needs_fullpath is false but the binary sets need_fullpath");
+
+    const char *core_options = info_lookup(&info, "core_options");
+    if (core_options != NULL) {
+        require(strcmp(core_options, "false") == 0,
+                "info_contract: core_options is present and not false");
+    }
+
+    /* The savestate, descriptor and core-option fields are runtime claims, so
+       observe them through a real load of the synthetic direct .lnx. */
+    uint8_t *image = make_direct_lnx();
+    require(image != NULL, "info_contract: allocate the synthetic .lnx");
+    adapter_init();
+    core_option_calls = 0u;
+    reported_descriptors = NULL;
+    descriptor_calls = 0u;
+    struct retro_game_info game = {
+        .path = "info-contract.lnx", .data = image, .size = DIRECT_LNX_LEN,
+    };
+    require(retro_load_game(&game), "info_contract: adapter rejected the synthetic .lnx");
+
+    const char *savestate = info_require(&info, "savestate");
+    if (retro_serialize_size() > 0u) {
+        require(strcmp(savestate, "true") == 0,
+                "info_contract: savestate is not true while the binary serializes");
+    } else {
+        require(strcmp(savestate, "false") == 0,
+                "info_contract: savestate is not false while the binary does not serialize");
+    }
+
+    const char *input_descriptors = info_require(&info, "input_descriptors");
+    require(strcmp(input_descriptors, "true") == 0,
+            "info_contract: input_descriptors is not true");
+    require(descriptor_calls >= 1u && reported_descriptors != NULL,
+            "info_contract: input_descriptors is true but no SET_INPUT_DESCRIPTORS call was captured");
+    size_t rows = 0u;
+    while (reported_descriptors[rows].description != NULL) {
+        ++rows;
+    }
+    require(rows == 9u,
+            "info_contract: SET_INPUT_DESCRIPTORS does not carry nine rows");
+
+    require(core_option_calls == 0u,
+            "info_contract: core_options is absent but the binary published options or variables");
+
+    free(image);
+    retro_unload_game();
 }
 
 static void case_load_bll(void)
@@ -842,6 +1082,12 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "input_timing") == 0) {
         require(argc == 3, "input_timing expects a fixture path");
         case_input_timing(argv[2]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "info_contract") == 0) {
+        require(argc == 3, "info_contract expects a .info path");
+        case_info_contract(argv[2]);
         puts("libretro test: ok");
         return EXIT_SUCCESS;
     }
