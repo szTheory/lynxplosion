@@ -1,9 +1,12 @@
-# Fuzzing the loader and snapshot restore (HOST-06)
+# Fuzzing the loader, restore, `.lnx` and cartridge/EEPROM paths (HOST-06)
 
-Local libFuzzer harnesses cover the two public entry points that accept hostile
-bytes: `lynx_load_bll` and `lynx_snapshot_restore`. The opt-in build, the two
-harnesses and the weekly lane are verification only. They publish nothing,
-upload only a crash artifact on failure, and cross no owner stop.
+Local libFuzzer harnesses cover every public entry point that accepts hostile
+bytes: the BLL loader (`lynx_load_bll`), snapshot restore
+(`lynx_snapshot_restore`), the `.lnx` parser plus pinned-cc65 shim
+(`fuzz_load_lnx`), and the cartridge port and EEPROM state machine
+(`fuzz_cart_eeprom`). The opt-in build, the four harnesses and the weekly lane
+are verification only. They publish nothing, upload only a crash artifact on
+failure, and cross no owner stop.
 
 ## Opt-in build
 
@@ -12,7 +15,8 @@ selected explicitly:
 
 ```sh
 cmake --preset fuzz          # Clang, Debug, LYNX_FUZZ=ON, LYNX_TESTS=OFF
-cmake --build --preset fuzz  # lynx_core_fuzz, fuzz_load_bll, fuzz_snapshot_restore
+cmake --build --preset fuzz  # lynx_core_fuzz, fuzz_load_bll, fuzz_snapshot_restore,
+                             # fuzz_load_lnx, fuzz_cart_eeprom
 ```
 
 - `LYNX_FUZZ=ON` requires Clang (libFuzzer is LLVM-only) and refuses any other
@@ -21,11 +25,12 @@ cmake --build --preset fuzz  # lynx_core_fuzz, fuzz_load_bll, fuzz_snapshot_rest
   `-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
   -fno-omit-frame-pointer` and the same warning set (`-Werror`) as every other
   core target. Coverage feedback lives in the core, not in the harness.
-- Both harness executables link `lynx_core_fuzz` and are built with
+- All four harness executables link `lynx_core_fuzz` and are built with
   `-fsanitize=fuzzer,address,undefined`; they land in `build/fuzz/fuzz/`.
 - Nothing is exported, installed or registered with CTest. The `check`
-  inventory gains three non-fuzzing cases only: `fuzz.surface`,
-  `fuzz.load_smoke` and `fuzz.restore_smoke` (below).
+  inventory gains six non-fuzzing cases only: `fuzz.surface`,
+  `fuzz.surface.self_test`, `fuzz.load_smoke`, `fuzz.restore_smoke`,
+  `fuzz.lnx_smoke` and `fuzz.cart_eeprom_smoke` (below).
 
 Two environment variables exist for hosts whose default toolchain cannot run
 the lane; neither changes the committed default:
@@ -84,21 +89,47 @@ refusal it compares that image byte for byte, padding included, and aborts on
 any difference. On success it runs at most `2048 ticks x 4 slices`. The
 harness reads no file, clock, environment or network.
 
+### `fuzz_load_lnx`
+
+The input is a candidate `.lnx` image, clamped to `64 + 524288` bytes and
+copied into an owned buffer. The harness tries `lynx_load_lnx`; only on the
+documented `LYNX_ERR_LNX_NO_ENTRY` status does it retry `lynx_load_lnx_shim`
+on the same machine, and it then calls the shim loader unconditionally on a
+second fresh machine, so the 52-byte stage-1 signature validator sees every
+input. Every acceptance runs a bounded guest budget; every refusal is a normal
+return, and the owned copy and machines are freed on every path.
+
+### `fuzz_cart_eeprom`
+
+The harness seeds a full 128 KiB `.lnx` with the cart-read guest in the top-512
+window, the `$FE00` reset vector and one accepted byte-60 EEPROM selector, then
+selects one fixed operation from the input: bounded guest time, EEPROM
+key/load, EEPROM key/save, or a snapshot save/restore round trip. The
+full-capacity seed keeps the guest window and reset vector valid for every
+selector class, and every operation is bounded.
+
 ### Check-lane gate
 
 `tests/gates/fuzz_smoke.cmake` compiles each harness against the check build's
 ASan core and runs a fixed input set. The load driver proves the empty,
 truncated, oversized-length, clamped and accepted cases. The restore driver
 proves the clean seed reaches apply, payload mutations are applied or refused,
-and all 17 header mutations are refused with the whole machine unchanged.
-These cases keep the harness honest without needing a libFuzzer runtime in
+and all 17 header mutations are refused with the whole machine unchanged. The
+`.lnx` driver feeds the minimal BLL, a truncated image, the header-shaped seed
+and the pinned-cc65 shim seed, reaching both the direct loader and the
+fresh-machine shim loader. The cart/EEPROM driver seeds a valid image and
+drives guest time, EEPROM key/load/save and a snapshot round trip without an
+abort. `fuzz.surface` pins the opt-in build, the corpus policy, all four
+harness names and the weekly `--seconds 180`; `fuzz.surface.self_test` proves
+the surface check fails when `--seconds 180` or a harness name is removed.
+These cases keep the harnesses honest without needing a libFuzzer runtime in
 pull-request CI.
 
 ## Bounded limits
 
 - Guest time: fixed slices and iteration counts above; no accepted input runs
   without a stop.
-- Wall time: `-max_total_time` (the `--seconds` argument; 300 in the weekly
+- Wall time: `-max_total_time` (the `--seconds` argument; 180 in the weekly
   lane).
 - Memory: `-rss_limit_mb=2048`.
 - Crash input: written under `fuzz/artifacts/<harness>-<hash>` by
@@ -108,12 +139,13 @@ pull-request CI.
 
 - The corpus lives in `fuzz/corpus/` and is **ignored and untracked**
   (`/fuzz/corpus/`, `/fuzz/artifacts/` in `.gitignore`).
-- Seeds are project-authored: one minimal BLL and two restore mode selectors.
-  No BIOS image, commercial ROM, save, pin or rights-bearing fixture may enter
-  the corpus or an artifact.
-- A crash artifact is never committed. A finding becomes a named, minimal
-  mutation in `tests/api/test_api.c` (or the matching harness driver), with
-  the input bytes described in the test.
+- Seeds are project-authored: one minimal BLL, two restore mode selectors, a
+  header-shaped `.lnx`, a pinned-cc65 shim `.lnx` and two cart/EEPROM operation
+  selectors. No BIOS image, commercial ROM, save, pin or rights-bearing fixture
+  may enter the corpus or an artifact.
+- A crash artifact is never committed. It becomes a named, minimal mutation in
+  `tests/api/test_api.c` (or the matching harness driver), with the input bytes
+  described in the test, never a committed binary.
 - A weekly result that suggests a rights-bearing or scope change raises one
   owner question; everything else is handled inside the existing phase plan.
 
@@ -122,10 +154,23 @@ pull-request CI.
 `.github/workflows/fuzz.yml` runs every Saturday at 04:41 UTC and on
 `workflow_dispatch`. It has `contents: read`, a 25-minute job timeout, the
 pinned checkout and artifact-upload action SHAs used by the rest of CI, an
-explicit Clang/libFuzzer availability check, and one five-minute
-`sh scripts/fuzz.sh --seconds 300` run. It uploads `fuzz/artifacts/` only on
-failure. There is no cache and no matrix: there is no measurement that
-justifies either.
+explicit Clang/libFuzzer availability check, and one
+`sh scripts/fuzz.sh --seconds 180` run. The script's `--harness` default is
+`all`, so that one command runs `fuzz_load_bll`, `fuzz_snapshot_restore`,
+`fuzz_load_lnx` and `fuzz_cart_eeprom` without a separate list. It uploads
+`fuzz/artifacts/` only on failure. There is no cache and no matrix: there is no
+measurement that justifies either.
+
+**Arithmetic bound:** the CI Clang build is estimated at about 3 minutes and
+each of the four bounded runs at 180 seconds, so the lane is about
+3 minutes + (4 x 180 seconds = 12 minutes) = 15 minutes inside the 25-minute
+timeout. The check-lane measurement on the execution host (macOS arm64,
+AppleClang 21.0.0) was a 4.47-second clean `cmake --build --preset check` of 97
+targets, `fuzz.lnx_smoke` at 0.37 s and `fuzz.cart_eeprom_smoke` at 0.58 s;
+`fuzz.surface` and `fuzz.surface.self_test` took 0.04 s and 0.08 s. That host
+cannot link the libFuzzer runtime, so the 180-second figure is the configured
+bound, not a measured libFuzzer run; the weekly Linux lane is where the real
+run happens.
 
 **Who reads it:** the orchestrator inspects the latest weekly result at the
 next planning checkpoint. A clean run needs no action. A crash or a failed
