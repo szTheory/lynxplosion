@@ -2922,7 +2922,10 @@ static void drive_block(lynx_machine *m, uint8_t block)
 
 /* An address-dependent pattern byte. The page-index term times 73 is a
    bijection modulo 256 because 73 is odd, so all 256 pages of a bank are
-   distinct at the sampled offsets. The bank-index term (absolute /
+   distinct at the sampled offsets. The offset term's high byte times 101
+   distinguishes offsets that are page0/2 apart: the * 29 term alone is
+   periodic with page0/2 for every supported page size, so the size/2 probe
+   would otherwise alias offset 0. The bank-index term (absolute /
    capacity0) * 101u keeps bank 1 from aliasing bank 0 at the same page and
    offset; it is zero throughout bank 0, so it does not disturb the page
    bijection. */
@@ -2931,6 +2934,7 @@ static uint8_t bank_pattern(uint32_t absolute, uint16_t page0)
     const uint32_t capacity0 = (uint32_t)page0 * 256u;
     return (uint8_t)((((absolute / page0) * 73u) +
                       ((absolute % page0) * 29u) +
+                      (((absolute % page0) >> 8) * 101u) +
                       ((absolute / capacity0) * 101u) + 11u) & 0xFFu);
 }
 
@@ -3244,10 +3248,10 @@ static void render_sha256_hex(const uint8_t digest[32], char out[65])
    by case_cart_bank_fixture. Each docs/claims/bank-*.claim binds its
    content_sha256 to the exact constant line below; docs.bank_claims rule 5
    fails if a claim digest drifts from the fixture it names. */
-static const char BANK_128K_SHA256[] = "df9e8cd7f119f7e69ceb029e1baa74882fedaf89d73ea8d62b3655204e339a29";
-static const char BANK_256K_SHA256[] = "31b02bf4c444e9a72e26102f5cc080c4bfb2a1440df2039885b04be2d78408d3";
-static const char BANK_512K_SHA256[] = "20b28a14eff4631ece49743f013633b2708f0af57248a948bde665ec7c841a2a";
-static const char BANK_CS1_SHA256[] = "7292a88a02c79daf1edde2710557ec4a6e40754855066d9a499188b751d1e6cd";
+static const char BANK_128K_SHA256[] = "662d28cd93de2db5881b11a4ebe42241254307f0413c1c9474ee66157d906d31";
+static const char BANK_256K_SHA256[] = "262ed475041d37682c6046068452b2b678792964f2795f7305afd9c713f73ef3";
+static const char BANK_512K_SHA256[] = "34b96deb46c6ad510e93b46aff4b438b5fb02779ff1e49cc97afefd12858454e";
+static const char BANK_CS1_SHA256[] = "249090faaf1ee922c6f3cc748f7a1ea6ac0a69da44e65beb1ef947536cf20554";
 static const char BANK_1MB_REFUSED_SHA256[] = "aef298cb2ce5a8cbd417d5e9de0fd4cc24c74f3598532aa7b7e1d2ddba1ed663";
 
 /* Regenerates the five synthetic banking fixtures and pins each whole-image

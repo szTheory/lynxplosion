@@ -1,6 +1,6 @@
 claim = The 512 KiB synthetic cartridge maps all 256 pages of 2048-byte blocks to the declared address composition, proven as a synthetic software model (R), not hardware accuracy
 profile = none
-content_sha256 = 20b28a14eff4631ece49743f013633b2708f0af57248a948bde665ec7c841a2a
+content_sha256 = 34b96deb46c6ad510e93b46aff4b438b5fb02779ff1e49cc97afefd12858454e
 startup_tier = cart
 evidence_tier = R
 inventory_sha256 = 6cf94931a03a28f24af61d9ae8ce3688a88b1faeeb274f17f0755c5a9086eb9e
