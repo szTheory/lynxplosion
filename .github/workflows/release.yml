@@ -157,11 +157,11 @@ jobs:
           archive=lynxplosion-linux-x86_64.tar.gz
           sidecar_sha=$(awk '{print $1}' "$archive.sha256")
           receipt_archive_sha=$(sed -n \
-            's/.*"archive_sha256":"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
+            's/.*"archive_sha256":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
           receipt_source_sha=$(sed -n \
-            's/.*"source_sha":"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
+            's/.*"source_sha":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
           receipt_info_version=$(sed -n \
-            's/.*"info_display_version":"\([^"]*\)".*/\1/p' build-receipt.json)
+            's/.*"info_display_version":[[:space:]]*"\([^"]*\)".*/\1/p' build-receipt.json)
           if [ "$receipt_archive_sha" != "$sidecar_sha" ]; then
             printf 'build-receipt.json does not bind the archive it shipped with\n' >&2
             exit 1
@@ -204,6 +204,10 @@ jobs:
           notes="docs/release-notes/$TAG.md"
           if [ ! -f "$notes" ]; then
             printf 'missing release notes: %s\n' "$notes" >&2
+            exit 1
+          fi
+          if ! grep -q '{{SOURCE_COMMIT}}' "$notes"; then
+            printf 'release notes do not carry the {{SOURCE_COMMIT}} placeholder\n' >&2
             exit 1
           fi
           notes_out="$RUNNER_TEMP/release-notes.md"
