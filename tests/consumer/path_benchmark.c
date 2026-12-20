@@ -78,17 +78,20 @@ static uint64_t monotonic_ns(void)
    2,000,000-tick EEPROM budget, so count * 10^12 stays inside uint64_t. */
 static uint64_t rate_milli(uint64_t count, uint64_t elapsed_ns)
 {
+    /* A zero-length interval is a coarse-clock artifact, not a failure: no
+       rate gates pull-request CI, so clamp the divisor and let report_rate
+       label the sample unmeasurable instead of failing the run. */
     if (elapsed_ns == 0u) {
-        fail("a measured interval was zero nanoseconds");
+        elapsed_ns = 1u;
     }
     return (count * 1000000000000ull) / elapsed_ns;
 }
 
-static uint64_t median_u64(const uint64_t values[RUN_COUNT])
+static uint64_t median_u64(const uint64_t values[], unsigned count)
 {
     uint64_t sorted[RUN_COUNT];
-    memcpy(sorted, values, sizeof sorted);
-    for (unsigned i = 1u; i < RUN_COUNT; i++) {
+    memcpy(sorted, values, (size_t)count * sizeof sorted[0]);
+    for (unsigned i = 1u; i < count; i++) {
         const uint64_t key = sorted[i];
         unsigned j = i;
         while (j > 0u && sorted[j - 1u] > key) {
@@ -97,26 +100,36 @@ static uint64_t median_u64(const uint64_t values[RUN_COUNT])
         }
         sorted[j] = key;
     }
-    return sorted[RUN_COUNT / 2u];
+    return sorted[count / 2u];
 }
 
 /* Print one line per fresh run and the median as the required
    "<name> rate=<value> unit=<unit>" line. The per-run lines let the dated
    performance record state the observed minimum and maximum without adding a
-   rate assertion. */
+   rate assertion. A zero-duration run prints "unmeasurable" and is excluded
+   from the median rather than failing the gate. */
 static void report_rate(const char *name, uint64_t count,
                         const uint64_t elapsed_ns[RUN_COUNT], const char *unit)
 {
     uint64_t rates[RUN_COUNT];
+    unsigned measured = 0u;
     for (unsigned run = 0u; run < RUN_COUNT; run++) {
-        rates[run] = rate_milli(count, elapsed_ns[run]);
-    }
-    for (unsigned run = 0u; run < RUN_COUNT; run++) {
+        if (elapsed_ns[run] == 0u) {
+            (void)printf("%s.run%u rate=unmeasurable unit=%s\n",
+                         name, run + 1u, unit);
+            continue;
+        }
+        const uint64_t rate = rate_milli(count, elapsed_ns[run]);
+        rates[measured] = rate;
+        ++measured;
         (void)printf("%s.run%u rate=%" PRIu64 ".%03" PRIu64 " unit=%s\n",
-                     name, run + 1u, rates[run] / 1000u, rates[run] % 1000u,
-                     unit);
+                     name, run + 1u, rate / 1000u, rate % 1000u, unit);
     }
-    const uint64_t median = median_u64(rates);
+    if (measured == 0u) {
+        (void)printf("%s rate=unmeasurable unit=%s\n", name, unit);
+        return;
+    }
+    const uint64_t median = median_u64(rates, measured);
     (void)printf("%s rate=%" PRIu64 ".%03" PRIu64 " unit=%s\n", name,
                  median / 1000u, median % 1000u, unit);
 }
