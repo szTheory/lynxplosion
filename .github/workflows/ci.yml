@@ -5,6 +5,15 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
+  # release.yml calls this workflow at the exact tag, so a release runs the same
+  # gate as a pull request rather than trusting an earlier run.
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Commit to check; defaults to the caller's github.sha
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -22,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
           submodules: false
