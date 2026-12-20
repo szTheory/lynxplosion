@@ -143,6 +143,9 @@ set_target_properties(lynx-test-timer-evidence PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/tests)
 
 foreach(evidence_mode tracer matrix controls)
+# The pinned cc65 rebuild plus the sanitized tracer is CPU/IO bound. A loaded
+# host measured 64 s end to end on 2026-12-20 (previously 46.8 s), so the test
+# timeout carries headroom; the evidence is unchanged by a slower host.
 lynx_add_test(NAME timer_evidence.${evidence_mode}
   COMMAND ${CMAKE_COMMAND}
     -DMODE=${evidence_mode}
@@ -151,5 +154,5 @@ lynx_add_test(NAME timer_evidence.${evidence_mode}
     -DSCRATCH_ROOT=${LYNX_SCRATCH_DIR}
     -DTEST_BINARY=$<TARGET_FILE:lynx-test-timer-evidence>
     -P ${PROJECT_SOURCE_DIR}/tests/timer-evidence/run.cmake
-  LABELS timer TIMEOUT 60)
+  LABELS timer TIMEOUT 120)
 endforeach()

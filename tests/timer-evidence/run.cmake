@@ -73,9 +73,12 @@ function(record_stage stage result output error)
   file(APPEND "${run_log}" "stage=${stage}\nexit=${result}\nstdout_begin\n${output}stdout_end\nstderr_begin\n${error}stderr_end\n")
 endfunction()
 
+# The pinned cc65 build is CPU/IO bound and shares the host with other work.
+# A loaded host measured 64 s end to end on 2026-12-20, so the build stage gets
+# 120 s of headroom; the evidence itself is unchanged by a slower host.
 execute_process(COMMAND "${ENV_EXECUTABLE}" -i PATH=/usr/bin:/bin LC_ALL=C "TMPDIR=${RUN_DIR}/tmp"
     sh "${ROOT}/scripts/build-timer-evidence.sh" --out "${RUN_DIR}/package" ${scope_args}
-  TIMEOUT 60 RESULT_VARIABLE build_rc OUTPUT_VARIABLE build_out ERROR_VARIABLE build_err)
+  TIMEOUT 120 RESULT_VARIABLE build_rc OUTPUT_VARIABLE build_out ERROR_VARIABLE build_err)
 record_stage("build" "${build_rc}" "${build_out}" "${build_err}")
 if(NOT build_rc STREQUAL "0")
   message(FATAL_ERROR "timer_evidence: package build failed (${build_rc}); private failure log retained at ${run_log}\n${build_out}${build_err}")
@@ -87,7 +90,7 @@ if(MODE STREQUAL "matrix")
 endif()
 execute_process(COMMAND "${ENV_EXECUTABLE}" "TMPDIR=${RUN_DIR}/tmp"
     "${TEST_BINARY}" ${evidence_args}
-  TIMEOUT 45 RESULT_VARIABLE tracer_rc OUTPUT_VARIABLE tracer_out ERROR_VARIABLE tracer_err)
+  TIMEOUT 120 RESULT_VARIABLE tracer_rc OUTPUT_VARIABLE tracer_out ERROR_VARIABLE tracer_err)
 record_stage("tracer" "${tracer_rc}" "${tracer_out}" "${tracer_err}")
 if(NOT tracer_rc STREQUAL "0")
   message(FATAL_ERROR "timer_evidence: tracer failed (${tracer_rc}); private failure log retained at ${run_log}\n${tracer_out}${tracer_err}")
@@ -148,7 +151,7 @@ endif()
 
 execute_process(COMMAND "${ENV_EXECUTABLE}" -i PATH=/usr/bin:/bin LC_ALL=C "TMPDIR=${RUN_DIR}/tmp"
     sh "${ROOT}/scripts/build-timer-evidence.sh" --verify "${RUN_DIR}/package" ${scope_args}
-  TIMEOUT 60 RESULT_VARIABLE verify_rc OUTPUT_VARIABLE verify_out ERROR_VARIABLE verify_err)
+  TIMEOUT 120 RESULT_VARIABLE verify_rc OUTPUT_VARIABLE verify_out ERROR_VARIABLE verify_err)
 record_stage("verify" "${verify_rc}" "${verify_out}" "${verify_err}")
 if(NOT verify_rc STREQUAL "0")
   message(FATAL_ERROR "timer_evidence: package verification failed (${verify_rc}); private failure log retained at ${run_log}\n${verify_out}${verify_err}")
