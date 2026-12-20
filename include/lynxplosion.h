@@ -420,7 +420,7 @@ lynx_status lynx_advance(lynx_machine *m, uint64_t budget, uint64_t *consumed,
 /* Logical pressed levels. A/B and Option 1/2 are independent bits; unknown
    bits are refused. A and B map to JOYSTICK bits 0 and 1, Option 1 and 2 to
    bits 3 and 2, and Pause to SWITCHES bit 0. Direction pairs swap when
-   SPRSYS.Lefthand is clear. These are deterministic project mappings; physical
+   SPRSYS.Lefthand is set. These are deterministic project mappings; physical
    polarity and controller discovery are outside the core. */
 enum {
     LYNX_INPUT_UP = 1u << 0, LYNX_INPUT_DOWN = 1u << 1,

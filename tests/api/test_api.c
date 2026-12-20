@@ -14373,10 +14373,10 @@ static uint8_t expected_joystick(uint32_t mask, uint8_t lefthand)
         uint8_t lefthand_on;
         uint8_t lefthand_off;
     } fields[] = {
-        {LYNX_INPUT_UP,       0x80u, 0x40u},
-        {LYNX_INPUT_DOWN,     0x40u, 0x80u},
-        {LYNX_INPUT_LEFT,     0x20u, 0x10u},
-        {LYNX_INPUT_RIGHT,    0x10u, 0x20u},
+        {LYNX_INPUT_UP,       0x40u, 0x80u},
+        {LYNX_INPUT_DOWN,     0x80u, 0x40u},
+        {LYNX_INPUT_LEFT,     0x10u, 0x20u},
+        {LYNX_INPUT_RIGHT,    0x20u, 0x10u},
         {LYNX_INPUT_OPTION1,  0x08u, 0x08u},
         {LYNX_INPUT_OPTION2,  0x04u, 0x04u},
         {LYNX_INPUT_B,        0x02u, 0x02u},
@@ -14468,7 +14468,7 @@ static void case_input_orientation(void)
     CHECK_EQ_U64(lynx_read_memory(m, 0xFCB0u, raw, sizeof raw), LYNX_OK);
     CHECK_EQ_U64(lynx_read_cpu_memory(m, 0xFCB0u, mapped, sizeof mapped), LYNX_OK);
     CHECK_NAMED(raw[0] == 0xA5u && raw[1] == 0x5Au &&
-                    mapped[0] == 0x81u && mapped[1] == 0u &&
+                    mapped[0] == 0x41u && mapped[1] == 0u &&
                     memcmp(before_inspection, m, sizeof *m) == 0,
                 "input_orientation.raw-and-mapped-inspection-are-distinct-and-pure");
 
@@ -14631,7 +14631,7 @@ static void case_input_fault_pause(void)
 static void case_input_fault_orientation(void)
 {
     const int failures_before = check_failures;
-    lynx_machine *m = init_input_fault_guest(0x08u);
+    lynx_machine *m = init_input_fault_guest(0u);
     if (m != NULL) {
         input_wait_for_read_request(m, 0xFCB0u,
                                     "input.fault.lefthand-pressed-read-request");

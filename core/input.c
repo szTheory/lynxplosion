@@ -38,7 +38,7 @@ uint8_t lynx__input_peek(const lynx__video_state *video, uint16_t addr)
         uint8_t value = 0u;
         /* MUTATION_ANCHOR_INPUT_DIRECTION: guest Lefthand alone selects the
            direction-bit permutation; the host mask stays logical. */
-        if (video->lefthand != 0u) {
+        if (video->lefthand == 0u) {
             if ((mask & LYNX_INPUT_UP) != 0u) value |= 0x80u;
             if ((mask & LYNX_INPUT_DOWN) != 0u) value |= 0x40u;
             if ((mask & LYNX_INPUT_LEFT) != 0u) value |= 0x20u;

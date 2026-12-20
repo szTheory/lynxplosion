@@ -1736,15 +1736,15 @@ static uint32_t replay_expected_joystick(uint32_t mask, uint32_t lefthand)
         (mask & LYNX_INPUT_OPTION2 ? 0x04u : 0u) |
         (mask & LYNX_INPUT_OPTION1 ? 0x08u : 0u);
     if (lefthand != 0u) {
-        value |= (mask & LYNX_INPUT_UP ? 0x80u : 0u) |
-            (mask & LYNX_INPUT_DOWN ? 0x40u : 0u) |
-            (mask & LYNX_INPUT_LEFT ? 0x20u : 0u) |
-            (mask & LYNX_INPUT_RIGHT ? 0x10u : 0u);
-    } else {
         value |= (mask & LYNX_INPUT_UP ? 0x40u : 0u) |
             (mask & LYNX_INPUT_DOWN ? 0x80u : 0u) |
             (mask & LYNX_INPUT_LEFT ? 0x10u : 0u) |
             (mask & LYNX_INPUT_RIGHT ? 0x20u : 0u);
+    } else {
+        value |= (mask & LYNX_INPUT_UP ? 0x80u : 0u) |
+            (mask & LYNX_INPUT_DOWN ? 0x40u : 0u) |
+            (mask & LYNX_INPUT_LEFT ? 0x20u : 0u) |
+            (mask & LYNX_INPUT_RIGHT ? 0x10u : 0u);
     }
     return value;
 }

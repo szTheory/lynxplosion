@@ -107,9 +107,9 @@ pause_store:
 
 input_masks:
         .if LEFTHAND
-        .byte $01,$02,$80,$40,$20,$10,$08,$04
-        .else
         .byte $01,$02,$40,$80,$10,$20,$08,$04
+        .else
+        .byte $01,$02,$80,$40,$20,$10,$08,$04
         .endif
 probe_lefthand:
         .byte LEFTHAND

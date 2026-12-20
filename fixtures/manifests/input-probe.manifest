@@ -1,7 +1,7 @@
 source = fixtures/diagnostic/input_probe.s (project-authored)
 revision = in-repo
 recipe = pinned ca65 --cpu 65SC02 -DLEFTHAND=0|1 and ld65 -C fixtures/diagnostic/input_probe.cfg -Ln; consumer.frame_replay matrix plus retained v3 released/A tracer
-sha256 = e2ed6a86f63c1eafcd2f45cefe2706d6cd4081469c34bbcc38c6de2bf8b2e2ca
+sha256 = 333590df532ab7c398ba5434f50135515dec43264490a0391166ae756c571705
 config_sha256 = 64daaf42011ef8fc5f49307225ecf8ec082b5fc52cf2c06048f1a52592b730f9
 cc65_pin_sha256 = d3e4bfa57c5a40dd386d1a38b27fffad3bbc296950303f3c9017211465f5c8a1
 cc65_build_recipe = 1
@@ -9,9 +9,9 @@ legacy_source = fixtures/diagnostic/input_probe_tracer.s (project-authored)
 legacy_source_sha256 = 2ce520b03e375e92893ae570f7ab7139a9a07d92b5f23037ab4470fcfa6a1a60
 source_built_legacy_tracer_guest_sha256 = a5bb7afd6b39832240fb98ddb9cecfe8e7bdfbe054b6d7f35a98c76db0b20391
 source_built_legacy_tracer_guest_bytes = 172
-source_built_guest_sha256_lefthand_0 = 312da41f7aba142b16b7a2a6b60b09ded5bed7aa8ad95f1fa2f26b318e917130
+source_built_guest_sha256_lefthand_0 = 9062110e93b7f732690f34f05d57923ae058c6977bcc590e57a39879e834dbda
 source_built_guest_bytes_lefthand_0 = 201
-source_built_guest_sha256_lefthand_1 = 597f21230f818bde1d232294e4f68455006014b102ddce03d74a91d0c846aa15
+source_built_guest_sha256_lefthand_1 = 7d1c79ac82118b2ae5ea1dc1cf909a068326777c610af6f8f8a65ac4e5e6247e
 source_built_guest_bytes_lefthand_1 = 201
 licence = Apache-2.0 project source
 notices = none

@@ -515,11 +515,11 @@ static uint32_t expected_joystick(uint32_t mask, unsigned lefthand)
     uint32_t value = (mask & 16u ? 1u : 0u) | (mask & 32u ? 2u : 0u) |
                      (mask & 128u ? 4u : 0u) | (mask & 64u ? 8u : 0u);
     if (lefthand != 0u) {
-        value |= (mask & 1u ? 0x80u : 0u) | (mask & 2u ? 0x40u : 0u) |
-                 (mask & 4u ? 0x20u : 0u) | (mask & 8u ? 0x10u : 0u);
-    } else {
         value |= (mask & 1u ? 0x40u : 0u) | (mask & 2u ? 0x80u : 0u) |
                  (mask & 4u ? 0x10u : 0u) | (mask & 8u ? 0x20u : 0u);
+    } else {
+        value |= (mask & 1u ? 0x80u : 0u) | (mask & 2u ? 0x40u : 0u) |
+                 (mask & 4u ? 0x20u : 0u) | (mask & 8u ? 0x10u : 0u);
     }
     return value;
 }
