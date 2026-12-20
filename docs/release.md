@@ -199,6 +199,14 @@ preflight and the audit tool. `LYNX_PLATFORM_GATE` exists only so the planted
 control in `tests/gates/release_dry_run_controls.sh` can substitute a stub, and
 production runs leave it unset.
 
+## Release notes for the game
+
+The release notes for the tag that ships Rock Blaster are written at milestone close
+from `docs/rock-blaster.md`; a published release's notes are never edited.
+`release.yml` reads notes only from `docs/release-notes/$TAG.md` and refuses to
+modify an already published release, so editing the tracked `v0.2.0` notes
+cannot change that release and would falsely claim the game is in it.
+
 ## Owner-stop boundary
 
 This procedure does not authorize:
