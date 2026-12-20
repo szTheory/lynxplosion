@@ -420,7 +420,6 @@ static void benchmark_cart(uint8_t *image, size_t length)
         fail("lynx_state_digest refused the cart guest machine");
     }
     free(drained);
-    free(records);
 
     uint64_t elapsed[RUN_COUNT];
     for (unsigned run = 0u; run < RUN_COUNT; run++) {
@@ -444,6 +443,10 @@ static void benchmark_cart(uint8_t *image, size_t length)
         }
         require_same_digest(reference_digest, digest, "cart_guest", run + 1u);
     }
+    /* The ring still retains the caller-owned buffer until the first reload
+       above clears the configuration. Keep it alive across every timed
+       advance and digest, then free it once the loop is finished. */
+    free(records);
     report_rate("cart_guest_ticks", CART_GUEST_BUDGET, elapsed, "ticks/s");
     report_rate("cart_port_reads", cart_reads, elapsed, "reads/s");
     lynx_machine_deinit(machine);
