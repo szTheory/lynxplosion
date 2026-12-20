@@ -385,6 +385,13 @@ static void run_guest(void)
             }
             break;
         case LYNX_STOP_BUDGET:
+            /* At the guest-time limit the core returns BUDGET with no
+               progress; let the post-loop check mark the guest stopped and
+               warn. A budget stop that consumed ticks simply ends this
+               frame's advance. */
+            if (result.ticks_consumed == 0u) {
+                break;
+            }
             return;
         default:
             break;
