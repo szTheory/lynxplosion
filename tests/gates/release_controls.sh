@@ -46,8 +46,9 @@ case $work in
 esac
 work_parent=${work_abs%/*}
 work_leaf=${work_abs##*/}
-[ -n "$work_parent" ] && [ -n "$work_leaf" ] ||
+if [ -z "$work_parent" ] || [ -z "$work_leaf" ]; then
   refuse_work "path has no final directory name"
+fi
 [ -d "$work_parent" ] || refuse_work "parent directory does not exist"
 canonical_parent=$(CDPATH='' cd -P "$work_parent" 2>/dev/null && pwd -P) ||
   refuse_work "parent cannot be resolved"
