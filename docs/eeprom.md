@@ -173,5 +173,6 @@ machine is deterministic. They do not show that it matches physical hardware.
 - No public device override exists in this phase.
 - No endurance, retention or physical timing behavior is claimed. The model is a
   deterministic software model, not hardware accuracy.
-- Save storage is the host's responsibility; libretro save serialization and a
-  shipped-artifact round trip are Phase 17 work.
+- Save storage is the host's responsibility. The shipped-artifact round trip
+  landed in Phase 17; libretro save persistence (save-RAM exposure) is deferred
+  and recorded in STATE.md Deferred Items.
