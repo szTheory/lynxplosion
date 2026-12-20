@@ -12398,7 +12398,11 @@ static void check_mapped_opcode_fetches(void)
             const uint16_t address = device_addresses[route];
             const uint32_t mask = address == 0xFCB0u ? nop_mask : 0u;
             const uint32_t undefined_mask = address == 0xFCB0u ? bit_opcode_mask : 0u;
-            const uint8_t mapped_opcode = address == 0xFDA0u ? 0x0Au : 0xEAu;
+            /* FCB0 carries the direction levels: with Lefthand clear the
+               cc65/Handy reference maps UP/DOWN/RIGHT to 0x80/0x40/0x10, so
+               the nop mask plus Option 1 and B reads back 0xDA. */
+            const uint8_t mapped_opcode = address == 0xFDA0u ? 0x0Au :
+                                          address == 0xFCB0u ? 0xDAu : 0xEAu;
             const char *route_name = address == 0xFCB0u ? "suzy" :
                                      address == 0xFDA0u ? "mikey-video" : "mikey-timer";
             check_mapped_opcode_fetch(profiles[i], address, mask, mapped_opcode, 0x07u, 0,
