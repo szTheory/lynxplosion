@@ -825,6 +825,42 @@ static void case_serialize(void)
     free(first);
     free(image);
     retro_unload_game();
+
+    /* INT-02: a restore must clear the adapter's guest-stop latch. This BLL
+       executes LDA #$AA and then 0x07, an opcode the profile-NONE table leaves
+       undefined, so the first retro_run drives the guest to a stop. Restoring
+       the pre-stop snapshot and running again must advance the machine; a
+       latch left set would skip run_guest and leave the snapshot unchanged. */
+    static const uint8_t stop_program[] = {0xA9u, 0xAAu, 0x07u};
+    const size_t stop_len = 10u + sizeof stop_program;
+    uint8_t *stop_bll = make_bll_object(stop_len, (uint16_t)stop_len, 0x0200u);
+    require(stop_bll != NULL, "allocate the stop BLL fixture");
+    memcpy(stop_bll + 10u, stop_program, sizeof stop_program);
+    struct retro_game_info stop_game = {
+        .path = "stop.bll", .data = stop_bll, .size = stop_len,
+    };
+    require(retro_load_game(&stop_game), "adapter rejected the stop BLL fixture");
+    const size_t stop_size = retro_serialize_size();
+    require(stop_size > 0u, "the stop BLL fixture reports no snapshot size");
+    uint8_t *before = malloc(stop_size);
+    uint8_t *after = malloc(stop_size);
+    require(before != NULL && after != NULL, "allocate stop-resume snapshot buffers");
+    require(retro_serialize(before, stop_size), "save the pre-stop snapshot");
+
+    guest_stopped_logged = false;
+    retro_run();
+    require(guest_stopped_logged, "the stop BLL fixture did not drive the guest to a stop");
+
+    require(retro_unserialize(before, stop_size), "restore the pre-stop snapshot");
+    retro_run();
+    require(retro_serialize(after, stop_size), "save after the restored run");
+    require(memcmp(before, after, stop_size) != 0,
+            "a restored machine did not advance after a guest stop");
+
+    free(after);
+    free(before);
+    free(stop_bll);
+    retro_unload_game();
 }
 
 static void case_serialize_cross_build(void)

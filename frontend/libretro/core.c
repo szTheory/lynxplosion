@@ -448,7 +448,14 @@ bool retro_unserialize(const void *data, size_t len)
     if (machine == NULL || data == NULL) {
         return false;
     }
-    return lynx_snapshot_restore(machine, (const uint8_t *)data, len) == LYNX_OK;
+    if (lynx_snapshot_restore(machine, (const uint8_t *)data, len) != LYNX_OK) {
+        return false;
+    }
+    /* A successful restore replaces the machine state the adapter's stop
+       latch described. Leave the presented frame and clock remainder alone:
+       they belong to the host presentation cadence, not the snapshot. */
+    guest_stopped = false;
+    return true;
 }
 void retro_cheat_reset(void) {}
 void retro_cheat_set(unsigned index, bool enabled, const char *code)
