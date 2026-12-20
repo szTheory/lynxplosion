@@ -128,12 +128,15 @@ while IFS= read -r manifest; do
   # Key validation: findings arrive on standard error, one per line.
   sh "$validator" --startup-tiers "A none cart shim" \
     --required "source revision recipe sha256 licence notices allowed_use startup_tier profile evidence_tier" \
-    --optional "files independence wrapper_sha256 config_sha256 cc65_pin_sha256 cc65_build_recipe legacy_source legacy_source_sha256 source_built_legacy_tracer_guest_sha256 source_built_legacy_tracer_guest_bytes source_built_guest_sha256_lefthand_0 source_built_guest_bytes_lefthand_0 source_built_guest_sha256_lefthand_1 source_built_guest_bytes_lefthand_1 av_config_sha256 av_guest_sha256 av_guest_bytes" "$root/$manifest" 2>&1 |
+    --optional "files independence wrapper_sha256 config_sha256 cc65_pin_sha256 cc65_build_recipe legacy_source legacy_source_sha256 source_built_legacy_tracer_guest_sha256 source_built_legacy_tracer_guest_bytes source_built_guest_sha256_lefthand_0 source_built_guest_bytes_lefthand_0 source_built_guest_sha256_lefthand_1 source_built_guest_bytes_lefthand_1 av_config_sha256 av_guest_sha256 av_guest_bytes lynxdev_commit lynxdev_archive_sha256 lynx_games_commit lynx_games_archive_sha256 game_bytes lbl_sha256 upstream_license_sha256 notice_sha256" "$root/$manifest" 2>&1 |
     sed "s|$root/||" |
     sed 's|^validate-kv: |check-manifests: |' >>"$findings"
 
   # A/V build provenance is independent of the input-probe group: its
-  # config identity and source-built guest identity must travel together.
+  # config identity and source-built guest identity must travel together; the
+  # game provenance group below is likewise all-or-none. Both write findings
+  # through one redirect.
+  {
   awk -v m="$manifest" '
     {
       i = index($0, " = ")
@@ -159,7 +162,56 @@ while IFS= read -r manifest; do
         }
       }
     }
-  ' "$root/$manifest" >>"$findings"
+  ' "$root/$manifest"
+
+  # Game provenance travels as one group: the two source commits, their archive
+  # digests, the built identity, the licence and the notice are recorded
+  # together, and each value has its declared shape.
+  awk -v m="$manifest" '
+    {
+      i = index($0, " = ")
+      if (i > 0) {
+        key = substr($0, 1, i - 1)
+        value = substr($0, i + 3)
+        if (key == "lynxdev_commit" || key == "lynxdev_archive_sha256" ||
+            key == "lynx_games_commit" || key == "lynx_games_archive_sha256" ||
+            key == "game_bytes" || key == "lbl_sha256" ||
+            key == "upstream_license_sha256" || key == "notice_sha256") {
+          seen[key] = value
+          count++
+        }
+      }
+    }
+    END {
+      if (count > 0) {
+        split("lynxdev_commit lynxdev_archive_sha256 lynx_games_commit lynx_games_archive_sha256 game_bytes lbl_sha256 upstream_license_sha256 notice_sha256", keys, " ")
+        for (i = 1; i <= 8; i++) {
+          if (!(keys[i] in seen)) {
+            printf "check-manifests: %s: incomplete game provenance group: missing key: %s\n", m, keys[i]
+          }
+        }
+        if (("lynxdev_commit" in seen) &&
+            (length(seen["lynxdev_commit"]) != 40 || seen["lynxdev_commit"] ~ /[^0-9a-f]/)) {
+          printf "check-manifests: %s: lynxdev_commit must be 40 lowercase hex digits\n", m
+        }
+        if (("lynx_games_commit" in seen) &&
+            (length(seen["lynx_games_commit"]) != 40 || seen["lynx_games_commit"] ~ /[^0-9a-f]/)) {
+          printf "check-manifests: %s: lynx_games_commit must be 40 lowercase hex digits\n", m
+        }
+        split("lynxdev_archive_sha256 lynx_games_archive_sha256 lbl_sha256 upstream_license_sha256 notice_sha256", digests, " ")
+        for (i = 1; i <= 5; i++) {
+          if ((digests[i] in seen) &&
+              (length(seen[digests[i]]) != 64 || seen[digests[i]] ~ /[^0-9a-f]/)) {
+            printf "check-manifests: %s: %s must be 64 lowercase hex digits\n", m, digests[i]
+          }
+        }
+        if (("game_bytes" in seen) && seen["game_bytes"] !~ /^[1-9][0-9]*$/) {
+          printf "check-manifests: %s: game_bytes must be a positive decimal integer\n", m
+        }
+      }
+    }
+  ' "$root/$manifest"
+  } >>"$findings"
 
   # The identity, looked up by key so the order inside the file is free.
   awk -v m="$manifest" '

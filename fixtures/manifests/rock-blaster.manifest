@@ -1,0 +1,19 @@
+source = geekychris/lynx_games rock_blaster at d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e via geekychris/lynxdev cd74e90795403c1dd367c305020e0ca33740b23b sdk
+revision = d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e
+recipe = sh scripts/build-rock-blaster.sh: make RELEASE=1 with the pinned cc65; verifies the .lnx SHA-256 and size
+sha256 = 8a5357efc66bddf12f558145516341b77f69e95e8c9fd25c517f42b84281b541
+licence = MIT (Copyright (c) 2026 Chris Collins); linked cc65 runtime zlib
+notices = docs/licenses/rock-blaster-MIT.txt; docs/licenses/cc65-zlib.txt
+allowed_use = release artifact content and automated play evidence; MIT-licensed at the pinned upstream commits; no independent legal review
+startup_tier = shim
+profile = lynx1,lynx2
+evidence_tier = R
+lynxdev_commit = cd74e90795403c1dd367c305020e0ca33740b23b
+lynxdev_archive_sha256 = 3b24109142e1dab629d76cbaf87f7abe237c7ea5d8d76da672308d1255dd6f8b
+lynx_games_commit = d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e
+lynx_games_archive_sha256 = 44f038f6794903916cddef884c1fa5c78d71b0cf257ec6c4377fad99f4767edd
+game_bytes = 24801
+lbl_sha256 = e353cd38a76f77af734b750365f398dbe7bca4696b516c2ea8993fd6fa97c414
+upstream_license_sha256 = 2de4e47e7d765cb87e91d32a228999b2c902c2ae1afeaf46151a57a6a64c641d
+notice_sha256 = ffb271063e9c1f8b505ccb020d35f1de4c4dfc1bb4718480caa3c40e9e75a1a9
+files = fixtures/pins/rock-blaster.pins

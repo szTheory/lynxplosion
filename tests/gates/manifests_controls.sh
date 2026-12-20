@@ -225,6 +225,22 @@ source_built_guest_bytes_lefthand_1 = 201
 EOF2
 }
 
+# Add the game provenance group introduced for the Rock Blaster manifest. The
+# commit and digest shapes match the group's own checks; the values need not
+# match a real build because this control only exercises the group contract.
+append_game_provenance_fields() {
+  cat >>"$1" <<EOF2
+lynxdev_commit = 0123456789abcdef0123456789abcdef01234567
+lynxdev_archive_sha256 = $hash64
+lynx_games_commit = 89abcdef0123456789abcdef0123456789abcdef
+lynx_games_archive_sha256 = $hash64
+game_bytes = 24801
+lbl_sha256 = $hash64
+upstream_license_sha256 = $hash64
+notice_sha256 = $hash64
+EOF2
+}
+
 # run_check DIR: sets rc and out (both streams).
 run_check() {
   rc=0
@@ -576,5 +592,20 @@ make_tree "$t"
 append_input_probe_fields "$t/fixtures/manifests/a.manifest"
 printf 'source_built_guest_sha256_lefthand_2 = %s\n' "$hash64" >>"$t/fixtures/manifests/a.manifest"
 expect_reject input_probe_unknown_key "$t" "source_built_guest_sha256_lefthand_2: unknown key"
+
+# 18. The game provenance group is accepted when complete and rejected when one
+# member is missing; the group is all-or-none.
+make_tree "$t"
+append_game_provenance_fields "$t/fixtures/manifests/a.manifest"
+run_check "$t"
+[ "$rc" -eq 0 ] || fail game_provenance_extension "complete game provenance group was rejected: $out"
+ok game_provenance_extension
+
+make_tree "$t"
+append_game_provenance_fields "$t/fixtures/manifests/a.manifest"
+sed '/^lynx_games_archive_sha256 = /d' "$t/fixtures/manifests/a.manifest" >"$work/m"
+cp "$work/m" "$t/fixtures/manifests/a.manifest"
+expect_reject game_provenance_incomplete "$t" \
+  "incomplete game provenance group: missing key: lynx_games_archive_sha256"
 assert_owned_work
 rm -rf "$work"
