@@ -2,7 +2,7 @@
 # Local libFuzzer lane (HOST-06).
 #
 # Builds exactly the Clang fuzz preset from CMakePresets.json and runs one or
-# both harnesses for a bounded wall time over an untracked, project-authored
+# more harnesses for a bounded wall time over an untracked, project-authored
 # corpus. A crash artifact is written under fuzz/artifacts/ (also untracked)
 # and is the input to a named test mutation; it is never committed. Nothing
 # here publishes, uploads or reads owner data.

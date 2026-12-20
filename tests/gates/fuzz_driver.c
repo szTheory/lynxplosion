@@ -1,4 +1,4 @@
-/* Deterministic host driver for the two libFuzzer harnesses.
+/* Deterministic host driver for the four libFuzzer harnesses.
 
    libFuzzer supplies the inputs in the opt-in lane. This driver supplies a
    fixed input set instead, so the check build verifies the same entry points

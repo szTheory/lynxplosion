@@ -1,6 +1,6 @@
 # Opt-in fuzz lane gates. LYNX_FUZZ is OFF in the check preset, so this build
 # never compiles or registers a fuzzer. These cases verify the opt-in surface
-# and drive the two harness entry points on a fixed input set under the same
+# and drive the four harness entry points on a fixed input set under the same
 # ASan/UBSan warning set the core uses. The libFuzzer mutation loop itself is
 # run only through scripts/fuzz.sh on a host with an LLVM libFuzzer runtime.
 set(LYNX_FUZZ_GATE_SCRIPTS ${PROJECT_SOURCE_DIR}/tests/gates)
