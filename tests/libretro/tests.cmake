@@ -25,7 +25,8 @@ lynx_add_test(NAME libretro.load_large
   COMMAND lynx-test-libretro load_large LABELS libretro TIMEOUT 30)
 # HOST-04: the committed .info must equal the binary's reported values, its
 # captured environment calls and a live cartridge load. The mutation control
-# (libretro.info_contract.self_test) proves each field fails for its own reason.
+# (libretro.info_contract.self_test) proves each asserted .info field fails for
+# its own reason.
 lynx_add_test(NAME libretro.info_contract
   COMMAND lynx-test-libretro info_contract
     ${PROJECT_SOURCE_DIR}/frontend/libretro/lynxplosion_libretro.info

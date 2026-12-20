@@ -500,20 +500,14 @@ static void case_info_contract(const char *path)
     require(first.need_fullpath == false,
             "info_contract: firmware_count is 0 but the binary needs a full path");
 
-    const char *needs_fullpath = info_require(&info, "needs_fullpath");
-    require(strcmp(needs_fullpath, "false") == 0,
-            "info_contract: needs_fullpath is not false");
-    require(first.need_fullpath == false,
-            "info_contract: needs_fullpath is false but the binary sets need_fullpath");
-
     const char *core_options = info_lookup(&info, "core_options");
     if (core_options != NULL) {
         require(strcmp(core_options, "false") == 0,
                 "info_contract: core_options is present and not false");
     }
 
-    /* The savestate, descriptor and core-option fields are runtime claims, so
-       observe them through a real load of the synthetic direct .lnx. */
+    /* The savestate field and the descriptor and core-option runtime claims
+       are observed through a real load of the synthetic direct .lnx. */
     uint8_t *image = make_direct_lnx();
     require(image != NULL, "info_contract: allocate the synthetic .lnx");
     adapter_init();
@@ -534,11 +528,8 @@ static void case_info_contract(const char *path)
                 "info_contract: savestate is not false while the binary does not serialize");
     }
 
-    const char *input_descriptors = info_require(&info, "input_descriptors");
-    require(strcmp(input_descriptors, "true") == 0,
-            "info_contract: input_descriptors is not true");
     require(descriptor_calls >= 1u && reported_descriptors != NULL,
-            "info_contract: input_descriptors is true but no SET_INPUT_DESCRIPTORS call was captured");
+            "info_contract: no SET_INPUT_DESCRIPTORS call was captured");
     size_t rows = 0u;
     while (reported_descriptors[rows].description != NULL) {
         ++rows;

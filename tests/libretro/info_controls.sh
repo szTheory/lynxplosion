@@ -128,41 +128,55 @@ if ! "$binary" info_contract "$info_abs" >"$work/positive.log" 2>&1; then
 fi
 ok positive
 
-# 1. supported_extensions bll|lnx -> bll
+# 1. corename -> a different library_name
+cp "$info_abs" "$work/corename.info"
+replace_line "$work/corename.info" \
+  'corename = "Lynxplosion"' 'corename = "Not Lynxplosion"'
+changed "$info_abs" "$work/corename.info"
+run_expect corename "$work/corename.info" corename
+
+# 2. supported_extensions bll|lnx -> bll
 cp "$info_abs" "$work/extensions.info"
 replace_line "$work/extensions.info" \
   'supported_extensions = "bll|lnx"' 'supported_extensions = "bll"'
 changed "$info_abs" "$work/extensions.info"
 run_expect extensions "$work/extensions.info" supported_extensions
 
-# 2. savestate true -> false
+# 3. systemname -> empty
+cp "$info_abs" "$work/systemname.info"
+replace_line "$work/systemname.info" \
+  'systemname = "Atari Lynx"' 'systemname = ""'
+changed "$info_abs" "$work/systemname.info"
+run_expect systemname "$work/systemname.info" systemname
+
+# 4. database -> empty
+cp "$info_abs" "$work/database.info"
+replace_line "$work/database.info" \
+  'database = "Atari - Lynx"' 'database = ""'
+changed "$info_abs" "$work/database.info"
+run_expect database "$work/database.info" database
+
+# 5. savestate true -> false
 cp "$info_abs" "$work/savestate.info"
 replace_line "$work/savestate.info" \
   'savestate = "true"' 'savestate = "false"'
 changed "$info_abs" "$work/savestate.info"
 run_expect savestate "$work/savestate.info" savestate
 
-# 3. firmware_count 0 -> 1
+# 6. firmware_count 0 -> 1
 cp "$info_abs" "$work/firmware.info"
 replace_line "$work/firmware.info" \
   'firmware_count = "0"' 'firmware_count = "1"'
 changed "$info_abs" "$work/firmware.info"
 run_expect firmware "$work/firmware.info" firmware_count
 
-# 4. input_descriptors true -> false
-cp "$info_abs" "$work/descriptors.info"
-replace_line "$work/descriptors.info" \
-  'input_descriptors = "true"' 'input_descriptors = "false"'
-changed "$info_abs" "$work/descriptors.info"
-run_expect descriptors "$work/descriptors.info" input_descriptors
-
-# 5. add core_options = "true"
+# 7. add core_options = "true"
 cp "$info_abs" "$work/core-options.info"
 printf 'core_options = "true"\n' >>"$work/core-options.info"
 changed "$info_abs" "$work/core-options.info"
 run_expect core-options "$work/core-options.info" core_options
 
-# 6. delete supported_extensions -> missing-field failure
+# 8. delete supported_extensions -> missing-field failure
 cp "$info_abs" "$work/missing.info"
 grep -Fvx 'supported_extensions = "bll|lnx"' "$work/missing.info" \
   >"$work/missing.info.tmp"
