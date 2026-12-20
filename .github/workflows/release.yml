@@ -168,7 +168,7 @@ jobs:
           receipt_archive_sha=$(sed -n \
             's/.*"archive_sha256":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
           receipt_source_sha=$(sed -n \
-            's/.*"source_sha":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
+            's/.*"source_sha":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' build-receipt.json)
           receipt_info_version=$(sed -n \
             's/.*"info_display_version":[[:space:]]*"\([^"]*\)".*/\1/p' build-receipt.json)
           if [ "$receipt_archive_sha" != "$sidecar_sha" ]; then
