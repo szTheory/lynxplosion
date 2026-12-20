@@ -1,0 +1,8 @@
+claim = EEPROM data and state round-trip through snapshot format 11 and a fresh process, proven as a deterministic software model (R), not hardware accuracy
+profile = none
+content_sha256 = 6a7c6a80f1a7b765913d53fe58ca9de636bb36483ec4256e8558c3025d8ad1bf
+startup_tier = shim
+boot_path = shim
+evidence_tier = R
+inventory_sha256 = 5c38347c0cab194c92c9eb29d78351c0dbf1605fea601b5cb7bb0513822b9da7
+evidence = api.eeprom_snapshot api.eeprom_snapshot_refusal det.eeprom_fresh

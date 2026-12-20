@@ -1,0 +1,51 @@
+name: Fuzz
+
+# The weekly HOST-06 lane: one bounded libFuzzer run per harness over the
+# untracked project-authored corpus. This is verification only. It publishes
+# nothing on success, uploads a crash artifact only on failure, uses
+# contents: read, and crosses no owner stop. The same command runs locally via
+# scripts/fuzz.sh; see docs/fuzzing.md for the corpus and finding policy.
+on:
+  schedule:
+    - cron: '41 4 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    # Arithmetic bound: build (~3 min) plus four 180-second bounded harness runs
+    # (~12 min), about 15 minutes inside the 25-minute job timeout. The harness
+    # default is `all`, so all four names in scripts/fuzz.sh run without a list.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: Install Clang with libFuzzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - name: Require Clang and the libFuzzer runtime
+        run: |
+          clang --version
+          printf 'int LLVMFuzzerTestOneInput(const unsigned char *d, unsigned long s) { return (d != 0 && s == 0u) ? 1 : 0; }\n' > /tmp/fuzz-probe.c
+          clang -fsanitize=fuzzer /tmp/fuzz-probe.c -o /tmp/fuzz-probe
+      - name: Run the bounded fuzz lane
+        run: sh scripts/fuzz.sh --seconds 180
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14

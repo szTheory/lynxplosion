@@ -1,11 +1,11 @@
-/* Snapshot save and restore, legacy format 8, feature format 9 and Suzy
-   continuation format 10.
+/* Snapshot save and restore, legacy format 8, feature format 9, Suzy
+   continuation format 10 and cartridge format 11.
 
    A snapshot is a header followed by a payload. Every integer is
    little-endian and is written and read one field at a time, never by copying
    a struct, so padding bytes and host byte order never reach the blob.
 
-   Header (256 bytes), in order:
+   Header (256 bytes for formats 8, 9 and 10), in order:
      0    magic          8 bytes  "LYNXSNAP"
      8    format_version u32      8
      12   header_len     u32      256
@@ -23,6 +23,14 @@
      216  payload_len    u32      78196
      220  payload_sha256 32       SHA-256 of the payload
      252  timing_policy  u32
+   Format 11 grows the header to 320 bytes: the unchanged 256-byte prefix
+   followed by a 64-byte identity extension at offsets 256-319:
+     256  normalized payload SHA-256 32  the instance's LNX1 descriptor hash
+     288  cart image length u32          the accepted .lnx file length
+     292  cart present      u32          1
+     296  EEPROM organization u32        0 while EEPROM is absent
+     300  cart cost         u8           priced cart access cost
+     301  reserved          19           zero
    Legacy payload (78196 bytes), offsets relative to its start:
      0  pc u16        2  a      3  x      4  y      5  s
      6  p (bits 4 and 5 set)    7  cpu latches (lynx__cpu.flags)
@@ -42,9 +50,12 @@
      78108 Suzy state: fieldwise 88-byte record
    Format 9 appends 100 bytes to that payload: u32 feature mask, 64-byte UART
    record, and 32-byte Video Policy 2 record. Format 10 retains that prefix
-   and appends the fixed 176-byte Suzy continuation. All fields are
-   little-endian; every unassigned byte is zero and validated as zero. The
-   fixed extensions keep prior formats stable as selected features gain state.
+   and appends the fixed 176-byte Suzy continuation. Format 11 retains the
+   unchanged format-10 prefix and appends the 128-byte cart record and the
+   2,176-byte EEPROM region, for an 80,776-byte payload and an 81,096-byte
+   total. All fields are little-endian; every unassigned byte is zero and
+   validated as zero. The fixed extensions keep prior formats stable as
+   selected features gain state.
    The profile is not in the payload: it is part of the header identity. The
    CPU request and wake_pending are derived state and are never stored; restore
    recomputes them from CPU state, timer pending bits and the serial IRQ latch.
@@ -64,9 +75,9 @@
    Formats 1 through 7 are refused as version errors.
 
    Reversibility: each format requires the same build and matching feature
-   selection. Format 8 is accepted only for legacy machines; formats 9 and 10
-   are accepted only for machines whose selected feature mask matches the blob.
-   No migration is attempted between formats or builds. */
+   selection. Format 8 is accepted only for legacy machines; formats 9, 10
+   and 11 are accepted only for machines whose selected feature mask matches
+   the blob. No migration is attempted between formats or builds. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -94,7 +105,16 @@ enum {
     OFF_PAYLOAD_LEN = OFF_OBJECT_LEN + 4,
     OFF_PAYLOAD_SHA = OFF_PAYLOAD_LEN + 4,
     OFF_TIMING_POLICY = OFF_PAYLOAD_SHA + 32,
-    OFF_END = OFF_TIMING_POLICY + 4
+    OFF_END = OFF_TIMING_POLICY + 4,
+    /* Format 11 grows the header to 320 bytes. The 64-byte extension carries
+       the normalized-payload digest and the cart identity; its first 44 bytes
+       are named, the remaining 20 stay zero. */
+    OFF_CART_NORMALIZED_SHA = 256,
+    OFF_CART_IMAGE_LEN = OFF_CART_NORMALIZED_SHA + 32,
+    OFF_CART_PRESENT = OFF_CART_IMAGE_LEN + 4,
+    OFF_CART_EEPROM_ORG = OFF_CART_PRESENT + 4,
+    OFF_CART_COST = OFF_CART_EEPROM_ORG + 4,
+    OFF_CART_END = LYNX__SNAPSHOT_HEADER_LEN_CART
 };
 
 /* Payload field offsets, relative to the start of the payload. */
@@ -128,6 +148,12 @@ enum {
 };
 
 _Static_assert(OFF_END == (int)LYNX__SNAPSHOT_HEADER_LEN, "snapshot header length");
+_Static_assert(OFF_CART_NORMALIZED_SHA == 256, "format-11 extension starts at 256");
+_Static_assert(OFF_CART_IMAGE_LEN == 288, "format-11 cart image length offset");
+_Static_assert(OFF_CART_PRESENT == 292, "format-11 cart present offset");
+_Static_assert(OFF_CART_EEPROM_ORG == 296, "format-11 EEPROM organization offset");
+_Static_assert(OFF_CART_COST == 300, "format-11 cart cost offset");
+_Static_assert(OFF_CART_END == 320, "format-11 header extension ends at 320");
 _Static_assert(P_END == (int)LYNX__SNAPSHOT_PAYLOAD_LEN, "snapshot payload length");
 _Static_assert(P_PAGE_LATCH + 1 == P_TICKS, "snapshot byte fields meet the clock fields");
 _Static_assert(P_TIMERS == 65568, "timer bank follows RAM without padding");
@@ -179,6 +205,7 @@ _Static_assert(S_PENDING_OPERATION + 1 == S_PENDING_PIXEL_ADDRESS &&
 static int bytes_zero(const uint8_t *bytes, size_t count);
 static uint32_t selected_features(const lynx_machine *m);
 static size_t snapshot_payload_size(const lynx_machine *m);
+static size_t header_len_for(const lynx_machine *m);
 
 static void put_u16(uint8_t *p, uint16_t v)
 {
@@ -357,7 +384,7 @@ bool lynx__uart_valid(const lynx__uart_state *uart, uint64_t ticks)
     return true;
 }
 
-static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN -
+static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_CART_PAYLOAD_LEN -
                                                    LYNX__SNAPSHOT_PAYLOAD_LEN],
                                      const lynx_machine *m)
 {
@@ -427,6 +454,16 @@ static void snapshot_extension_write(uint8_t out[LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN
         sprite[S_LATCHED_MODE_BITS] = s->latched_mode_bits;
         sprite[S_RESERVED] = s->row_end_seen;
         sprite[S_RESERVED + 1u] = s->reserved;
+    }
+    /* Format 11 writes the 128-byte cart record and the 2,176-byte EEPROM
+       region after the unchanged format-10 prefix. Both are written only for a
+       present cartridge: formats 8/9/10 and the Suzy extension buffer are too
+       small for the region. A no-device machine writes the region zero. */
+    if (m->cart.present != 0u) {
+        uint8_t *record = out + (LYNX__SNAPSHOT_CART_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET);
+        lynx__cart_snapshot_write(record, m);
+        lynx__eeprom_snapshot_write(
+            out + (LYNX__SNAPSHOT_EEPROM_OFFSET - LYNX__SNAPSHOT_FEATURE_OFFSET), m);
     }
 }
 
@@ -694,6 +731,10 @@ static int sprite_state_valid(const lynx__sprite_state *s, uint64_t ticks,
          (s->scb_length < 5u ||
           s->scb_length > LYNX__SUZY_SPRITE_SCB_BYTES)) ||
         s->row_source_length > 254u || s->collision > 0x0Fu ||
+        /* The runtime refuses at the step limit (core/machine.c), so no run
+           can store a counter above it. A larger value is an unreachable
+           state and must be refused, not applied. */
+        s->chain_counter > LYNX__SUZY_SPRITE_STEP_LIMIT ||
         s->horizontal_accumulator < 0 || s->horizontal_accumulator > 255 ||
         s->vertical_accumulator < 0 || s->vertical_accumulator > 255 ||
         s->stretch_accumulator < 0 || s->tilt_accumulator < 0 ||
@@ -890,6 +931,11 @@ static uint32_t selected_features(const lynx_machine *m)
     if (m->cfg.timing_policy == LYNX_TIMING_POLICY_SUZY1) {
         features |= LYNX__SNAPSHOT_FEATURE_SUZY;
     }
+    /* A present cartridge selects the identity-only format-11 continuation.
+       CART does not imply SUZY; the feature bits are independent. */
+    if (m->cart.present != 0u) {
+        features |= LYNX__SNAPSHOT_FEATURE_CART;
+    }
     return features;
 }
 
@@ -900,6 +946,9 @@ static bool extended_snapshot(const lynx_machine *m)
 
 static size_t snapshot_payload_size(const lynx_machine *m)
 {
+    if ((selected_features(m) & LYNX__SNAPSHOT_FEATURE_CART) != 0u) {
+        return (size_t)LYNX__SNAPSHOT_CART_PAYLOAD_LEN;
+    }
     if ((selected_features(m) & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u) {
         return (size_t)LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN;
     }
@@ -907,13 +956,23 @@ static size_t snapshot_payload_size(const lynx_machine *m)
                                   (size_t)LYNX__SNAPSHOT_PAYLOAD_LEN;
 }
 
+static size_t header_len_for(const lynx_machine *m)
+{
+    return (selected_features(m) & LYNX__SNAPSHOT_FEATURE_CART) != 0u ?
+               (size_t)LYNX__SNAPSHOT_HEADER_LEN_CART :
+               (size_t)LYNX__SNAPSHOT_HEADER_LEN;
+}
+
 static size_t snapshot_size_for(const lynx_machine *m)
 {
-    return (size_t)LYNX__SNAPSHOT_HEADER_LEN + snapshot_payload_size(m);
+    return header_len_for(m) + snapshot_payload_size(m);
 }
 
 static uint32_t snapshot_format_for(const lynx_machine *m)
 {
+    if ((selected_features(m) & LYNX__SNAPSHOT_FEATURE_CART) != 0u) {
+        return LYNX__SNAPSHOT_FORMAT_CART;
+    }
     if ((selected_features(m) & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u) {
         return LYNX__SNAPSHOT_FORMAT_SUZY;
     }
@@ -968,21 +1027,35 @@ static int timer_bank_valid(const lynx__timer_bank *bank, uint64_t ticks,
     return 1;
 }
 
-static uint64_t max_public_ready_span(uint8_t cost_model, uint32_t timing_policy)
+static uint64_t max_public_ready_span(uint8_t cost_model, uint32_t timing_policy,
+                                      uint8_t cart_cost_ticks)
 {
     /* Every granted cycle returns after at least one tick has elapsed. The
        production video schedule uses at most five ticks; the legacy test
-       table's largest price is test_skew=14. */
+       table's largest price is test_skew=14. A cart cycle may be priced up to
+       cart_cost_ticks, so its positive remaining span is that price minus the
+       tick already elapsed. */
+    uint64_t span;
     if (timing_policy == LYNX_TIMING_POLICY_VIDEO_POLICY1 ||
-        lynx__timing_policy_video2_compatible(timing_policy)) return 4u;
-    switch (cost_model) {
-    case LYNX__COST_FLAT5:
-        return 4u;
-    case LYNX__COST_TEST_SKEW:
-        return 13u;
-    default:
-        return 0u;
+        lynx__timing_policy_video2_compatible(timing_policy)) {
+        span = 4u;
+    } else {
+        switch (cost_model) {
+        case LYNX__COST_FLAT5:
+            span = 4u;
+            break;
+        case LYNX__COST_TEST_SKEW:
+            span = 13u;
+            break;
+        default:
+            span = 0u;
+            break;
+        }
     }
+    if (cart_cost_ticks != 0u && (uint64_t)cart_cost_ticks - 1u > span) {
+        span = (uint64_t)cart_cost_ticks - 1u;
+    }
+    return span;
 }
 
 static void video_snapshot_write(uint8_t *out, const lynx__video_state *video)
@@ -1025,6 +1098,10 @@ static void audio_snapshot_write(uint8_t *out, const lynx__audio_state *audio)
         record[9] = (uint8_t)channel->integrator;
     }
     out[40] = audio->stereo_disable;
+    /* MPAN occupies the last byte of the former 114..117 reserved group. A
+       pre-MPAN snapshot carries zero there, which is the reset value, so no
+       format bump is needed and every existing snapshot restores unchanged. */
+    out[117] = audio->mpan;
     out[41] = audio->ring_cursor;
     memcpy(out + 42, audio->ring_debt, sizeof audio->ring_debt);
     put_u32(out + 106, audio->ring_debt_high);
@@ -1052,19 +1129,24 @@ static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
     static const uint8_t domain_v4[] = "lynxplosion.guest-state.v4";
     static const uint8_t domain_v5[] = "lynxplosion.guest-state.v5";
     static const uint8_t domain_v6[] = "lynxplosion.guest-state.v6";
+    static const uint8_t domain_v7[] = "lynxplosion.guest-state.v7";
     uint8_t cpu[13];
     uint8_t timer_records[LYNX__TIMER_COUNT * 4u + 4u];
     uint8_t video[LYNX__VIDEO_SNAPSHOT_LEN];
     uint8_t audio[LYNX__AUDIO_SNAPSHOT_LEN];
     uint8_t suzy[LYNX__SUZY_SNAPSHOT_LEN];
-    uint8_t extension[LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN -
+    uint8_t extension[LYNX__SNAPSHOT_CART_PAYLOAD_LEN -
                       LYNX__SNAPSHOT_PAYLOAD_LEN];
     uint8_t digest[32];
     lynx__sha256 hash;
     const bool extended = extended_snapshot(m);
+    const bool has_cart = (selected_features(m) & LYNX__SNAPSHOT_FEATURE_CART) != 0u;
     const bool has_sprite = (selected_features(m) & LYNX__SNAPSHOT_FEATURE_SUZY) != 0u;
-    const uint8_t *domain = has_sprite ? domain_v6 : (extended ? domain_v5 : domain_v4);
-    const size_t domain_len = has_sprite ? sizeof domain_v6 :
+    const uint8_t *domain = has_cart ? domain_v7 :
+                            has_sprite ? domain_v6 :
+                            (extended ? domain_v5 : domain_v4);
+    const size_t domain_len = has_cart ? sizeof domain_v7 :
+                              has_sprite ? sizeof domain_v6 :
                               (extended ? sizeof domain_v5 : sizeof domain_v4);
 
     put_u16(cpu, m->cpu.pc);
@@ -1114,8 +1196,11 @@ static void guest_state_digest_bytes(const lynx_machine *m, uint8_t out[32])
     lynx__sha256_update(&hash, suzy, sizeof suzy);
     if (extended) {
         snapshot_extension_write(extension, m);
-        const size_t extension_len = has_sprite ? sizeof extension :
-            (size_t)(LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN);
+        const size_t extension_len = has_cart ?
+            (size_t)(LYNX__SNAPSHOT_CART_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN) :
+            has_sprite ?
+                (size_t)(LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN) :
+                (size_t)(LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN - LYNX__SNAPSHOT_PAYLOAD_LEN);
         lynx__sha256_update(&hash, extension, extension_len);
     }
     lynx__sha256_final(&hash, digest);
@@ -1187,6 +1272,7 @@ static void audio_snapshot_read(lynx__audio_state *audio, const uint8_t *in)
         channel->integrator = decode_i8(record[9]);
     }
     audio->stereo_disable = in[40];
+    audio->mpan = in[117];
     audio->ring_cursor = in[41];
     memcpy(audio->ring_debt, in + 42, sizeof audio->ring_debt);
     audio->ring_debt_high = get_u32(in + 106);
@@ -1217,7 +1303,7 @@ static int audio_state_valid(const lynx__audio_state *audio, const uint8_t *raw,
         audio->same_tick_sample_cursor > 1u || audio->event_cursor_valid > 1u ||
         audio->ring_defer_valid > 1u ||
         audio->event_sequence > LYNX__AUDIO_MAX_EVENTS_PER_TICK ||
-        !bytes_zero(raw + 114, 4u) || !bytes_zero(raw + 154, 6u)) return 0;
+        !bytes_zero(raw + 114, 3u) || !bytes_zero(raw + 154, 6u)) return 0;
     for (size_t i = 0u; i < LYNX__AUDIO_CHANNEL_COUNT; i++) {
         const lynx__audio_channel *channel = &audio->channels[i];
         if (channel->shift > 0x0FFFu || (channel->control_b & 0xF0u) != 0u) {
@@ -1453,6 +1539,7 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
     }
     const size_t total = snapshot_size_for(m);
     const size_t payload_size = snapshot_payload_size(m);
+    const size_t header_len = header_len_for(m);
     const uint32_t format = snapshot_format_for(m);
     if (cap < total) {
         return LYNX_ERR_CAPACITY;
@@ -1461,7 +1548,7 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
         return LYNX_ERR_ARGUMENT;
     }
 
-    uint8_t *payload = buf + LYNX__SNAPSHOT_HEADER_LEN;
+    uint8_t *payload = buf + header_len;
     put_u16(payload + P_PC, m->cpu.pc);
     payload[P_A] = m->cpu.a;
     payload[P_X] = m->cpu.x;
@@ -1503,7 +1590,7 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
 
     memcpy(buf + OFF_MAGIC, LYNX__SNAPSHOT_MAGIC, LYNX__SNAPSHOT_MAGIC_LEN);
     put_u32(buf + OFF_FORMAT, format);
-    put_u32(buf + OFF_HEADER_LEN, LYNX__SNAPSHOT_HEADER_LEN);
+    put_u32(buf + OFF_HEADER_LEN, (uint32_t)header_len);
     padded_build_id(buf + OFF_BUILD_ID);
     put_u32(buf + OFF_PROFILE, m->cfg.profile);
     put_u32(buf + OFF_POLICY, m->cfg.ram_policy);
@@ -1517,6 +1604,19 @@ lynx_status lynx_snapshot_save(const lynx_machine *m, uint8_t *buf, size_t cap, 
     put_u32(buf + OFF_OBJECT_LEN, m->object_len);
     put_u32(buf + OFF_PAYLOAD_LEN, (uint32_t)payload_size);
     put_u32(buf + OFF_TIMING_POLICY, m->cfg.timing_policy);
+    if (format == LYNX__SNAPSHOT_FORMAT_CART) {
+        /* The 64-byte header extension carries identity only. The cart cost
+           occupies the first reserved byte because the locked decision stores
+           and validates it as snapshot identity; bytes 301..319 stay zero. */
+        memset(buf + OFF_CART_NORMALIZED_SHA, 0,
+               (size_t)OFF_CART_END - (size_t)OFF_CART_NORMALIZED_SHA);
+        memcpy(buf + OFF_CART_NORMALIZED_SHA, m->payload_sha256,
+               sizeof m->payload_sha256);
+        put_u32(buf + OFF_CART_IMAGE_LEN, m->object_len);
+        put_u32(buf + OFF_CART_PRESENT, 1u);
+        put_u32(buf + OFF_CART_EEPROM_ORG, m->eeprom.config);
+        buf[OFF_CART_COST] = m->cart.cost_ticks;
+    }
 
     lynx__sha256 hash;
     lynx__sha256_init(&hash);
@@ -1538,6 +1638,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     }
     const size_t expected_size = snapshot_size_for(m);
     const size_t expected_payload_size = snapshot_payload_size(m);
+    const size_t expected_header_len = header_len_for(m);
     const uint32_t expected_format = snapshot_format_for(m);
     const uint32_t expected_features = selected_features(m);
     if (!ranges_disjoint(buf, len, m, sizeof *m)) {
@@ -1556,7 +1657,7 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
         return LYNX_ERR_SNAPSHOT_VERSION;
     }
     /* 5. Header length. */
-    if (get_u32(buf + OFF_HEADER_LEN) != LYNX__SNAPSHOT_HEADER_LEN) {
+    if (get_u32(buf + OFF_HEADER_LEN) != (uint32_t)expected_header_len) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* 6. The whole 128-byte build id field, padding included. */
@@ -1579,12 +1680,23 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
         get_u32(buf + OFF_TIMING_POLICY) != m->cfg.timing_policy) {
         return LYNX_ERR_SNAPSHOT_MISMATCH;
     }
+    /* The cart cost is snapshot identity: it changes priced ticks, so a restore
+       into a different cost is refused rather than silently repriced. It is
+       read before the readiness-span check so a legitimate mid-cart-cycle
+       state is not refused by the flat5 span. Formats 8/9/10 pass zero. */
+    uint8_t cart_cost_ticks = 0u;
+    if (expected_format == LYNX__SNAPSHOT_FORMAT_CART) {
+        cart_cost_ticks = buf[OFF_CART_COST];
+        if (cart_cost_ticks != m->cart.cost_ticks) {
+            return LYNX_ERR_SNAPSHOT_MISMATCH;
+        }
+    }
     /* 8. Payload length. */
     if (get_u32(buf + OFF_PAYLOAD_LEN) != (uint32_t)expected_payload_size) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* 9. Payload hash. */
-    const uint8_t *payload = buf + LYNX__SNAPSHOT_HEADER_LEN;
+    const uint8_t *payload = buf + expected_header_len;
     uint8_t digest[32];
     lynx__sha256 hash;
     lynx__sha256_init(&hash);
@@ -1633,7 +1745,8 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     uint64_t ticks = get_u64(payload + P_TICKS);
     uint64_t ready = get_u64(payload + P_READY_AT);
     if (ready < ticks ||
-        ready - ticks > max_public_ready_span(payload[P_COST_MODEL], m->cfg.timing_policy)) {
+        ready - ticks > max_public_ready_span(payload[P_COST_MODEL], m->cfg.timing_policy,
+                                              cart_cost_ticks)) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
     /* Guest time never passes the limit lynx_advance enforces, so a state
@@ -1683,13 +1796,65 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
 
     lynx__uart_state uart_cand;
     lynx__sprite_state sprite_cand;
+    lynx__cart_state cart_cand = m->cart;
+    lynx__eeprom_state eeprom_cand;
     uint8_t cpu_page_stream_open = 0u;
     memset(&uart_cand, 0, sizeof uart_cand);
     memset(&sprite_cand, 0, sizeof sprite_cand);
+    memset(&eeprom_cand, 0, sizeof eeprom_cand);
     if (expected_format >= LYNX__SNAPSHOT_FORMAT_EXTENDED) {
         const uint8_t *extension = payload + LYNX__SNAPSHOT_FEATURE_OFFSET;
         if (get_u32(extension) != expected_features) {
             return LYNX_ERR_SNAPSHOT_MISMATCH;
+        }
+        if (expected_format == LYNX__SNAPSHOT_FORMAT_CART) {
+            /* The format-11 header extension carries the normalized-payload
+               digest and the cart identity. Every field is compared to the
+               instance's load-time values; only the cart cost was already
+               checked above. */
+            if (memcmp(buf + OFF_CART_NORMALIZED_SHA, m->payload_sha256,
+                       sizeof m->payload_sha256) != 0) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
+            if (get_u32(buf + OFF_CART_IMAGE_LEN) != m->object_len ||
+                get_u32(buf + OFF_CART_PRESENT) != 1u) {
+                return LYNX_ERR_SNAPSHOT_MISMATCH;
+            }
+            /* The organization field carries the raw accepted byte-60
+               selector, so a blob from a different device or organization is a
+               content mismatch rather than a malformed region. */
+            if (get_u32(buf + OFF_CART_EEPROM_ORG) != m->eeprom.config) {
+                return LYNX_ERR_SNAPSHOT_MISMATCH;
+            }
+            if (!bytes_zero(buf + OFF_CART_COST + 1,
+                            (size_t)OFF_CART_END - (size_t)OFF_CART_COST - 1u)) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
+            const uint8_t *cart_record = payload + LYNX__SNAPSHOT_CART_OFFSET;
+            if ((expected_features & LYNX__SNAPSHOT_FEATURE_SUZY) == 0u) {
+                const uint8_t *sprite_record = payload + LYNX__SNAPSHOT_SUZY_OFFSET;
+                if (!bytes_zero(sprite_record, LYNX__SUZY_SPRITE_SNAPSHOT_LEN)) {
+                    return LYNX_ERR_SNAPSHOT_INVALID;
+                }
+            }
+            if (!lynx__cart_snapshot_read(&cart_cand, cart_record, ticks, ready,
+                                          cart_cost_ticks)) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
+            /* The record carries the composed read address, never an image
+               byte. Recompute the latched byte from this instance's loaded
+               image, which the content identity above proved identical. */
+            cart_cand.read_data = cart_cand.read_addr != LYNX__CART_READ_ADDR_NONE ?
+                                      m->cart_image[cart_cand.read_addr] : 0u;
+            /* The EEPROM region is validated against the accepted config and
+               the restored cart record before the single apply step. A
+               no-device machine requires the whole region zero, which preserves
+               every Phase 13 blob. */
+            if (!lynx__eeprom_snapshot_read(&eeprom_cand,
+                                            payload + LYNX__SNAPSHOT_EEPROM_OFFSET,
+                                            m->eeprom.config, &cart_cand, ticks)) {
+                return LYNX_ERR_SNAPSHOT_INVALID;
+            }
         }
         const uint8_t *uart_record = extension + LYNX__SNAPSHOT_FEATURE_MASK_LEN;
         if (!lynx__uart_snapshot_read(&uart_cand, uart_record) ||
@@ -1755,6 +1920,14 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
          (ready > ticks && sprite_cand.grant_start_tick < ready))) {
         return LYNX_ERR_SNAPSHOT_INVALID;
     }
+    /* Production clamps sprite grant issuance to lynx__cart_hold_until and
+       gives cart release/hold events lower priority than the sprite grant, so
+       no run reaches an active sprite grant together with a pending cart
+       access. A forged blob that claims both is malformed. */
+    if (sprite_cand.grant_kind != 0u &&
+        (cart_cand.read_pending != 0u || cart_cand.blind_write != 0u)) {
+        return LYNX_ERR_SNAPSHOT_INVALID;
+    }
     /* Apply: one step, field by field, no failure path. The pending bus
        request is recomputed from the restored state. */
     m->cpu.pc = cand.pc;
@@ -1781,6 +1954,8 @@ lynx_status lynx_snapshot_restore(lynx_machine *m, const uint8_t *buf, size_t le
     m->suzy = suzy_cand;
     m->sprite = sprite_cand;
     m->uart = uart_cand;
+    m->cart = cart_cand;
+    m->eeprom = eeprom_cand;
     m->bus_hold = bus_hold;
     m->wake_pending = timer_cand.pending != 0u ||
                       lynx__uart_irq_pending(m) != 0u ? 1u : 0u;

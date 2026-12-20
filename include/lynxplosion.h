@@ -36,7 +36,17 @@ enum {
     LYNX_ERR_SNAPSHOT_VERSION = 7,  /* snapshot format version not supported */
     LYNX_ERR_SNAPSHOT_MISMATCH = 8, /* snapshot from another build, config or content */
     LYNX_ERR_CAPACITY = 9,          /* output buffer smaller than the snapshot */
-    LYNX_ERR_UNAVAILABLE = 10       /* requested mapped observation is unavailable */
+    LYNX_ERR_UNAVAILABLE = 10,      /* requested mapped observation is unavailable */
+    LYNX_ERR_LNX_MAGIC = 11,        /* .lnx magic is not "LYNX" */
+    LYNX_ERR_LNX_VERSION = 12,      /* .lnx header version word is not 1 */
+    LYNX_ERR_LNX_PAGE = 13,         /* .lnx block size is not 512, 1024 or 2048 */
+    LYNX_ERR_LNX_SIZE = 14,         /* .lnx header or data length is out of bounds */
+    LYNX_ERR_LNX_NO_ENTRY = 15,     /* the cart reset vector is zero; a pinned-cc65 image needs lynx_load_lnx_shim */
+    LYNX_ERR_LNX_STAGE1 = 16,       /* the 52-byte stage-1 signature does not match */
+    LYNX_ERR_LNX_WINDOW = 17,       /* the shim ROM window is not free */
+    LYNX_ERR_LNX_1MB = 18,          /* the declared (page0 + page1) * 256 exceeds 512 KiB */
+    LYNX_ERR_LNX_EEPROM = 19,       /* the .lnx byte-60 EEPROM selector is refused */
+    LYNX_ERR_SAVE_KEY = 20          /* the caller key does not match the loaded content */
 };
 
 /* Why an advance returned. Frame and A/V calls can stop at FRAME. WATCH
@@ -234,12 +244,21 @@ void lynx_machine_deinit(lynx_machine *m);
 lynx_status lynx_reset(lynx_machine *m);
 
 /* Content format and startup strategy recorded in lynx_identity. Value 1 is
-   reserved for the private CPU-vector test lane and is not publicly loadable. */
+   reserved for the private CPU-vector test lane and is not publicly loadable.
+   LYNX_CONTENT_LNX is a strict .lnx cartridge image. Startup tier 3 is the
+   project-authored shim, labelled exactly shim and cc65-stage1-substitute; it
+   is a signature-based stage-1 substitute, never a boot-ROM boot. */
 enum {
     LYNX_CONTENT_NONE = 0,
-    LYNX_CONTENT_BS93 = 2
+    LYNX_CONTENT_BS93 = 2,
+    LYNX_CONTENT_LNX = 3
 };
-enum { LYNX_STARTUP_NONE = 0, LYNX_STARTUP_A = 1 };
+enum {
+    LYNX_STARTUP_NONE = 0,
+    LYNX_STARTUP_A = 1,
+    LYNX_STARTUP_CART = 2,
+    LYNX_STARTUP_SHIM = 3
+};
 
 /* Load a complete BS93/BLL tier-A object. The strict accepted subset has a
    10-byte header: 80 08, big-endian load address, big-endian total object
@@ -250,6 +269,84 @@ enum { LYNX_STARTUP_NONE = 0, LYNX_STARTUP_A = 1 };
    only its payload into owned RAM. Every refusal leaves the full instance
    byte-identical. */
 lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
+
+/* Load a strict .lnx cartridge image. The accepted subset is the pinned-cc65
+   container: a 64-byte header whose magic is "LYNX", whose header version word
+   is 1, whose bank0 block size is 512, 1024 or 2048 bytes and whose bank1
+   block size is zero or one of those values. The declared bank0 capacity is
+   page0 * 256 and the declared bank1 capacity is page1 * 256; a page1 of zero
+   means bank 1 is absent. The data length is len - 64 and must not exceed
+   capacity0 + capacity1; the complete image must not exceed 64 + 512 KiB. A
+   nonzero page1 accepts bank-1 data, whose base is capacity0 (bank 0 must be
+   fully populated before bank-1 bytes follow). The core copies the accepted
+   data bytes into instance-owned storage and never retains the caller pointer,
+   so the caller may free its buffer immediately. The normalized-payload
+   SHA-256 covers the canonical LNX1 descriptor (tag, declared bank0 capacity,
+   actual bank0 data length, actual bank1 data length, then the bank0 data
+   bytes followed by the bank1 data bytes); content_sha256 covers the complete
+   image. The CPU starts at the cart reset vector fetched from the top of bank
+   0 (capacity0 - 4 / capacity0 - 3), so a banked image still boots. A zero
+   vector is refused with LYNX_ERR_LNX_NO_ENTRY and starts no CPU, because the
+   pinned cc65 .lnx supplies no reset vector; a pinned-cc65 image is loaded
+   through lynx_load_lnx_shim, declared below. Refusals are distinct: a NULL,
+   zero-length or aliasing argument is LYNX_ERR_ARGUMENT, an uninitialised
+   instance is LYNX_ERR_STATE, an image over 64 + 512 KiB is LYNX_ERR_RANGE,
+   the header and length failures use LYNX_ERR_LNX_MAGIC, LYNX_ERR_LNX_VERSION,
+   LYNX_ERR_LNX_PAGE and LYNX_ERR_LNX_SIZE, a declared total over 512 KiB is
+   LYNX_ERR_LNX_1MB, and a zero cart reset vector is LYNX_ERR_LNX_NO_ENTRY.
+   Every refusal leaves the full instance byte-identical. */
+lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
+
+/* Load a strict .lnx image through the project-authored shim. The accepted
+   container is the same pinned-cc65 subset as lynx_load_lnx, including the
+   bank split and the LYNX_ERR_LNX_1MB declared-total refusal. The image must
+   also be a pinned-cc65 image whose first 52 data bytes equal the pinned
+   stage-1 signature. The top 512 bytes of bank 0 (capacity0 - 512 through
+   capacity0) must be free: any supplied image byte there that is nonzero is
+   refused, because the shim is installed there. The core validates the
+   signature and the window with side-effect-free reads of the caller bytes,
+   then hashes, powers on, copies the data, installs the 512-byte shim into the
+   top of bank 0, and starts the CPU at 0xFE00.
+
+   The guest shim consumes exactly 52 RCART0 reads, compares each byte with the
+   pinned signature, copies the documented 50 plaintext bytes to $0200, leaves
+   the cart offset counter at 52, writes the reached marker $53 to $8000 and
+   jumps to $0200. On a guest mismatch it writes $E1 to $8000 and spins. It is
+   a signature-based substitute, not a decrypt and not a boot-ROM boot.
+   startup_tier is LYNX_STARTUP_SHIM and entry_addr is 0xFE00. Refusals are
+   LYNX_ERR_LNX_STAGE1 for a missing, truncated or modified signature and
+   LYNX_ERR_LNX_WINDOW for an occupied shim window, plus the same argument,
+   state, range, magic, version, page and size refusals as lynx_load_lnx.
+   Every refusal leaves the full instance byte-identical. */
+lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len);
+
+/* Host-owned cartridge-port serial EEPROM saves. The device is selected by
+   `.lnx` byte 60 at load: 0 means no EEPROM, 1/3/5 select 93C46/66/86 in the
+   16-bit organization and 0x81/0x83/0x85 select the same devices in the 8-bit
+   organization; every other value is refused with LYNX_ERR_LNX_EEPROM before
+   hashing and power-on. The core owns a 2,048-byte working array and both save
+   directions copy: no caller pointer is retained and no file is opened.
+
+   len is exactly 128, 512 or 2048 for 93C46, 93C66 and 93C86. A length that is
+   not the selected device's size is LYNX_ERR_ARGUMENT; a NULL pointer or an
+   output/input span that overlaps the instance is LYNX_ERR_ARGUMENT; an
+   uninitialised machine is LYNX_ERR_STATE; a machine with no EEPROM device is
+   LYNX_ERR_UNAVAILABLE; a key that does not match the loaded content is
+   LYNX_ERR_SAVE_KEY. lynx_eeprom_load is accepted only while the device is
+   idle (not busy and not mid-command) and zero-fills the working array before
+   copying; a refused load changes nothing. lynx_eeprom_save is allowed while
+   busy and never changes the device.
+
+   The key is SHA-256("lynxplosion.save-key.v1" || payload_sha256 || config),
+   where payload_sha256 is the normalized-payload digest and config is the
+   accepted byte-60 selector. It is one-way once released: a save written under
+   one key is never returned under another, and a cosmetic header edit (name or
+   manufacturer) keeps the key while a byte-60 change alters it. */
+lynx_status lynx_eeprom_key(const lynx_machine *m, uint8_t out[32]);
+lynx_status lynx_eeprom_load(lynx_machine *m, const uint8_t key[32],
+                             const uint8_t *bytes, size_t len);
+lynx_status lynx_eeprom_save(const lynx_machine *m, const uint8_t key[32],
+                             uint8_t *out, size_t len);
 
 /* Runs the machine for at most budget master ticks (16 MHz). *consumed is the
    number of ticks actually used and never exceeds budget. *stop says why the
@@ -539,6 +636,77 @@ lynx_status lynx_watch_clear(lynx_machine *m);
    not overlap any byte of the machine instance. */
 lynx_status lynx_watch_get(const lynx_machine *m, lynx_watch_event *out);
 
+/* Opt-in trace ring. v1 records every completed CPU bus access (opcode/operand
+   fetch, data read, and write) in a caller-owned ring. It is host observation:
+   it never changes guest state, snapshot bytes or the state digest, and it
+   never advances guest time.
+
+   Kinds are append-only ids and are never renumbered. */
+enum {
+    LYNX_TRACE_KIND_CPU_FETCH = 1, /* opcode or operand fetch */
+    LYNX_TRACE_KIND_BUS_READ = 2,  /* completed CPU data read */
+    LYNX_TRACE_KIND_BUS_WRITE = 3  /* completed CPU write */
+};
+
+/* One trace record: a frozen 16-byte layout. tick is the grant tick (the same
+   convention as lynx_watch_event.hit_tick). addr is the 16-bit CPU address,
+   value the written byte or the read/fetched byte. flags is zero in v1 and
+   readers must ignore unknown bits. reserved is always zero. */
+typedef struct lynx_trace_record {
+    uint64_t tick;
+    uint16_t addr;
+    uint8_t value;
+    uint8_t flags;
+    uint8_t kind;        /* LYNX_TRACE_KIND_* */
+    uint8_t reserved[3]; /* always zero */
+} lynx_trace_record;
+
+/* Ring status. total_written is monotonic; a full ring overwrites the oldest
+   record and counts it in overwritten, so a drop is never silent. Invariant:
+   total_written == total_drained + queued + overwritten. */
+typedef struct lynx_trace_state {
+    uint32_t armed;         /* 1 while recording, 0 after disarm or before configure */
+    uint32_t capacity;      /* records the caller buffer holds; 0 before configure */
+    uint32_t queued;        /* records waiting to be drained */
+    uint64_t total_written; /* every record ever appended */
+    uint64_t total_drained; /* every record ever copied out */
+    uint64_t overwritten;   /* records lost to overwrite-oldest */
+} lynx_trace_state;
+
+/* Arm the trace over a caller-owned record buffer. The caller owns the buffer
+   for as long as the ring is configured; the core never allocates and retains
+   no other pointer. A zero capacity, a NULL buffer, or a buffer span that
+   overlaps the machine instance or wraps is refused and leaves the instance
+   and prior trace configuration unchanged. Capacity is bounded by the 32-bit
+   ring index; a larger capacity is a RANGE refusal. Configure discards any
+   records still queued. A successful reset or load clears the configuration
+   and counters through the host-observation section.
+
+   Only CPU masters are traced in v1. Non-CPU bus masters (DMA, refresh and
+   Suzy sprite grants) are out of v1 and are intentionally not recorded. */
+lynx_status lynx_trace_configure(lynx_machine *m, lynx_trace_record *buffer,
+                                 size_t capacity);
+
+/* Stop recording. Already-queued records stay drainable; a later configure
+   discards them. Does not advance guest time. */
+lynx_status lynx_trace_disarm(lynx_machine *m);
+
+/* Copy the queued records oldest first, up to capacity, into out and set
+   *count to the number copied. A zero capacity with out == NULL copies
+   nothing and is valid. Drain never advances guest time. The full output span
+   and *count must be disjoint from each other and from the machine instance;
+   wrapped or overlapping spans are refused before any byte is copied. Draining
+   an unconfigured ring is a STATE refusal; drained ring slots are zeroed.
+   Draining is host observation only and is not snapshotted or digested. */
+lynx_status lynx_trace_drain(lynx_machine *m, lynx_trace_record *out,
+                             size_t capacity, size_t *count);
+
+/* Copy the current ring status. out must not overlap the machine instance.
+   Before the first configure every field is zero. After a disarm it reports
+   armed = 0 while capacity, queued and the counters remain, so already-queued
+   records stay drainable. It is always a valid query on a live instance. */
+lynx_status lynx_trace_status(const lynx_machine *m, lynx_trace_state *out);
+
 /* Inspect functions never change machine state or guest time. Output ranges
    must not overlap any byte of the machine instance. lynx_read_memory reads
    the underlying raw 64 KiB RAM, separately from the CPU bus view. */
@@ -559,11 +727,16 @@ lynx_status lynx_guest_ticks(const lynx_machine *m, uint64_t *ticks);
 
 /* Run identity: what this instance was configured with and what it holds.
    content_sha256 is computed inside the core from the complete accepted input
-   object; the host never supplies it. content_addr/content_len identify the
-   payload in RAM, while object_len includes any container header. entry_addr
-   is the first CPU address. Before any load, the content and startup fields
-   are zero. reserved is always zero. timing_policy is the immutable
-   LYNX_TIMING_POLICY_* chosen at initialization. */
+   object; the host never supplies it. payload_sha256 is the normalized-payload
+   SHA-256, zero unless content_format is LYNX_CONTENT_LNX. For BS93,
+   content_addr/content_len identify the payload in RAM. For LNX, content_addr
+   is 0 because the cartridge image is not RAM-resident.
+   content_len is the total supplied cartridge data length
+   (bank 0 followed by bank 1), and object_len is the complete image length
+   including the 64-byte header. entry_addr is the first CPU address. Before
+   any load, the content and startup fields are zero. reserved is always zero.
+   timing_policy is the immutable LYNX_TIMING_POLICY_* chosen at
+   initialization. */
 typedef struct lynx_identity {
     uint32_t profile;    /* LYNX_PROFILE_* */
     uint32_t ram_policy; /* LYNX_RAM_POLICY_* */
@@ -583,6 +756,7 @@ typedef struct lynx_identity {
     uint32_t audio_rate_den;
     uint32_t audio_channels;
     uint32_t audio_bits;
+    uint8_t payload_sha256[32]; /* normalized-payload SHA-256; zero unless LNX */
 } lynx_identity;
 
 /* Side-effect-free inspect. NULL m or out gives LYNX_ERR_ARGUMENT; a
@@ -595,12 +769,23 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out);
    padding, derived CPU requests, host watches and replay scripts. Its
    versioned order is CPU state, MAPCTL/page latch, guest time/readiness, RAM,
    timer records/current-tick event bit, bus hold, then video/input/capture and
-   audio state. The immutable audio observation policy/rate/channel/bit fields
+   audio state. A machine with a loaded cartridge uses the v7 digest domain and
+   additionally hashes the format-11 continuation: the feature mask, UART,
+   Video Policy 2 and sprite records, the cart record and the EEPROM region.
+   The immutable audio observation policy/rate/channel/bit fields
    are reported by lynx_get_identity.
    NULL arguments or an output span that wraps or overlaps the machine return
    ARGUMENT; an uninitialised machine returns STATE. Refusal writes no output
    bytes. Calls on one instance must be caller-serialized. */
 lynx_status lynx_state_digest(const lynx_machine *m, uint8_t out[32]);
+
+/* The public API version. It is an integer independent of the package semver
+   (the project VERSION used by the installed config and version files): it
+   changes only for an incompatible public API change, is append-only, and is
+   never renumbered. A consumer may assert it at compile time and compare it
+   with lynx_api_version() at run time. */
+#define LYNX_API_VERSION 4u
+uint32_t lynx_api_version(void);
 
 /* Identity of this core build, as a NUL-terminated string of the form
    "git=<rev>[+dirty] cc=<id>-<version> sys=<name>-<processor>" (git=nogit

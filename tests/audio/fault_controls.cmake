@@ -52,6 +52,14 @@ elseif(FAULT_ID STREQUAL "snapshot_phase")
   set(replacement [=[    out[41] = (uint8_t)((audio->ring_cursor + 1u) % LYNX__AUDIO_RING_NODE_COUNT);]=])
   set(assertion_id "audio.snapshot.complete-suffix")
   set(assertion_pattern "audio\\.snapshot\\.complete-suffix")
+elseif(FAULT_ID STREQUAL "volume_table")
+  set(TEST_CASE "volume_sweep_fault")
+  set(MUTANT_SOURCE "core/audio.c")
+  set(anchor [=[    return (int16_t)signed_register_byte(channel->volume);]=])
+  set(replacement [=[    if (channel->volume == 100u) return (int16_t)(signed_register_byte(channel->volume) / 2);
+    return (int16_t)signed_register_byte(channel->volume);]=])
+  set(assertion_id "audio.volume.monotonic")
+  set(assertion_pattern "audio\\.volume\\.monotonic")
 elseif(FAULT_ID STREQUAL "stereo_left")
   set(TEST_CASE "stereo_left_fault")
   set(MUTANT_SOURCE "core/audio.c")
@@ -232,8 +240,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 add_executable(lynx-test-audio
   tests/audio/test_audio.c
-  core/audio.c core/bus.c core/cpu.c core/cpu_profile.c core/input.c
-  core/machine.c core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/uart.c core/video.c
+  core/audio.c core/bus.c core/cart.c core/cpu.c core/cpu_profile.c core/input.c
+  core/machine.c core/eeprom.c core/sha256.c core/snapshot.c core/suzy.c core/timer.c core/uart.c core/video.c
   core/build_id.c)
 target_include_directories(lynx-test-audio PRIVATE include core)
 target_compile_options(lynx-test-audio PRIVATE

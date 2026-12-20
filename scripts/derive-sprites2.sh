@@ -37,7 +37,14 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+sha256_stream() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+sha256() { sha256_stream "$1" | awk '{print $1}'; }
 allowed_root() {
   candidate=$1
   scratch=$ROOT/build/check/scratch

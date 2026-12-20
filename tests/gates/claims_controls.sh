@@ -63,7 +63,21 @@ write_claim() {
     printf 'startup_tier = A\n'
     printf 'evidence_tier = R\n'
     printf 'inventory_sha256 = %s\n' "$2"
-    printf 'evidence = control.evidence\n'
+    printf 'evidence = a.one\n'
+  } >"$1"
+}
+
+# write_shim_claim FILE INVENTORY_SHA256
+write_shim_claim() {
+  {
+    printf 'claim = A shim control claim about a control workload\n'
+    printf 'profile = lynx1\n'
+    printf 'content_sha256 = %s\n' "$content64"
+    printf 'startup_tier = shim\n'
+    printf 'boot_path = shim\n'
+    printf 'evidence_tier = R\n'
+    printf 'inventory_sha256 = %s\n' "$2"
+    printf 'evidence = a.one\n'
   } >"$1"
 }
 
@@ -137,6 +151,19 @@ make_tree "$t"
 sed 's/^evidence = .*$/evidence = /' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
 reject empty_value "$t" 'empty value'
 
+# --- the evidence binding --------------------------------------------------
+# A token must name an inventory test or an existing bundle file under the root.
+make_tree "$t"
+sed 's/^evidence = .*$/evidence = a.one missing.test/' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
+reject evidence_unknown "$t" 'check-claims: good.claim: evidence missing.test names no test in tests/inventory/fast.txt and no file under the root'
+
+make_tree "$t"
+mkdir -p "$t/tests/golden"
+: >"$t/tests/golden/bundle.digest"
+sed 's|^evidence = .*$|evidence = tests/golden/bundle.digest|' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
+grep -q '^evidence = tests/golden/bundle.digest$' "$t/docs/claims/good.claim" || fail evidence_bundle_file "the evidence rewrite changed nothing"
+accept evidence_bundle_file "$t"
+
 make_tree "$t"
 grep -v '^inventory_sha256 = ' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
 reject missing_inventory_sha256 "$t" 'missing key: inventory_sha256'
@@ -148,6 +175,31 @@ reject unknown_key "$t" 'extra: unknown key'
 make_tree "$t"
 sed 's/^inventory_sha256 = .*$/inventory_sha256 = abc/' "$t/docs/claims/good.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/good.claim"
 reject short_inventory_sha256 "$t" 'inventory_sha256: bad sha256'
+
+# --- the shim claim vocabulary and cross-field rules -----------------------
+make_tree "$t"
+write_shim_claim "$t/docs/claims/shim.claim" "$invsha"
+accept shim_claim "$t"
+
+make_tree "$t"
+write_shim_claim "$t/docs/claims/shim.claim" "$invsha"
+grep -v '^boot_path = ' "$t/docs/claims/shim.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/shim.claim"
+reject shim_missing_boot_path "$t" 'a shim claim must carry boot_path = shim'
+
+make_tree "$t"
+write_shim_claim "$t/docs/claims/shim.claim" "$invsha"
+sed 's/^evidence_tier = R$/evidence_tier = T1/' "$t/docs/claims/shim.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/shim.claim"
+reject shim_evidence_tier "$t" 'a shim claim must carry evidence_tier = R'
+
+make_tree "$t"
+write_shim_claim "$t/docs/claims/shim.claim" "$invsha"
+sed 's/^startup_tier = shim$/startup_tier = A/' "$t/docs/claims/shim.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/shim.claim"
+reject boot_path_requires_shim "$t" 'boot_path = shim requires startup_tier = shim'
+
+make_tree "$t"
+write_shim_claim "$t/docs/claims/shim.claim" "$invsha"
+sed 's/^boot_path = shim$/boot_path = direct/' "$t/docs/claims/shim.claim" >"$t/docs/claims/x" && mv "$t/docs/claims/x" "$t/docs/claims/shim.claim"
+reject bad_boot_path "$t" 'boot_path: bad boot_path'
 
 # --- the inventory binding (ordering edge) ---------------------------------
 # The claim holds the hash of the committed bytes. Re-sorting or reformatting the

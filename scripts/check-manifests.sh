@@ -6,8 +6,9 @@
 # DIR defaults to the repository root. Every DIR/fixtures/manifests/*.manifest
 # is a strict "key = value" file (scripts/validate-kv.sh) with the keys
 #   source revision recipe sha256 licence notices allowed_use startup_tier
-#   profile evidence_tier          (required; startup_tier is A or none, because a
-#                                   software-model vector injects state and is not tier A)
+#   profile evidence_tier          (required; startup_tier is one of A none cart
+#                                   shim, because a software-model vector injects
+#                                   state and is not tier A)
 #   files independence wrapper_sha256, the complete input-probe provenance group,
 #   and the complete A/V provenance group (optional)
 # and the checks below hold across the whole set:
@@ -125,7 +126,7 @@ fi
 : >"$work/covered"
 while IFS= read -r manifest; do
   # Key validation: findings arrive on standard error, one per line.
-  sh "$validator" --startup-tiers "A none" \
+  sh "$validator" --startup-tiers "A none cart shim" \
     --required "source revision recipe sha256 licence notices allowed_use startup_tier profile evidence_tier" \
     --optional "files independence wrapper_sha256 config_sha256 cc65_pin_sha256 cc65_build_recipe legacy_source legacy_source_sha256 source_built_legacy_tracer_guest_sha256 source_built_legacy_tracer_guest_bytes source_built_guest_sha256_lefthand_0 source_built_guest_bytes_lefthand_0 source_built_guest_sha256_lefthand_1 source_built_guest_bytes_lefthand_1 av_config_sha256 av_guest_sha256 av_guest_bytes" "$root/$manifest" 2>&1 |
     sed "s|$root/||" |

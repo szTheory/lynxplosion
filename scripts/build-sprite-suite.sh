@@ -53,7 +53,14 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+sha256_stream() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+sha256() { sha256_stream "$1" | awk '{print $1}'; }
 pin_field() {
   field=$1
   name=$2
@@ -302,7 +309,7 @@ verify_inputs() {
       print $2 "=" $1; count++
     }
     END { if (count != 13) exit 1 }
-  ' "$SUITES_DIR/.lynx-pin-files" | LC_ALL=C sort | shasum -a 256 | awk '{print $1}')
+  ' "$SUITES_DIR/.lynx-pin-files" | LC_ALL=C sort | sha256_stream | awk '{print $1}')
   WRAPPER_SHA=$(sha256 "$WRAPPER")
   LAYOUT_SHA=$(sha256 "$LAYOUT")
   MANIFEST_SHA=$(sha256 "$MANIFEST")

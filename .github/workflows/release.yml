@@ -1,0 +1,264 @@
+name: Release
+
+# Tag-driven and dispatch-only. This workflow never runs on a pull request.
+#
+# Order: gate the exact tag -> package the exact tagged tree -> attach to a
+# draft, re-download and verify the exact bytes -> publish. A tag push is the
+# only automatic trigger; workflow_dispatch releases an existing tag and can
+# stop at a verified draft with dry_run.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (for example v0.2.0)
+        required: true
+        type: string
+      dry_run:
+        description: Build, verify and leave the release as a draft
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  gate:
+    name: Gate the exact tag
+    runs-on: ubuntu-24.04
+    # scripts/check.sh measured 919 s on an M5 Pro host; 40 minutes covers a
+    # slower runner, the tag checkout and the cc65 artifact upload.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - name: Require the version identity to match the tag
+        # The inline assignment overrides the runner's branch defaults for this
+        # one process; the gate must see the tag it is publishing.
+        run: GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$TAG" sh scripts/check-version.sh
+      - name: Run the single gate on the tagged commit
+        run: sh scripts/check.sh
+      # The package job runs on a fresh runner and needs the pinned cc65 that
+      # this gate built and verified. It is an exact artifact of this run, not a
+      # persistent build cache. A tar preserves the executable bits and the
+      # hidden pin metadata that artifact upload does not preserve.
+      - name: Archive the verified cc65 toolchain for packaging
+        run: tar -C build/pins -cf "$RUNNER_TEMP/cc65-toolchain.tar" cc65
+      - name: Upload the verified cc65 toolchain for packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cc65-toolchain
+          path: ${{ runner.temp }}/cc65-toolchain.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  platforms:
+    name: Platform gate at the tag
+    # A called workflow's jobs carry their own bounded timeouts; a job that
+    # calls a reusable workflow cannot also set timeout-minutes.
+    uses: ./.github/workflows/platforms.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+      force: true
+
+  package:
+    name: Package the tagged commit
+    needs: [gate, platforms]
+    runs-on: ubuntu-24.04
+    # The core build, three smoke runs, the deterministic archive and the
+    # source-archive rehearsal measured well under 10 minutes; 20 leaves
+    # headroom without hiding a hang.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - name: Require the platform verdict
+        env:
+          VERDICT: ${{ needs.platforms.outputs.verdict }}
+        run: |
+          set -eu
+          if [ "$VERDICT" != "passed" ]; then
+            printf 'the platform gate did not pass: %s\n' "${VERDICT:-no verdict}" >&2
+            exit 1
+          fi
+      - name: Restore the cc65 toolchain the gate verified
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cc65-toolchain
+          path: ${{ runner.temp }}
+      - name: Extract the cc65 toolchain
+        run: |
+          mkdir -p build/pins
+          tar -C build/pins -xf "$RUNNER_TEMP/cc65-toolchain.tar"
+          if [ ! -x build/pins/cc65/bin/ca65 ]; then
+            printf 'the restored cc65 toolchain is missing or not executable\n' >&2
+            exit 1
+          fi
+      - name: Build and verify the deterministic Deck preview
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          sh scripts/package-deck-preview.sh "$RUNNER_TEMP/out"
+      - name: Rehearse the source archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/src"
+          sh scripts/release-dry-run.sh --offline "$RUNNER_TEMP/src"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deck-preview
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-archive
+          path: ${{ runner.temp }}/src/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the verified release
+    needs: [package]
+    runs-on: ubuntu-24.04
+    # Download, re-verify and attach a handful of small assets; 10 minutes is
+    # generous and still bounded.
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deck-preview
+          path: ${{ runner.temp }}/out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source-archive
+          path: ${{ runner.temp }}/src
+      - name: Verify the downloaded Deck archive and its receipt
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: |
+          set -eu
+          cd "$OUT"
+          sha256sum -c SHA256SUMS
+          archive=lynxplosion-linux-x86_64.tar.gz
+          sidecar_sha=$(awk '{print $1}' "$archive.sha256")
+          receipt_archive_sha=$(sed -n \
+            's/.*"archive_sha256":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' build-receipt.json)
+          receipt_source_sha=$(sed -n \
+            's/.*"source_sha":[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' build-receipt.json)
+          receipt_info_version=$(sed -n \
+            's/.*"info_display_version":[[:space:]]*"\([^"]*\)".*/\1/p' build-receipt.json)
+          if [ "$receipt_archive_sha" != "$sidecar_sha" ]; then
+            printf 'build-receipt.json does not bind the archive it shipped with\n' >&2
+            exit 1
+          fi
+          if [ "$receipt_source_sha" != "$(git rev-parse HEAD)" ]; then
+            printf 'build-receipt.json does not name the tagged commit\n' >&2
+            exit 1
+          fi
+          if [ "$receipt_info_version" != "${TAG#v}" ]; then
+            printf 'build-receipt.json does not name the release version\n' >&2
+            exit 1
+          fi
+      - name: Re-verify the extracted payload
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: sh scripts/verify-deck-preview.sh "$OUT/lynxplosion-linux-x86_64.tar.gz"
+      - name: Verify the downloaded source archive
+        env:
+          SRC: ${{ runner.temp }}/src
+        run: |
+          set -eu
+          cd "$SRC"
+          set -- lynxplosion-src-*.tar.gz
+          if [ "$#" -ne 1 ]; then
+            printf 'expected exactly one source archive, found %s\n' "$#" >&2
+            exit 1
+          fi
+          sha256sum -c "$1.sha256"
+          if [ "$(cat SOURCE-COMMIT)" != "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" ]; then
+            printf 'SOURCE-COMMIT does not name the tagged commit\n' >&2
+            exit 1
+          fi
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/out
+          SRC: ${{ runner.temp }}/src
+        run: |
+          set -eu
+          notes="docs/release-notes/$TAG.md"
+          if [ ! -f "$notes" ]; then
+            printf 'missing release notes: %s\n' "$notes" >&2
+            exit 1
+          fi
+          if ! grep -q '{{SOURCE_COMMIT}}' "$notes"; then
+            printf 'release notes do not carry the {{SOURCE_COMMIT}} placeholder\n' >&2
+            exit 1
+          fi
+          notes_out="$RUNNER_TEMP/release-notes.md"
+          sed "s/{{SOURCE_COMMIT}}/$(git rev-parse HEAD)/g" "$notes" >"$notes_out"
+          if grep -q '{{SOURCE_COMMIT}}' "$notes_out"; then
+            printf 'release notes still carry an unfilled source-commit placeholder\n' >&2
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
+              printf 'release %s is already published; refusing to modify it\n' "$TAG" >&2
+              exit 1
+            fi
+          else
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" \
+              --notes-file "$notes_out"
+          fi
+          archive="$OUT/lynxplosion-linux-x86_64.tar.gz"
+          set -- "$SRC"/lynxplosion-src-*.tar.gz
+          if [ "$#" -ne 1 ]; then
+            printf 'expected exactly one source archive, found %s\n' "$#" >&2
+            exit 1
+          fi
+          source_archive=$1
+          assets="$archive $archive.sha256 $OUT/build-receipt.json $OUT/SHA256SUMS $source_archive $source_archive.sha256 THIRD-PARTY-NOTICES.md"
+          for asset in $assets; do
+            asset_name=$(basename "$asset")
+            if gh release view "$TAG" --json assets --jq '.assets[].name' |
+              grep -qxF -- "$asset_name"; then
+              mkdir -p "$RUNNER_TEMP/existing"
+              gh release download "$TAG" --pattern "$asset_name" --dir "$RUNNER_TEMP/existing"
+              if ! cmp -s "$asset" "$RUNNER_TEMP/existing/$asset_name"; then
+                printf 'existing asset %s differs from this rebuild; refusing\n' \
+                  "$asset_name" >&2
+                exit 1
+              fi
+            else
+              gh release upload "$TAG" "$asset"
+            fi
+          done
+      - name: Publish the verified draft
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false

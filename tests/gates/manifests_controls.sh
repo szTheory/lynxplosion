@@ -311,6 +311,27 @@ sed 's/^startup_tier = A$/startup_tier = Z/' "$t/fixtures/manifests/a.manifest" 
 cp "$work/m" "$t/fixtures/manifests/a.manifest"
 expect_reject startup_tier_unknown "$t" "fixtures/manifests/a.manifest: line 8: startup_tier: bad startup_tier"
 
+# 8c. startup_tier shim: the fixture-manifest vocabulary accepts it, while the
+# older "A none cart" list refuses it (the list is closed, never a prefix).
+make_tree "$t"
+sed 's/^startup_tier = A$/startup_tier = shim/' "$t/fixtures/manifests/a.manifest" >"$work/m"
+cp "$work/m" "$t/fixtures/manifests/a.manifest"
+run_check "$t"
+[ "$rc" -eq 0 ] || fail startup_tier_shim "a fixture manifest with startup_tier shim was rejected: $out"
+ok startup_tier_shim
+
+make_tree "$t"
+sed 's/^startup_tier = A$/startup_tier = shim/' "$t/fixtures/manifests/a.manifest" >"$work/m"
+cp "$work/m" "$t/fixtures/manifests/a.manifest"
+status=0
+sh "$t/scripts/validate-kv.sh" \
+  --required "source revision recipe sha256 licence notices allowed_use startup_tier profile evidence_tier" \
+  --startup-tiers "A none cart" "$t/fixtures/manifests/a.manifest" >"$work/shim.out" 2>&1 || status=$?
+[ "$status" -eq 1 ] || fail startup_tier_shim_unlisted "expected exit 1, got $status: $(cat "$work/shim.out")"
+grep -q 'startup_tier: bad startup_tier' "$work/shim.out" ||
+  fail startup_tier_shim_unlisted "no bad startup_tier finding: $(cat "$work/shim.out")"
+ok startup_tier_shim_unlisted
+
 # 9. Two manifests with one identity (adjacency edge).
 make_tree "$t"
 printf 'text fixture b\n' >"$t/fixtures/b.txt"

@@ -22,6 +22,24 @@ on:
         required: false
         type: boolean
         default: false
+  # release.yml calls this workflow at the exact tag with force: true, so the
+  # release proves both platforms on the commit it publishes.
+  workflow_call:
+    inputs:
+      ref:
+        description: Branch, tag or commit to test (default main)
+        required: false
+        default: main
+        type: string
+      force:
+        description: Run even if the ref has not changed since its last platform run
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      verdict:
+        description: passed when both platform jobs succeeded, unchanged when the change gate skipped them
+        value: ${{ jobs.platform-gate.outputs.verdict }}
 
 permissions:
   contents: read
@@ -142,8 +160,11 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      verdict: ${{ steps.decide.outputs.verdict }}
     steps:
       - name: Require a real result from every platform
+        id: decide
         env:
           RUN: ${{ needs.plan.outputs.run }}
           MACOS: ${{ needs.macos.result }}
@@ -152,16 +173,20 @@ jobs:
           set -eu
           printf 'run=%s macos=%s windows=%s\n' "$RUN" "$MACOS" "$WINDOWS"
           if [ "$RUN" = "false" ]; then
+            printf 'verdict=unchanged\n' >>"$GITHUB_OUTPUT"
             printf 'main unchanged since the last successful platform run; nothing new to prove\n'
             exit 0
           fi
           if [ "$RUN" != "true" ]; then
+            printf 'verdict=failed\n' >>"$GITHUB_OUTPUT"
             printf 'the plan job produced no decision; refusing to pass\n' >&2
             exit 1
           fi
           for result in "$MACOS" "$WINDOWS"; do
             if [ "$result" != "success" ]; then
+              printf 'verdict=failed\n' >>"$GITHUB_OUTPUT"
               printf 'a platform job did not succeed: %s\n' "$result" >&2
               exit 1
             fi
           done
+          printf 'verdict=passed\n' >>"$GITHUB_OUTPUT"

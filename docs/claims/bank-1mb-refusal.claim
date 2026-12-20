@@ -1,0 +1,7 @@
+claim = An image declaring more than 512 KiB is refused with LYNX_ERR_LNX_1MB as a synthetic software model (R), not hardware accuracy
+profile = none
+content_sha256 = aef298cb2ce5a8cbd417d5e9de0fd4cc24c74f3598532aa7b7e1d2ddba1ed663
+startup_tier = cart
+evidence_tier = R
+inventory_sha256 = 5c38347c0cab194c92c9eb29d78351c0dbf1605fea601b5cb7bb0513822b9da7
+evidence = api.cart_bank_fixture api.cart_bank_1mb api.lnx_shim_refusal

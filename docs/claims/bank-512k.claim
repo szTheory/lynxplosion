@@ -1,0 +1,7 @@
+claim = The 512 KiB synthetic cartridge maps all 256 pages of 2048-byte blocks to the declared address composition, proven as a synthetic software model (R), not hardware accuracy
+profile = none
+content_sha256 = 34b96deb46c6ad510e93b46aff4b438b5fb02779ff1e49cc97afefd12858454e
+startup_tier = cart
+evidence_tier = R
+inventory_sha256 = 5c38347c0cab194c92c9eb29d78351c0dbf1605fea601b5cb7bb0513822b9da7
+evidence = api.cart_bank_fixture api.cart_bank_map api.cart_bank_map.self_test

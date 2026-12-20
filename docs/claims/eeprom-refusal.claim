@@ -1,0 +1,8 @@
+claim = 93C56 and 93C76 selectors and every unknown byte-60 value are refused with LYNX_ERR_LNX_EEPROM before hashing and power-on, leaving the instance byte-identical, proven as a deterministic software model (R), not hardware accuracy
+profile = none
+content_sha256 = 856d0ff0e25da8b1213df70224a634682b5089ef67febee6081810d0420ffa46
+startup_tier = shim
+boot_path = shim
+evidence_tier = R
+inventory_sha256 = 5c38347c0cab194c92c9eb29d78351c0dbf1605fea601b5cb7bb0513822b9da7
+evidence = api.eeprom_select api.lnx_load_refusal api.lnx_shim_refusal

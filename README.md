@@ -12,6 +12,9 @@ not qualify physical Lynx behavior.
 
 - `startup=A` means direct RAM load from the project's measured BS93/BLL
   subset. It is not BIOS or cartridge boot evidence.
+- `startup=shim` is the project-authored 512-byte shim for pinned-cc65 `.lnx`
+  images, labelled `cc65-stage1-substitute`. It is a signature-based stage-1
+  substitute, not a boot-ROM boot; see [shim boot](docs/shim-boot.md).
 - `none` is the default CPU profile. `lynx1` and `lynx2` are explicit
   profiles, and every claim names the profile used to collect its evidence.
 - The pinned headless CPU suite has complete 18-byte software observations for
@@ -43,11 +46,14 @@ not qualify physical Lynx behavior.
   mismatch with no pending exception. Both environments agree on the other
   15 of 16 timer rows. The hardware timing discrepancy remains open. See the [timer
   revisit](docs/timer-video-revisit.md).
-- The pinned page-mode source and oracle build are recorded, but its two
-  profile observations stop before the first test result at the unsupported
-  `SERCTL` write of `$06` to `$FD8C`. Both exact profile cases are declared
-  skips with missing raw results; they are not source agreement or profile
-  qualification. See [suite evidence](docs/public-suites.md).
+- The pinned page-mode source and oracle build are recorded, and both exact
+  profile observations execute under `VIDEO_POLICY2` with UART enabled and
+  display DMA disabled, recording six result bytes per profile. Both reach the
+  completion watch (Lynx I with five source matches, Lynx II with six); the
+  Lynx I NOP-on byte remains a software-model disagreement. These observations
+  are software timing evidence, not source agreement or profile qualification.
+  See [page-mode observations](docs/page-mode-observations.md) and
+  [suite evidence](docs/public-suites.md).
 - Four digital channels expose integer stereo PCM at a fixed 400-guest-tick
   sample interval and tick-stamped channel events. LFSR, integration, reload,
   links, stereo routes and continuation have automated controls; audio/audio2
@@ -66,6 +72,7 @@ Contributions require documented permission for any firmware or game content.
 
 - [Steam Deck libretro preview](docs/deck-preview.md)
 - [Memory map, direct-load startup and consumer demo](docs/memory-startup.md)
+- [Shim boot](docs/shim-boot.md)
 - [Clean-room policy](docs/policy/clean-room.md) (draft, pending owner
   decision O6)
 - [Exposure record](docs/policy/exposure-record.md)
@@ -102,9 +109,8 @@ warnings as errors and sanitizers, test), and reports each step's wall time.
 The reviewed audio/playable software checkpoint passed the canonical command
 on native macOS, the existing self-contained GNU/Linux clone and hosted CI.
 [Qualification evidence](https://github.com/szTheory/lynxplosion/blob/a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7/.planning/phases/06-audio-and-playable-checkpoint/06-QUALIFICATION.md)
-records the exact source and environments. The strict timer disagreements and
-two missing page-mode observations above remain unresolved; these checks do
-not qualify hardware behavior.
+records the exact source and environments. The strict timer disagreements
+above remain unresolved; these checks do not qualify hardware behavior.
 
 Prerequisites: a C17 compiler, CMake 3.25 or newer, Ninja, shellcheck, make,
 curl, git and iconv.

@@ -45,6 +45,13 @@ int bundle_write(const char *dir, const lynx_machine *m, const bundle_run *run,
    On success *bytes holds *len bytes that the caller frees. */
 int bundle_read_bll(const char *path, uint8_t **bytes, size_t *len);
 
+/* Reads one binary .lnx cartridge image, bounded to 64 + 512 KiB bytes (the
+   64-byte container header plus the largest supported cartridge image). A
+   larger file, read error or empty file is refused; output arguments change
+   only on success. The container itself is never parsed here: the core
+   validates it. On success *bytes holds *len bytes that the caller frees. */
+int bundle_read_lnx(const char *path, uint8_t **bytes, size_t *len);
+
 /* Reads content given as hex text: pairs of hex digits, whitespace, and
    # comments to the end of the line. Anything else is refused, as are an odd
    digit count, a pair split by whitespace and an empty result. On success

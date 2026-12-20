@@ -66,6 +66,24 @@ identities() {
     "${ImageOS:-not-provided}" "${ImageVersion:-not-provided}"
 }
 
+# The version identity gate runs with the cheap checks: the CMake project
+# version, the committed .info display_version and the release-please manifest
+# (when present) must agree before the long build (scripts/check-version.sh).
+run_version() {
+  sh scripts/check-version.sh --root "$PWD"
+}
+
+# Claim and manifest validation run before the long build, so a stale claim or an
+# uncovered fixture fails in milliseconds (scripts/check-claims.sh,
+# scripts/check-manifests.sh).
+run_claims() {
+  sh scripts/check-claims.sh --root "$PWD"
+}
+
+run_manifests() {
+  sh scripts/check-manifests.sh --root "$PWD"
+}
+
 # Fetches every pinned source into build/pins/NAME, verified by SHA-256 before it
 # is unpacked; a cached extraction is reused (scripts/fetch-pin.sh).
 run_pins() {
@@ -309,6 +327,18 @@ run_workflow() {
   cmake --workflow --preset check
 }
 
+# The project-authored shim image and the project-authored cc65 cartridge
+# fixture are reproducible from the pinned tools: the shim header and manifest
+# are checked, the cartridge is built into build/toolchain/shim-cart.lnx, and
+# the six EEPROM guest images are built into build/toolchain/eeprom with their
+# SHA-256 printed (scripts/build-shim-image.sh, scripts/build-shim-cart.sh,
+# scripts/build-eeprom-guest.sh). The manifest gates compare the SHAs.
+run_shim_fixtures() {
+  sh scripts/build-shim-image.sh --check --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
+  sh scripts/build-shim-cart.sh --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
+  sh scripts/build-eeprom-guest.sh --root "$PWD" --cc65 "$PWD/$CC65_DIR" || return 1
+}
+
 # Assembles the two CPU fixture programs with the pinned ca65/ld65 and the
 # committed linker config. The compare against the committed hex runs in the
 # fixtures.cpu_asm gate (tests/cmake/cpu_fixtures.cmake); this step only builds
@@ -455,12 +485,18 @@ run_junit() {
 }
 
 step identities identities
+step version run_version
 step public-index sh scripts/check-public-tree.sh --index
+step notices sh scripts/generate-notices.sh --check
+step claims run_claims
+step manifests run_manifests
+step ratchet sh scripts/check-gate-ratchet.sh
 
 # --- insertion point: nothing else goes between pins/cc65/probe and shellcheck ---
 step pins run_pins
 step cc65 run_cc65
 step probe run_probe
+step shim-fixtures run_shim_fixtures
 step cpu-fixtures run_cpu_fixtures
 step diagnostic-fixtures run_diagnostic_fixtures
 

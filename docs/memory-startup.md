@@ -1,7 +1,14 @@
 # Memory and direct-load startup
 
-This project currently accepts the measured BS93/BLL object subset for direct
-RAM startup. It does not implement a firmware or cartridge interface.
+This project accepts the measured BS93/BLL object subset for direct RAM
+startup, a strict `.lnx` cartridge image through `lynx_load_lnx`, and a
+pinned-cc65 `.lnx` image through the project-authored shim
+(`lynx_load_lnx_shim`, tier `shim`, labelled `cc65-stage1-substitute`). The
+cartridge path copies the accepted bytes into instance-owned storage and
+serves them through the cartridge ROM/vector region described in
+[Cartridge substrate](cartridge.md); the shim path is described in
+[Shim boot](shim-boot.md). It does not implement a firmware or boot-ROM
+interface; the boot ROM remains out of scope and O3/O4 stay closed.
 
 ## Container and ownership
 
@@ -44,7 +51,10 @@ The decoder stops a CPU request before completion on an unimplemented
 device address or absent ROM/vector content. The implemented Suzy math,
 SPRSYS and input routes are described in [Suzy math](suzy-math.md) and
 [input replay](input-replay.md). The Mikey timer routes are described in
-[timer and interrupt behavior](timers-interrupts.md).
+[timer and interrupt behavior](timers-interrupts.md). The Mikey cartridge I/O
+registers at `$FD86`, `$FD87`, `$FD8A` and `$FD8B` are cart-backed: a machine
+with no cartridge refuses them, so their latches can never change without a
+cartridge, and a cartridge machine's format-11 snapshot carries them.
 
 Guest writes store the full MAPCTL byte. Under VIDEO_POLICY2, a Lynx I read
 returns that byte and a Lynx II read returns `(written | $70) ^ $80`. Reads

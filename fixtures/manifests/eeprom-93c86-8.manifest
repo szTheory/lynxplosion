@@ -1,0 +1,11 @@
+source = fixtures/eeprom/eeprom-guest.c (project-authored)
+revision = in-repo
+recipe = cl65 -t lynx -DDEVICE=86 -DORG8=1 -o 93c86-8.lnx eeprom-guest.c; byte 60 patched to octal 205 with dd; cc65 pin from pins.txt (scripts/check.sh shim-fixtures step)
+sha256 = 5ad886f690425937609acfbfc78aa299d04ef7a6fe6ccba1628f76d2a22d732b
+licence = Apache-2.0 project source; linked cc65 runtime zlib
+notices = cc65 runtime library (zlib licence)
+allowed_use = EEPROM protocol evidence only
+startup_tier = shim
+profile = none
+evidence_tier = R
+files = fixtures/eeprom/eeprom-guest.c fixtures/eeprom/images.sha256

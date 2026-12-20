@@ -74,6 +74,29 @@ lynx_add_test(NAME fetch_pin.mismatch.self_test
   COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/fetch_pin_control.sh ${PROJECT_SOURCE_DIR}
   LABELS fetch_pin TIMEOUT 30)
 
+# The ordered step list of scripts/check.sh is a contract: the cheap claims and
+# manifests checks run before the long build, and each run_* body names its
+# script. The self-test plants a dropped step, a gutted body, a swap and a move.
+lynx_add_test(NAME policy.check_order
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/check_controls.sh
+    ${PROJECT_SOURCE_DIR} order
+  LABELS policy TIMEOUT 30)
+
+lynx_add_test(NAME policy.check_order.self_test
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/check_controls.sh
+    ${PROJECT_SOURCE_DIR} order_self_test
+  LABELS policy TIMEOUT 30)
+
+# The pull-request-only ratchet fails a base-commit inventory row or gate step
+# that is missing at head, unless the gate-change label is present. The
+# self-test builds temporary git repositories and requires each direction:
+# dropped row, dropped step, rename, additions, reordering, the label, no base,
+# an absent sha, a base-only addition after the fork and deleted files.
+lynx_add_test(NAME policy.ratchet.self_test
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/tests/gates/ratchet_controls.sh
+    ${PROJECT_SOURCE_DIR} ${LYNX_SCRATCH_DIR}/gates/ratchet
+  LABELS policy TIMEOUT 60)
+
 # Every fixture manifest is a complete, valid key = value file, no two share an
 # identity, and every file under fixtures/ is named by a manifest. The
 # self-test builds isolated trees and requires each fault to be reported.
@@ -151,6 +174,70 @@ set(lynx_cpu_fx_cmd
 string(REPLACE ";" "$<SEMICOLON>" lynx_cpu_fx_cmd "${lynx_cpu_fx_cmd}")
 lynx_add_test(NAME fixtures.cpu_asm.self_test
   COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_cpu_fx_cmd}" -DCODE=1
+    "-DREGEX=differs from"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS toolchain TIMEOUT 30)
+
+# The project-authored 512-byte shim image is reproducible from its assembly:
+# scripts/build-shim-image.sh assembles only under a temporary directory and
+# checks that core/shim_image.h and the manifest SHA-256 match the assembled
+# image. The self-test copies the fixture tree, plants one image byte in the
+# header, and requires the header-difference finding.
+lynx_add_test(NAME toolchain.shim_image
+  COMMAND ${LYNX_SH} ${PROJECT_SOURCE_DIR}/scripts/build-shim-image.sh
+    --check --root ${PROJECT_SOURCE_DIR} --cc65 ${PROJECT_SOURCE_DIR}/build/pins/cc65
+  LABELS toolchain TIMEOUT 60)
+
+set(lynx_shim_fixture ${LYNX_SCRATCH_DIR}/gates/shim_image)
+file(REMOVE_RECURSE ${lynx_shim_fixture})
+file(MAKE_DIRECTORY ${lynx_shim_fixture}/fixtures/manifests ${lynx_shim_fixture}/core)
+file(COPY ${PROJECT_SOURCE_DIR}/fixtures/shim DESTINATION ${lynx_shim_fixture}/fixtures)
+file(COPY ${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-image.manifest
+  DESTINATION ${lynx_shim_fixture}/fixtures/manifests)
+file(COPY ${PROJECT_SOURCE_DIR}/core/shim_image.h DESTINATION ${lynx_shim_fixture}/core)
+file(READ ${lynx_shim_fixture}/core/shim_image.h lynx_shim_clean_header)
+string(REPLACE "lynx__shim_image[512] = {0xA2" "lynx__shim_image[512] = {0xA3"
+  lynx_shim_mutant_header "${lynx_shim_clean_header}")
+if(lynx_shim_mutant_header STREQUAL lynx_shim_clean_header)
+  message(FATAL_ERROR
+    "toolchain.shim_image.self_test: the planted header edit did not change the text")
+endif()
+file(WRITE ${lynx_shim_fixture}/core/shim_image.h "${lynx_shim_mutant_header}")
+set(lynx_shim_cmd
+  ${LYNX_SH} ${PROJECT_SOURCE_DIR}/scripts/build-shim-image.sh
+    --check --root ${lynx_shim_fixture} --cc65 ${PROJECT_SOURCE_DIR}/build/pins/cc65)
+string(REPLACE ";" "$<SEMICOLON>" lynx_shim_cmd "${lynx_shim_cmd}")
+lynx_add_test(NAME toolchain.shim_image.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_shim_cmd}" -DCODE=1
+    "-DREGEX=differs from the assembled image"
+    -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
+  LABELS toolchain TIMEOUT 60)
+
+# The project-authored cc65 cartridge built by the pinned cl65 (the
+# shim-fixtures step of scripts/check.sh) has the SHA-256 its manifest records.
+# The self-test points the same script at a manifest copy whose identity is 64
+# zeros and requires the mismatch message.
+lynx_add_test(NAME toolchain.shim_cart
+  COMMAND ${CMAKE_COMMAND}
+    -DLNX=${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx
+    -DMANIFEST=${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-cart.manifest
+    -P ${LYNX_TEST_SCRIPTS}/toolchain_shim_cart.cmake
+  LABELS toolchain TIMEOUT 30)
+
+set(lynx_shim_cart_wrong ${LYNX_SCRATCH_DIR}/gates/toolchain_shim_cart)
+file(REMOVE_RECURSE ${lynx_shim_cart_wrong})
+file(READ ${PROJECT_SOURCE_DIR}/fixtures/manifests/shim-cart.manifest lynx_shim_cart_text)
+string(REGEX REPLACE "(^|\n)sha256 = [0-9a-f]+" "\\1sha256 = 0000000000000000000000000000000000000000000000000000000000000000"
+  lynx_shim_cart_text "${lynx_shim_cart_text}")
+file(WRITE ${lynx_shim_cart_wrong}/shim-cart.manifest "${lynx_shim_cart_text}")
+set(lynx_shim_cart_cmd
+  ${CMAKE_COMMAND}
+    -DLNX=${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx
+    -DMANIFEST=${lynx_shim_cart_wrong}/shim-cart.manifest
+    -P ${LYNX_TEST_SCRIPTS}/toolchain_shim_cart.cmake)
+string(REPLACE ";" "$<SEMICOLON>" lynx_shim_cart_cmd "${lynx_shim_cart_cmd}")
+lynx_add_test(NAME toolchain.shim_cart.self_test
+  COMMAND ${CMAKE_COMMAND} "-DCMD=${lynx_shim_cart_cmd}" -DCODE=1
     "-DREGEX=differs from"
     -P ${LYNX_TEST_SCRIPTS}/expect_fail.cmake
   LABELS toolchain TIMEOUT 30)

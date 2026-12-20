@@ -76,6 +76,25 @@
 #define LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN \
     (LYNX__SNAPSHOT_EXTENDED_PAYLOAD_LEN + LYNX__SUZY_SPRITE_SNAPSHOT_LEN)
 
+/* Format 11 carries cartridge identity only: the unchanged 78,472-byte
+   format-10 payload prefix followed by a 128-byte cart record and a
+   2,176-byte reserved EEPROM region. The header grows to 320 bytes with a
+   64-byte extension holding the normalized-payload digest, the cart image
+   length, cart presence, EEPROM organization and the cart cost. The CART
+   feature bit (0x08) selects it and does not imply SUZY. The fixed
+   81,096-byte total is the rights posture: no cartridge image byte is ever
+   carried; the cart record stores the composed read address and restore
+   recomputes the latched byte from the loaded image. */
+#define LYNX__SNAPSHOT_FORMAT_CART 11u
+#define LYNX__SNAPSHOT_FEATURE_CART 0x00000008u
+#define LYNX__SNAPSHOT_HEADER_LEN_CART 320u
+#define LYNX__SNAPSHOT_CART_RECORD_LEN 128u
+#define LYNX__SNAPSHOT_EEPROM_LEN 2176u
+#define LYNX__SNAPSHOT_CART_OFFSET 78472u
+#define LYNX__SNAPSHOT_EEPROM_OFFSET 78600u
+#define LYNX__SNAPSHOT_CART_PAYLOAD_LEN 80776u
+#define LYNX__SNAPSHOT_CART_TOTAL 81096u
+
 /* The sprite policy has an independent identity even though its video
    behavior composes the existing Video Policy 2 implementation. */
 
@@ -92,9 +111,191 @@ _Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
 _Static_assert(LYNX__SNAPSHOT_FORMAT_SUZY != 10u ||
                    LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN == 78472u,
                "snapshot format 10 has a 78472-byte payload");
+/* Format 11 appends the cart record and EEPROM region after the unchanged
+   format-10 prefix. The total is the identity-only rights posture. */
+_Static_assert(LYNX__SNAPSHOT_CART_OFFSET == LYNX__SNAPSHOT_SUZY_PAYLOAD_LEN,
+               "format 11 appends the cart record after the format-10 payload");
+_Static_assert(LYNX__SNAPSHOT_EEPROM_OFFSET ==
+                   LYNX__SNAPSHOT_CART_OFFSET + LYNX__SNAPSHOT_CART_RECORD_LEN,
+               "format 11 EEPROM region follows the cart record");
+_Static_assert(LYNX__SNAPSHOT_CART_PAYLOAD_LEN ==
+                   LYNX__SNAPSHOT_EEPROM_OFFSET + LYNX__SNAPSHOT_EEPROM_LEN,
+               "format 11 has an 80776-byte payload");
+_Static_assert(LYNX__SNAPSHOT_HEADER_LEN_CART + LYNX__SNAPSHOT_CART_PAYLOAD_LEN ==
+                   LYNX__SNAPSHOT_CART_TOTAL,
+               "format 11 is exactly 81096 bytes");
 
 /* Build identity string baked at configure time (core/build_id.c.in). */
 extern const char lynx__build_id[];
+
+/* Cartridge substrate (Phase 13). The accepted image is a strict .lnx
+   container; the instance owns a zero-filled 512 KiB image region. The block
+   register is 8 bits and the offset counter is a named 11-bit constant; the
+   counter width is an open evidence item, never a silent guess. */
+#define LYNX__CART_IMAGE_MAX 524288u
+#define LYNX__CART_BLOCK_SIZE_MIN 512u
+#define LYNX__CART_BLOCK_SIZE_MAX 2048u
+#define LYNX__CART_COUNTER_BITS 11u
+#define LYNX__CART_COUNTER_MASK ((1u << LYNX__CART_COUNTER_BITS) - 1u)
+#define LYNX__CART_COST_DEFAULT 5u
+#define LYNX__CART_HOLD_TICKS 12u
+#define LYNX__CART_ROM_WINDOW 512u
+/* No granted read has latched an address yet; the record stores this sentinel
+   instead of an image byte. */
+#define LYNX__CART_READ_ADDR_NONE 0xFFFFFFFFu
+
+/* A recorded unverified software policy, not a hardware measurement: an absent
+   CS1 (an RCART1 access with page1 == 0) reads as open bus 0x00, and the same
+   constant covers a read beyond the supplied bank data. */
+#define LYNX__CART_OPEN_BUS 0x00u
+
+/* Cartridge-port serial EEPROM (Phase 16). The device is clocked by the cart
+   counter: CS is counter bit 7, CLK is counter bit 1, and DI/DO is IODAT bit 4
+   gated by IODIR bit 4. Because bit 1 is high for two consecutive counts and
+   low for two, one full clock cycle costs four RCART0 accesses. The accepted
+   `.lnx` byte-60 selector is 0 (no device), 1/3/5 (93C46/66/86, 16-bit) or
+   0x81/0x83/0x85 (the same devices in the 8-bit organization); every other
+   value is refused with LYNX_ERR_LNX_EEPROM before hashing and power-on. The
+   busy window is a named, unverified software policy measured in guest ticks,
+   never a host clock. */
+#define LYNX__EEPROM_DATA_MAX 2048u
+#define LYNX__EEPROM_BUSY_TICKS 1000u
+#define LYNX__EEPROM_PHASE_IDLE 0u
+#define LYNX__EEPROM_PHASE_COMMAND 1u
+#define LYNX__EEPROM_PHASE_READ 2u
+#define LYNX__EEPROM_PHASE_WRITE_DATA 3u
+#define LYNX__EEPROM_93C46 1u
+#define LYNX__EEPROM_93C66 3u
+#define LYNX__EEPROM_93C86 5u
+#define LYNX__EEPROM_ORG8 0x80u
+
+/* Format-11 EEPROM region layout (Plan 16-02). The 2,176-byte region is 2,048
+   data bytes, a 64-byte validated device-state record and 64 spare zero bytes.
+   The state record carries the accepted config, the phase, the bit count, the
+   busy-ignore latch, the shift register, the unit address, the EWEN latch, the
+   CS/CLK/DI levels and the raw busy_until tick. A no-device machine writes the
+   whole region zero, so every Phase 13 blob still restores. */
+#define LYNX__EEPROM_SNAPSHOT_DATA_OFFSET 0u
+#define LYNX__EEPROM_SNAPSHOT_STATE_OFFSET 2048u
+#define LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET 2112u
+#define LYNX__EEPROM_SNAPSHOT_STATE_LEN 64u
+#define LYNX__EEPROM_SNAPSHOT_SPARE_LEN 64u
+
+/* Device-state record byte offsets, relative to the state record. */
+#define EE_S_CONFIG 0u
+#define EE_S_PHASE 1u
+#define EE_S_BIT_COUNT 2u
+#define EE_S_BUSY_IGNORE 3u
+#define EE_S_SHIFT 4u
+#define EE_S_ADDRESS 6u
+#define EE_S_EWEN 8u
+#define EE_S_CS 9u
+#define EE_S_CLK 10u
+#define EE_S_DI 11u
+#define EE_S_RESERVED_1 12u
+#define EE_S_BUSY_UNTIL 16u
+#define EE_S_RESERVED_2 24u
+#define EE_S_END 64u
+
+_Static_assert(LYNX__EEPROM_SNAPSHOT_DATA_OFFSET == 0u,
+               "the EEPROM data starts at region offset 0");
+_Static_assert(LYNX__EEPROM_SNAPSHOT_STATE_OFFSET == LYNX__EEPROM_DATA_MAX,
+               "the EEPROM state record follows the 2,048 data bytes");
+_Static_assert(LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET ==
+                   LYNX__EEPROM_SNAPSHOT_STATE_OFFSET + LYNX__EEPROM_SNAPSHOT_STATE_LEN,
+               "the EEPROM spare follows the 64-byte state record");
+_Static_assert(EE_S_END == LYNX__EEPROM_SNAPSHOT_STATE_LEN,
+               "the EEPROM state record is exactly 64 bytes");
+_Static_assert(LYNX__EEPROM_SNAPSHOT_SPARE_OFFSET + LYNX__EEPROM_SNAPSHOT_SPARE_LEN ==
+                   LYNX__SNAPSHOT_EEPROM_LEN,
+               "the EEPROM region is data, state and spare");
+
+/* The project-authored shim installed by lynx_load_lnx_shim. The stage-1
+   signature is 52 cart bytes (one count byte plus 51 encrypted bytes) and the
+   documented plaintext is 50 bytes: the 47 instruction bytes plus 3 zeros. The
+   guest shim performs exactly 52 granted RCART0 reads before it jumps, so the
+   cart offset counter is 52 when stage 1 runs. The entry is the shim's own
+   $FFFC vector. */
+#define LYNX__SHIM_SIGNATURE_LEN 52u
+#define LYNX__SHIM_PLAINTEXT_LEN 50u
+#define LYNX__SHIM_READ_COUNT 52u
+#define LYNX__SHIM_ENTRY 0xFE00u
+
+_Static_assert(LYNX__SHIM_SIGNATURE_LEN == 52u, "the shim signature is 52 bytes");
+_Static_assert(LYNX__SHIM_PLAINTEXT_LEN == 50u, "the shim plaintext is 50 bytes");
+_Static_assert(LYNX__SHIM_READ_COUNT == LYNX__SHIM_SIGNATURE_LEN,
+               "the shim reads one cart byte per signature byte");
+
+/* Mikey cartridge I/O registers. IODIR and IODAT are storage latches reset to
+   0; SYSCTL1 is storage plus the strobe behaviour; AUDIN is a read-only
+   placeholder returning 0 and ignoring writes until Phase 16. These registers
+   live in Mikey space and are available on every initialised instance. */
+#define LYNX__CART_AUDIN 0xFD86u
+#define LYNX__CART_SYSCTL1 0xFD87u
+#define LYNX__CART_IODIR 0xFD8Au
+#define LYNX__CART_IODAT 0xFD8Bu
+
+/* Suzy-space cartridge data port. RCART0 selects bank 0 and RCART1 selects
+   bank 1; both share the block register and the 11-bit counter. With
+   page1 == 0 an RCART1 read returns LYNX__CART_OPEN_BUS and latches no
+   address. The block-size-dependent address lives in core/cart.c. They
+   already decode to the Suzy route, so the cart predicate runs before the
+   Suzy one. */
+#define LYNX__CART_RCART0 0xFCB2u
+#define LYNX__CART_RCART1 0xFCB3u
+
+_Static_assert(LYNX__CART_IMAGE_MAX == 524288u, "cart image bound is 512 KiB");
+_Static_assert(LYNX__CART_COUNTER_MASK == 0x7FFu, "cart offset counter is 11 bits");
+
+/* Cartridge device state. The load/reset path is Plan 13-01, the Mikey I/O
+   and MAPCTL overlay are Plan 13-02, and the Suzy-space data port, cost and
+   hold are Plan 13-03. The snapshot record and the EEPROM region arrive in
+   Plan 13-04. Phase 15 adds the bank split: capacity and data_len are the
+   bank 0 capacity and the total supplied data length, while block_size1,
+   capacity1 and data_len1 are the bank 1 block size, capacity and actual
+   supplied length. These are load-time identity in the C struct, never cart
+   record fields. */
+typedef struct lynx__cart_state {
+    uint8_t present;
+    uint32_t block_size;
+    uint32_t capacity;      /* bank 0 capacity: block_size * 256 */
+    uint32_t data_len;      /* total supplied data length: bank 0 then bank 1 */
+    uint32_t block_size1;   /* bank 1 block size (page1); zero when absent */
+    uint32_t capacity1;     /* bank 1 capacity: block_size1 * 256 */
+    uint32_t data_len1;     /* actual supplied bank 1 length */
+    uint8_t block;
+    uint16_t counter;
+    uint8_t iodir;
+    uint8_t iodat;
+    uint8_t sysctl1;
+    uint8_t audin;
+    uint8_t chip_enable_edge;
+    uint8_t read_pending;
+    uint8_t blind_write;
+    uint8_t read_data;
+    uint32_t read_addr; /* composed address of the last granted read, or NONE */
+    uint8_t cost_ticks;
+    uint64_t release_tick;
+    uint64_t ready_tick;
+} lynx__cart_state;
+
+/* Serial EEPROM state. The data array is the instance-owned working copy: the
+   public calls copy bytes in and out and never retain a caller pointer or open
+   a file. The pin levels are the last levels handed to the edge model. */
+typedef struct lynx__eeprom_state {
+    uint8_t config;       /* accepted byte-60 selector; 0 means no device */
+    uint8_t phase;        /* LYNX__EEPROM_PHASE_* */
+    uint8_t bit_count;    /* bits sampled/presented in the current phase */
+    uint8_t ewen;         /* write-enable latch */
+    uint8_t busy_ignore;  /* a CS-high window started while busy */
+    uint8_t cs;
+    uint8_t clk;
+    uint8_t di;
+    uint16_t shift;       /* command frame, READ data unit or WRITE data bits */
+    uint16_t address;     /* decoded unit address */
+    uint64_t busy_until;  /* absolute guest tick, 0 when ready */
+    uint8_t data[LYNX__EEPROM_DATA_MAX];
+} lynx__eeprom_state;
 
 #define LYNX__MAGIC 0x4C594E58u
 
@@ -142,6 +343,10 @@ typedef struct lynx__audio_channel {
 typedef struct lynx__audio_state {
     lynx__audio_channel channels[LYNX__AUDIO_CHANNEL_COUNT];
     uint8_t stereo_disable;
+    /* MPAN ($FD44): the stereo multiplexer panning byte the pinned cc65
+       runtime writes during its Mikey init. It is mixer configuration, stored
+       and snapshotted so a guest write is never silently dropped. */
+    uint8_t mpan;
     uint8_t ring_cursor;
     uint64_t ring_debt[LYNX__AUDIO_RING_NODE_COUNT];
     uint32_t ring_debt_high;
@@ -182,9 +387,10 @@ enum {
     LYNX__MACHINE_EVENT_VIDEO_PRIORITY = 2u,
     LYNX__MACHINE_EVENT_REFRESH_PRIORITY = 3u,
     LYNX__MACHINE_EVENT_SAMPLE_PRIORITY = 4u,
-    LYNX__MACHINE_EVENT_SUZY_PRIORITY = 5u,
-    LYNX__MACHINE_EVENT_CPU_PRIORITY = 6u,
-    LYNX__MACHINE_EVENT_SPRITE_PRIORITY = 7u,
+    LYNX__MACHINE_EVENT_CART_PRIORITY = 5u,
+    LYNX__MACHINE_EVENT_SUZY_PRIORITY = 6u,
+    LYNX__MACHINE_EVENT_CPU_PRIORITY = 7u,
+    LYNX__MACHINE_EVENT_SPRITE_PRIORITY = 8u,
     LYNX__MACHINE_EVENT_SEQUENCE = 0u,
 };
 
@@ -589,6 +795,15 @@ typedef struct lynx__host_observation {
     lynx_uart_tx_row uart_tx[LYNX_UART_TX_CAPACITY];
     uint32_t uart_tx_head;
     uint32_t uart_tx_count;
+    /* Opt-in caller-owned trace ring. Only host observation; never digested. */
+    lynx_trace_record *trace_buffer;
+    uint32_t trace_capacity;
+    uint32_t trace_head;
+    uint32_t trace_queued;
+    uint32_t trace_armed;
+    uint64_t trace_total_written;
+    uint64_t trace_total_drained;
+    uint64_t trace_overwritten;
 } lynx__host_observation;
 
 /* One machine instance. The caller's buffer is the only mutable state.
@@ -616,6 +831,10 @@ struct lynx_machine {
     lynx__suzy_state suzy;
     lynx__sprite_state sprite;
     lynx__uart_state uart;
+    lynx__cart_state cart;
+    lynx__eeprom_state eeprom;
+    uint8_t cart_image[LYNX__CART_IMAGE_MAX];
+    uint8_t payload_sha256[32]; /* normalized-payload SHA-256; zero unless LNX */
     lynx__host_observation host_observation;
 };
 
@@ -629,6 +848,12 @@ void lynx__power_on(lynx_machine *m);
    with LYNX_ERR_ARGUMENT and nothing is written. Reset and load return the
    model to flat5. */
 lynx_status lynx__machine_set_cost_model(struct lynx_machine *m, uint32_t model);
+
+/* Test seam: the price of one cart data access. A NULL or uninitialised
+   machine, or ticks outside [1, UINT8_MAX], is refused with LYNX_ERR_ARGUMENT
+   and nothing is written. Reset and load return the cost to
+   LYNX__CART_COST_DEFAULT. */
+lynx_status lynx__machine_set_cart_cost(struct lynx_machine *m, uint32_t ticks);
 
 /* Private deterministic ownership seam. Values other than 0 or 1, NULL, and
    uninitialised instances are refused without changing the machine. */
@@ -719,6 +944,86 @@ uint8_t lynx__uart_irq_pending(const lynx_machine *m);
 void lynx__uart_tick_advanced(lynx_machine *m, uint64_t tick);
 bool lynx__uart_tx_completion_pending(const lynx_machine *m);
 void lynx__uart_clear_tx_ring(lynx_machine *m);
+/* Clears the cartridge device state and the instance-owned image region. The
+   read/port functions arrive in Plans 13-02 and 13-03. */
+void lynx__cart_reset(struct lynx_machine *m);
+
+/* Mikey cartridge I/O. The registers are cart-backed: available only when a
+   cartridge is present, independent of timing policy. A machine with no
+   cartridge refuses them, so its latches cannot change and formats 8/9/10 have
+   no cart latch state to lose. A peek is side-effect free; only
+   lynx__cart_io_write latches or strobes. */
+bool lynx__cart_io_available(const struct lynx_machine *m, uint16_t addr);
+uint8_t lynx__cart_io_peek(const struct lynx_machine *m, uint16_t addr);
+bool lynx__cart_io_write(struct lynx_machine *m, uint16_t addr, uint8_t value);
+
+/* MAPCTL ROM/vector overlay. Available only when a cartridge is present; the
+   bytes are the cartridge's own ROM, never the boot ROM. $FFF8 and $FFF9 are
+   excluded because the decoder handles them first. */
+bool lynx__cart_overlay_available(const struct lynx_machine *m, uint16_t addr);
+bool lynx__cart_overlay_peek(const struct lynx_machine *m, uint16_t addr,
+                             uint8_t *result);
+
+/* Suzy-space cartridge data port. Availability requires a present cartridge.
+   The composed address is block * block_size + (counter & (block_size - 1)).
+   The peek is const and changes no cart field; only lynx__cart_access mutates.
+   A granted read latches the composed byte and a granted write is blind; both
+   arm a release at the cycle's trailing tick, and the write arms the 12-tick
+   no-Suzy hold. lynx__cart_event applies the pending release and hold expiry;
+   lynx__cart_hold_until reports the pending hold, or 0 when none is pending. */
+bool lynx__cart_data_available(const struct lynx_machine *m, uint16_t addr);
+bool lynx__cart_peek(const struct lynx_machine *m, uint16_t addr, uint8_t *result);
+bool lynx__cart_access(struct lynx_machine *m, uint16_t addr, uint8_t data,
+                       bool write, uint64_t end_tick, uint8_t *result);
+void lynx__cart_event(struct lynx_machine *m, uint64_t tick);
+uint64_t lynx__cart_hold_until(const struct lynx_machine *m);
+
+/* Cartridge-port serial EEPROM. lynx__eeprom_pins is the pin-edge entry point:
+   every cart-counter mutation, SYSCTL1 counter reset and IODAT write hands the
+   new CS/CLK/DI levels and the current guest tick to the device. A no-device
+   machine (config 0) ignores them. lynx__eeprom_iodat_peek merges the device
+   output into IODAT bit 4 without mutating any state. The configure call resets
+   the device and adopts the accepted selector; the loader calls it only on the
+   success path, after power-on. */
+void lynx__eeprom_reset(struct lynx_machine *m);
+void lynx__eeprom_configure(struct lynx_machine *m, uint8_t config);
+void lynx__eeprom_pins(struct lynx_machine *m, uint8_t cs, uint8_t clk,
+                       uint8_t di, uint64_t tick);
+uint8_t lynx__eeprom_iodat_peek(const struct lynx_machine *m);
+void lynx__eeprom_key(const struct lynx_machine *m, uint8_t out[32]);
+bool lynx__eeprom_config_valid(uint8_t config);
+uint32_t lynx__eeprom_data_size(uint8_t config);
+uint8_t lynx__eeprom_addr_bits(uint8_t config);
+uint8_t lynx__eeprom_data_bits(uint8_t config);
+
+/* Format-11 EEPROM region codec. The writer fills the 2,176-byte region from
+   the device state (all zero when config is 0). The reader zeroes the
+   candidate, decodes the data and the 64-byte state record, and validates every
+   field against the accepted config and the restored cart record; on any
+   violation it leaves the candidate unchanged and returns false. */
+void lynx__eeprom_snapshot_write(uint8_t out[LYNX__SNAPSHOT_EEPROM_LEN],
+                                 const struct lynx_machine *m);
+bool lynx__eeprom_snapshot_read(struct lynx__eeprom_state *state,
+                                const uint8_t in[LYNX__SNAPSHOT_EEPROM_LEN],
+                                uint8_t config,
+                                const struct lynx__cart_state *cart,
+                                uint64_t ticks);
+
+/* Canonical format-11 cart record codec. The record carries guest cart state
+   only: the composed read address, never a cartridge image byte, and restore
+   recomputes the latched read_data from the loaded image.
+   lynx__cart_snapshot_write emits the 128-byte wire record;
+   lynx__cart_snapshot_read decodes it into a candidate and validates every
+   field, and lynx__cart_valid applies the same field rules to an in-memory
+   state. On any violation the read leaves the candidate unchanged. */
+void lynx__cart_snapshot_write(uint8_t out[LYNX__SNAPSHOT_CART_RECORD_LEN],
+                               const struct lynx_machine *m);
+bool lynx__cart_snapshot_read(struct lynx__cart_state *cart,
+                              const uint8_t in[LYNX__SNAPSHOT_CART_RECORD_LEN],
+                              uint64_t ticks, uint64_t cpu_ready_at,
+                              uint8_t cost_ticks);
+bool lynx__cart_valid(const struct lynx__cart_state *cart, uint64_t ticks,
+                      uint64_t cpu_ready_at, uint8_t cost_ticks);
 void lynx__video_copy_frame(const lynx__video_state *video, const lynx_frame_buffers *buffers);
 void lynx__video_discard_frame(lynx__video_state *video, uint64_t next_start_tick);
 lynx_status lynx__input_set(lynx__video_state *video, uint32_t mask);

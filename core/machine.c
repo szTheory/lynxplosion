@@ -187,6 +187,8 @@ void lynx__power_on(lynx_machine *m)
     m->entry_addr = 0u;
     m->object_len = 0u;
     memset(m->content_sha256, 0, sizeof m->content_sha256);
+    memset(m->payload_sha256, 0, sizeof m->payload_sha256);
+    lynx__cart_reset(m);
     m->mapctl = 0u;
     m->bus_hold = 0u;
     m->wake_pending = 0u;
@@ -357,6 +359,120 @@ lynx_status lynx_watch_get(const lynx_machine *m, lynx_watch_event *out)
     return LYNX_OK;
 }
 
+/* The trace ring is caller-owned host observation. Every refusal validates the
+   whole request before it touches the instance or any output byte. */
+lynx_status lynx_trace_configure(lynx_machine *m, lynx_trace_record *buffer,
+                                 size_t capacity)
+{
+    if (m == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    if (buffer == NULL || capacity == 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (capacity > (size_t)UINT32_MAX ||
+        capacity > SIZE_MAX / sizeof(lynx_trace_record)) {
+        return LYNX_ERR_RANGE;
+    }
+    const size_t span = capacity * sizeof(lynx_trace_record);
+    if ((uintptr_t)buffer > UINTPTR_MAX - span) {
+        return LYNX_ERR_RANGE;
+    }
+    if (ranges_overlap(buffer, span, m, sizeof *m)) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    lynx__host_observation *ho = &m->host_observation;
+    ho->trace_buffer = buffer;
+    ho->trace_capacity = (uint32_t)capacity;
+    ho->trace_head = 0u;
+    ho->trace_queued = 0u;
+    ho->trace_armed = 1u;
+    ho->trace_total_written = 0u;
+    ho->trace_total_drained = 0u;
+    ho->trace_overwritten = 0u;
+    return LYNX_OK;
+}
+
+lynx_status lynx_trace_disarm(lynx_machine *m)
+{
+    if (m == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    m->host_observation.trace_armed = 0u;
+    return LYNX_OK;
+}
+
+lynx_status lynx_trace_drain(lynx_machine *m, lynx_trace_record *out,
+                             size_t capacity, size_t *count)
+{
+    if (m == NULL || count == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    lynx__host_observation *ho = &m->host_observation;
+    if (ho->trace_capacity == 0u) {
+        return LYNX_ERR_STATE; /* nothing is configured, so nothing can drain */
+    }
+    if (out == NULL && capacity != 0u) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    const size_t copy = capacity < (size_t)ho->trace_queued ? capacity :
+                        (size_t)ho->trace_queued;
+    if (copy > 0u) {
+        if (copy > SIZE_MAX / sizeof(lynx_trace_record)) return LYNX_ERR_RANGE;
+        const size_t span = copy * sizeof(lynx_trace_record);
+        if ((uintptr_t)out > UINTPTR_MAX - span) return LYNX_ERR_ARGUMENT;
+        if (ranges_overlap(out, span, m, sizeof *m)) return LYNX_ERR_ARGUMENT;
+        if (ranges_overlap(out, span, count, sizeof *count)) return LYNX_ERR_ARGUMENT;
+        /* The output must not alias the ring the core will read and zero. */
+        if (ranges_overlap(out, span, ho->trace_buffer,
+                           (size_t)ho->trace_capacity * sizeof(lynx_trace_record))) {
+            return LYNX_ERR_ARGUMENT;
+        }
+    }
+    if (ranges_overlap(count, sizeof *count, m, sizeof *m)) return LYNX_ERR_ARGUMENT;
+    for (size_t i = 0u; i < copy; i++) {
+        const uint32_t slot = (ho->trace_head + (uint32_t)i) % ho->trace_capacity;
+        out[i] = ho->trace_buffer[slot];
+        memset(&ho->trace_buffer[slot], 0, sizeof(lynx_trace_record));
+    }
+    ho->trace_head = (ho->trace_head + (uint32_t)copy) % ho->trace_capacity;
+    ho->trace_queued -= (uint32_t)copy;
+    ho->trace_total_drained += (uint64_t)copy;
+    *count = copy;
+    return LYNX_OK;
+}
+
+lynx_status lynx_trace_status(const lynx_machine *m, lynx_trace_state *out)
+{
+    if (m == NULL || out == NULL) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    if (!machine_valid(m)) {
+        return LYNX_ERR_STATE;
+    }
+    if (ranges_overlap(out, sizeof *out, m, sizeof *m)) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    const lynx__host_observation *ho = &m->host_observation;
+    memset(out, 0, sizeof *out);
+    out->armed = ho->trace_armed;
+    out->capacity = ho->trace_capacity;
+    out->queued = ho->trace_queued;
+    out->total_written = ho->trace_total_written;
+    out->total_drained = ho->trace_total_drained;
+    out->overwritten = ho->trace_overwritten;
+    return LYNX_OK;
+}
+
 lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len)
 {
     if (m == NULL || bytes == NULL || len == 0u) {
@@ -465,6 +581,17 @@ lynx_status lynx__machine_set_bus_hold(struct lynx_machine *m, uint32_t hold)
     }
     m->bus_hold = (uint8_t)hold;
     machine_update_wake_request(m);
+    return LYNX_OK;
+}
+
+/* Private test seam: the price of one cart data access, in [1, UINT8_MAX].
+   Reset and load return the cost to LYNX__CART_COST_DEFAULT. */
+lynx_status lynx__machine_set_cart_cost(struct lynx_machine *m, uint32_t ticks)
+{
+    if (m == NULL || !machine_valid(m) || ticks == 0u || ticks > UINT8_MAX) {
+        return LYNX_ERR_ARGUMENT;
+    }
+    m->cart.cost_ticks = (uint8_t)ticks;
     return LYNX_OK;
 }
 
@@ -701,6 +828,11 @@ static void sprite_release_grant(lynx__sprite_state *sprite)
 static void sprite_finish(struct lynx_machine *m, bool completed)
 {
     lynx__sprite_state *sprite = &m->sprite;
+    /* A same-tick control write can stop or restart the engine while a
+       paint/column grant still names the current operation. Releasing the
+       grant here keeps the recorded state loadable by the format-10
+       validator, which rejects a grant with busy == 0 or phase != 4. */
+    sprite_release_grant(sprite);
     sprite_clear_painter_state(sprite);
     sprite->busy = 0u;
     sprite->stop_requested = 0u;
@@ -724,6 +856,9 @@ static void sprite_begin(struct lynx_machine *m, uint8_t mode)
 {
     lynx__sprite_state *sprite = &m->sprite;
     const uint16_t start = suzy_register_word(&m->suzy, 0x10u);
+    /* Discard any grant left by the previous run before the new launch
+       reinitialises engine state (see sprite_finish). */
+    sprite_release_grant(sprite);
     sprite->busy = 1u;
     sprite->stop_requested = 0u;
     sprite->phase = SUZY_SPRITE_PHASE_SCB;
@@ -1222,6 +1357,7 @@ static bool sprite_next_tick(const lynx_machine *m, uint64_t now, uint64_t *tick
     if (at < m->cpu_ready_at) at = m->cpu_ready_at;
     if (at < m->video.dma_busy_until) at = m->video.dma_busy_until;
     if (at < m->video.refresh_busy_until) at = m->video.refresh_busy_until;
+    if (at < lynx__cart_hold_until(m)) at = lynx__cart_hold_until(m);
     *tick = at;
     return true;
 }
@@ -1315,6 +1451,10 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
             *result = lynx__video_peek(&m->video, addr);
             return true;
         }
+        if (lynx__cart_io_available(m, addr)) {
+            *result = lynx__cart_io_peek(m, addr);
+            return true;
+        }
         if (lynx__uart_available(m, addr)) {
             *result = lynx__uart_peek(m, addr);
             return true;
@@ -1332,6 +1472,9 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         }
         return false;
     case LYNX__BUS_ROUTE_SUZY:
+        if (lynx__cart_data_available(m, addr)) {
+            return lynx__cart_peek(m, addr, result);
+        }
         if (addr == SUZY_SPRSYS) {
             *result = suzy_system_peek(m);
             return true;
@@ -1351,6 +1494,9 @@ static bool bus_opcode_peek(const struct lynx_machine *m, uint16_t addr,
         return true;
     case LYNX__BUS_ROUTE_ROM:
     case LYNX__BUS_ROUTE_VECTOR:
+        if (lynx__cart_overlay_available(m, addr)) {
+            return lynx__cart_overlay_peek(m, addr, result);
+        }
         return false;
     }
     return false;
@@ -1369,15 +1515,20 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
     }
     if (route == LYNX__BUS_ROUTE_MIKEY) {
         return (((flags & LYNX__CF_WRITE) != 0u) &&
-                mikey_control_write_available(m, addr)) || lynx__timer_available(addr) ||
+                mikey_control_write_available(m, addr)) ||
+               lynx__cart_io_available(m, addr) || lynx__timer_available(addr) ||
                lynx__video_available(addr) ||
                lynx__audio_available(addr) || lynx__uart_available(m, addr);
     }
     if (route == LYNX__BUS_ROUTE_SUZY) {
-        return addr == SUZY_SPRSYS ||
+        return addr == SUZY_SPRSYS || lynx__cart_data_available(m, addr) ||
                (((flags & LYNX__CF_WRITE) != 0u) &&
                 suzy_sprite_control_write_available(m, addr)) ||
                lynx__input_available(addr) || lynx__suzy_available(addr);
+    }
+    if (route == LYNX__BUS_ROUTE_ROM || route == LYNX__BUS_ROUTE_VECTOR) {
+        return ((flags & LYNX__CF_WRITE) == 0u) &&
+               lynx__cart_overlay_available(m, addr);
     }
     return route == LYNX__BUS_ROUTE_MAPCTL &&
            ((flags & LYNX__CF_WRITE) != 0u || mapctl_read_available(m));
@@ -1386,7 +1537,7 @@ static bool bus_request_available(const struct lynx_machine *m, uint16_t addr, u
 /* Performs one granted CPU bus cycle through the same MAPCTL decoder used by
    the opcode precheck. Unsupported targets never read or write hidden RAM. */
 static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint8_t flags,
-                       uint64_t stamp, uint8_t *result,
+                       uint64_t stamp, uint64_t end_tick, uint8_t *result,
                        lynx__audio_event_sink *audio_events,
                        bool *output_full)
 {
@@ -1423,6 +1574,7 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_MIKEY:
         if (!(write && mikey_control_write_available(m, addr)) &&
+            !lynx__cart_io_available(m, addr) &&
             !lynx__timer_available(addr) &&
             !lynx__video_available(addr) &&
             !lynx__audio_available(addr) && !lynx__uart_available(m, addr)) {
@@ -1434,6 +1586,15 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
                 *result = data;
             } else {
                 *result = lynx__video_peek(&m->video, addr);
+            }
+            return true;
+        }
+        if (lynx__cart_io_available(m, addr)) {
+            if (write) {
+                if (!lynx__cart_io_write(m, addr, data)) return false;
+                *result = data;
+            } else {
+                *result = lynx__cart_io_peek(m, addr);
             }
             return true;
         }
@@ -1486,6 +1647,9 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         if (write && addr == 0xFD80u) lynx__uart_ack_irq(m, data);
         return true;
     case LYNX__BUS_ROUTE_SUZY:
+        if (lynx__cart_data_available(m, addr)) {
+            return lynx__cart_access(m, addr, data, write, end_tick, result);
+        }
         if (addr == SUZY_SPRSYS) {
             if (write) {
                 if (!suzy_system_write(m, data)) return false;
@@ -1521,7 +1685,10 @@ static bool bus_access(struct lynx_machine *m, uint16_t addr, uint8_t data, uint
         return true;
     case LYNX__BUS_ROUTE_ROM:
     case LYNX__BUS_ROUTE_VECTOR:
-        return false;
+        if (write) return false;
+        if (!lynx__cart_overlay_available(m, addr)) return false;
+        if (!lynx__cart_overlay_peek(m, addr, result)) return false;
+        return true;
     }
     return false;
 }
@@ -1556,6 +1723,35 @@ static bool cpu_math_write_blocked(const struct lynx_machine *m)
            m->content_format != LYNX__CONTENT_TEST_FLAT &&
            lynx__bus_decode(m->mapctl, m->cpu.req_addr) == LYNX__BUS_ROUTE_SUZY &&
            lynx__suzy_math_write_blocked(&m->suzy, m->cpu.req_addr);
+}
+
+/* Appends one completed CPU bus access to the caller-owned ring. This writes
+   only host observation and the caller buffer: no guest field, tick, snapshot
+   or digest is touched. Overwrite-oldest keeps total_written monotonic. */
+static void trace_append(struct lynx_machine *m, uint64_t tick, uint16_t addr,
+                         uint8_t value, uint8_t kind)
+{
+    lynx__host_observation *ho = &m->host_observation;
+    if (ho->trace_armed == 0u || ho->trace_buffer == NULL || ho->trace_capacity == 0u) {
+        return;
+    }
+    /* MUTATION_ANCHOR: api.trace_neutrality */
+    lynx_trace_record record;
+    memset(&record, 0, sizeof record);
+    record.tick = tick;
+    record.addr = addr;
+    record.value = value;
+    record.kind = kind;
+    if (ho->trace_queued == ho->trace_capacity) {
+        ho->trace_buffer[ho->trace_head] = record;
+        ho->trace_head = (ho->trace_head + 1u) % ho->trace_capacity;
+        ho->trace_overwritten++;
+    } else {
+        const uint32_t slot = (ho->trace_head + ho->trace_queued) % ho->trace_capacity;
+        ho->trace_buffer[slot] = record;
+        ho->trace_queued++;
+    }
+    ho->trace_total_written++;
 }
 
 static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *consumed,
@@ -1655,6 +1851,29 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
                 (uint8_t)LYNX__MACHINE_EVENT_SEQUENCE};
             if (!has_event || lynx__machine_event_before(suzy_event, next)) {
                 next = suzy_event;
+                has_event = true;
+            }
+        }
+        /* The cart release (trailing edge of a granted access) and the hold
+           expiry are ordered machine events. Both are below Suzy, CPU and the
+           sprite grant, so a same-tick release or hold expiry happens first. */
+        uint64_t cart_tick = 0u;
+        bool cart_pending = false;
+        if (m->cart.read_pending != 0u) {
+            cart_tick = m->cart.release_tick;
+            cart_pending = true;
+        }
+        if (m->cart.blind_write != 0u &&
+            (!cart_pending || m->cart.ready_tick < cart_tick)) {
+            cart_tick = m->cart.ready_tick;
+            cart_pending = true;
+        }
+        if (cart_pending && cart_tick < target) {
+            const lynx__machine_event cart_event = {
+                cart_tick, (uint8_t)LYNX__MACHINE_EVENT_CART_PRIORITY,
+                (uint8_t)LYNX__MACHINE_EVENT_SEQUENCE};
+            if (!has_event || lynx__machine_event_before(cart_event, next)) {
+                next = cart_event;
                 has_event = true;
             }
         }
@@ -1808,6 +2027,11 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             lynx__audio_mark_sample(&m->audio);
             continue;
         }
+        if (next.priority == (uint8_t)LYNX__MACHINE_EVENT_CART_PRIORITY) {
+            machine_set_guest_tick(m, next.tick);
+            lynx__cart_event(m, next.tick);
+            continue;
+        }
         if (next.priority == (uint8_t)LYNX__MACHINE_EVENT_SUZY_PRIORITY) {
             machine_set_guest_tick(m, next.tick);
             lynx__suzy_apply(&m->suzy, next.tick);
@@ -1871,6 +2095,15 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             price = lynx__bus_timing_of(m->cost_model, lynx__bus_region_of(addr),
                                         m->cpu.req_kind);
         }
+        /* A cart data access is priced through the named parameter and samples
+           at the grant. The override follows the decoded route, so a MAPCTL
+           mapping that turns $FCB2/$FCB3 into ordinary RAM keeps the ordinary
+           price and result. */
+        if (lynx__bus_decode(m->mapctl, addr) == LYNX__BUS_ROUTE_SUZY &&
+            lynx__cart_data_available(m, addr)) {
+            price.ticks = m->cart.cost_ticks;
+            price.sample = 0u;
+        }
         const uint8_t write_value = m->cpu.req_data;
         uint8_t data = 0u;
         if (capture != NULL && (flags & LYNX__CF_WRITE) != 0u &&
@@ -1883,7 +2116,7 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
         lynx__audio_event_sink *sink = capture != NULL ? &capture->events : NULL;
         bool output_full = false;
         if (!bus_access(m, addr, m->cpu.req_data, flags, grant + price.sample,
-                        &data, sink, &output_full)) {
+                        grant + price.ticks, &data, sink, &output_full)) {
             *stop = output_full ? LYNX_STOP_OUTPUT : LYNX_STOP_UNAVAILABLE;
             break;
         }
@@ -1923,6 +2156,16 @@ static lynx_status machine_advance(lynx_machine *m, uint64_t budget, uint64_t *c
             }
         }
         m->cpu_ready_at = grant + price.ticks;
+        /* Emitted after the bus access, CPU continuation and next-ready commit
+           but before the watch break, so a stop-causing write is still traced.
+           Opcode and operand requests are CPU fetches; writes are bus writes;
+           every other completed CPU access is a bus read. */
+        const uint8_t trace_kind =
+            (flags & LYNX__CF_WRITE) != 0u ? LYNX_TRACE_KIND_BUS_WRITE :
+            (request_kind == LYNX__CK_OPCODE || request_kind == LYNX__CK_OPERAND) ?
+                LYNX_TRACE_KIND_CPU_FETCH : LYNX_TRACE_KIND_BUS_READ;
+        trace_append(m, grant, addr,
+                     (flags & LYNX__CF_WRITE) != 0u ? write_value : data, trace_kind);
         const uint32_t watched_addr = (uint32_t)addr;
         if ((flags & LYNX__CF_WRITE) != 0u && m->host_observation.watch_armed != 0u &&
             watched_addr >= m->host_observation.watch_addr &&
@@ -2232,12 +2475,17 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         const lynx__bus_route route = lynx__bus_decode(m->mapctl, current);
         if (route != LYNX__BUS_ROUTE_RAM &&
             !((route == LYNX__BUS_ROUTE_MIKEY &&
-               (lynx__timer_available(current) ||
+               (lynx__cart_io_available(m, current) ||
+                lynx__timer_available(current) ||
                 lynx__video_available(current) ||
                 lynx__audio_available(current) || lynx__uart_available(m, current))) ||
               (route == LYNX__BUS_ROUTE_SUZY &&
-               (current == SUZY_SPRSYS || lynx__input_available(current) ||
+               (current == SUZY_SPRSYS || lynx__cart_data_available(m, current) ||
+                lynx__input_available(current) ||
                 lynx__suzy_available(current))) ||
+              ((route == LYNX__BUS_ROUTE_ROM ||
+                route == LYNX__BUS_ROUTE_VECTOR) &&
+               lynx__cart_overlay_available(m, current)) ||
               (route == LYNX__BUS_ROUTE_MAPCTL && mapctl_read_available(m)))) {
             return LYNX_ERR_UNAVAILABLE;
         }
@@ -2253,11 +2501,17 @@ lynx_status lynx_read_cpu_memory(const lynx_machine *m, uint32_t addr, uint8_t *
         } else if (route == LYNX__BUS_ROUTE_SUZY) {
             if (current == SUZY_SPRSYS) {
                 out[i] = suzy_system_peek(m);
+            } else if (lynx__cart_data_available(m, current)) {
+                (void)lynx__cart_peek(m, current, &out[i]);
             } else if (lynx__input_available(current)) {
                 out[i] = lynx__input_peek(&m->video, current);
             } else {
                 out[i] = lynx__suzy_peek(&m->suzy, current);
             }
+        } else if (lynx__cart_io_available(m, current)) {
+            out[i] = lynx__cart_io_peek(m, current);
+        } else if (lynx__cart_overlay_available(m, current)) {
+            (void)lynx__cart_overlay_peek(m, current, &out[i]);
         } else if (lynx__video_available(current)) {
             out[i] = lynx__video_peek(&m->video, current);
         } else if (lynx__audio_available(current)) {
@@ -2304,6 +2558,7 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out)
     out->content_len = m->content_len;
     out->reserved = 0u;
     memcpy(out->content_sha256, m->content_sha256, sizeof out->content_sha256);
+    memcpy(out->payload_sha256, m->payload_sha256, sizeof out->payload_sha256);
     out->content_format = m->content_format;
     out->startup_tier = m->startup_tier;
     out->entry_addr = m->entry_addr;
@@ -2319,4 +2574,9 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out)
 const char *lynx_build_id(void)
 {
     return lynx__build_id;
+}
+
+uint32_t lynx_api_version(void)
+{
+    return LYNX_API_VERSION;
 }

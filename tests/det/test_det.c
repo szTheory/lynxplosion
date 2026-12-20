@@ -14,6 +14,7 @@
 #include <sys/types.h>
 
 #include "bundle.h"
+#include "capture_assert.h"
 #include "check.h"
 #include "internal.h"
 #include "lynxplosion.h"
@@ -62,21 +63,52 @@ static int read_golden(const char *path, char out[65])
     return found ? 0 : 1;
 }
 
-/* Reads a whole file; the caller frees *data. */
+/* Reads a whole file; the caller frees *data. A single fixed-size fread would
+   silently truncate a larger bundle file (obs.ram.hex is 133,120 bytes), so the
+   buffer grows until EOF and a read error is reported rather than masked. */
 static int read_file(const char *path, uint8_t **data, size_t *len)
 {
     FILE *f = fopen(path, "rb");
     uint8_t *buf;
-    size_t n;
+    size_t cap = 1u << 16;
+    size_t n = 0;
     if (f == NULL) {
         return 1;
     }
-    buf = malloc(1u << 16);
+    buf = malloc(cap);
     if (buf == NULL) {
         fclose(f);
         return 1;
     }
-    n = fread(buf, 1, 1u << 16, f);
+    for (;;) {
+        size_t got;
+        if (n == cap) {
+            uint8_t *grown;
+            if (cap > (size_t)-1 / 2u) {
+                free(buf);
+                fclose(f);
+                return 1;
+            }
+            grown = realloc(buf, cap * 2u);
+            if (grown == NULL) {
+                free(buf);
+                fclose(f);
+                return 1;
+            }
+            buf = grown;
+            cap *= 2u;
+        }
+        got = fread(buf + n, 1, cap - n, f);
+        n += got;
+        if (got == 0) {
+            break;
+        }
+    }
+    if (ferror(f)) {
+        free(buf);
+        fclose(f);
+        return 1;
+    }
     fclose(f);
     *data = buf;
     *len = n;
@@ -2214,6 +2246,18 @@ static void av_trace_record_frame(const char *name, av_trace *trace,
         check_failures++;
         return;
     }
+    /* Empty frames are legitimate budget artifacts; only a complete frame must
+       carry at least two distinct pen values. */
+    if (result->row_count != 0u) {
+        const capture_problem problem =
+            capture_frame_check(scratch->frame.pens, (size_t)result->row_count,
+                                sizeof scratch->frame.pens);
+        if (problem != CAPTURE_OK) {
+            fprintf(stderr, "ASSERT %s failed\n", capture_problem_assertion(problem));
+            check_failures++;
+            return;
+        }
+    }
     video_packet *out = &trace->frames[trace->frame_count++];
     memcpy(out->pens, scratch->frame.pens, sizeof out->pens);
     memcpy(out->palettes, scratch->frame.palettes, sizeof out->palettes);
@@ -2230,6 +2274,43 @@ static void av_trace_record_frame(const char *name, av_trace *trace,
     out->total_ticks = result->ticks_consumed;
     out->complete = result->row_count != 0u;
     out->empty_frames = result->row_count == 0u ? 1u : 0u;
+}
+
+static int av_trace_record_pcm(av_trace *trace, const av_trace_scratch *scratch,
+                               size_t produced, const lynx_av_result *result)
+{
+    capture_problem problem;
+    /* The scratch PCM span holds one frame: bound `produced` before reading any
+       element from it, so an over-reporting engine fails cleanly instead of
+       reading the adjacent events bytes as PCM. */
+    if (produced > sizeof scratch->pcm / sizeof scratch->pcm[0]) {
+        fprintf(stderr, "ASSERT av.trace.pcm-scratch-bound failed\n");
+        check_failures++;
+        return 1;
+    }
+    problem = capture_pcm_check(trace->pcm, trace->pcm_count, scratch->pcm, produced);
+    if (problem != CAPTURE_OK) {
+        fprintf(stderr, "ASSERT %s failed\n", capture_problem_assertion(problem));
+        check_failures++;
+        return 1;
+    }
+    CHECK(produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count);
+    CHECK(result->next_sample_ordinal >= result->first_sample_ordinal);
+    CHECK_EQ_U64(result->next_sample_ordinal - result->first_sample_ordinal, produced);
+    if (trace->pcm_count == 0u) {
+        trace->first_sample_ordinal = result->first_sample_ordinal;
+    } else {
+        CHECK_EQ_U64(result->first_sample_ordinal, trace->next_sample_ordinal);
+    }
+    if (produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count) {
+        for (size_t i = 0u; i < produced; i++) {
+            trace->pcm[trace->pcm_count + i] = scratch->pcm[i];
+            trace->sample_ordinals[trace->pcm_count + i] =
+                result->first_sample_ordinal + (uint64_t)i;
+        }
+        trace->pcm_count += produced;
+    }
+    return 0;
 }
 
 static int av_trace_step(const char *name, instance *in, av_trace *trace,
@@ -2295,22 +2376,8 @@ static int av_trace_step(const char *name, instance *in, av_trace *trace,
     CHECK(result.ticks_consumed <= budget);
     if (result.pcm_count > 0u) {
         const size_t produced = (size_t)result.pcm_count;
-        CHECK(produced <= buffers.pcm_capacity);
-        CHECK(produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count);
-        CHECK(result.next_sample_ordinal >= result.first_sample_ordinal);
-        CHECK_EQ_U64(result.next_sample_ordinal - result.first_sample_ordinal, produced);
-        if (trace->pcm_count == 0u) {
-            trace->first_sample_ordinal = result.first_sample_ordinal;
-        } else {
-            CHECK_EQ_U64(result.first_sample_ordinal, trace->next_sample_ordinal);
-        }
-        if (produced <= AV_TRACE_PCM_LIMIT - trace->pcm_count) {
-            for (size_t i = 0u; i < produced; i++) {
-                trace->pcm[trace->pcm_count + i] = scratch->pcm[i];
-                trace->sample_ordinals[trace->pcm_count + i] =
-                    result.first_sample_ordinal + (uint64_t)i;
-            }
-            trace->pcm_count += produced;
+        if (av_trace_record_pcm(trace, scratch, produced, &result) != 0) {
+            return 1;
         }
     }
     if ((size_t)result.event_count > buffers.event_capacity ||
@@ -3319,6 +3386,240 @@ cleanup:
     if (initialized_fixture != 0) av_fixture_free(&fixture);
 }
 
+static void case_capture_assertions(char **args)
+{
+    static av_trace trace;
+    static av_trace_scratch scratch;
+    static lynx_pcm_frame thousand[1000];
+    static lynx_pcm_frame two_thousand[2000];
+    lynx_av_result result;
+    (void)args;
+    memset(&trace, 0, sizeof trace);
+    memset(&scratch, 0, sizeof scratch);
+    memset(thousand, 0, sizeof thousand);
+    memset(two_thousand, 0, sizeof two_thousand);
+
+    memset(scratch.frame.pens, 0x11, sizeof scratch.frame.pens);
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS,
+                                    sizeof scratch.frame.pens) ==
+                    CAPTURE_FRAME_DEGENERATE,
+                "capture_assertions.uniform-frame-refused");
+    scratch.frame.pens[0] = 0x01u;
+    scratch.frame.pens[1] = 0x23u;
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS,
+                                    sizeof scratch.frame.pens) == CAPTURE_OK,
+                "capture_assertions.two-pens-allowed");
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, 0u, sizeof scratch.frame.pens) ==
+                    CAPTURE_OK,
+                "capture_assertions.empty-frame-allowed");
+    CHECK_NAMED(capture_frame_check(scratch.frame.pens, LYNX_FRAME_MAX_ROWS + 1u,
+                                    sizeof scratch.frame.pens) == CAPTURE_FRAME_OVERSIZE,
+                "capture_assertions.oversize-frame-refused");
+    CHECK_NAMED(capture_pcm_check(NULL, 0u, NULL, 0u) == CAPTURE_OK,
+                "capture_assertions.empty-pcm-allowed");
+
+    thousand[0].left = (int16_t)CAPTURE_MIXER_MAX;
+    CHECK_NAMED(capture_pcm_check(thousand, 1000u, NULL, 0u) == CAPTURE_OK,
+                "capture_assertions.one-in-1000-allowed");
+    thousand[1].right = (int16_t)CAPTURE_MIXER_MIN;
+    CHECK_NAMED(capture_pcm_check(thousand, 1000u, NULL, 0u) == CAPTURE_PCM_CLIPPED,
+                "capture_assertions.two-in-1000-refused");
+    two_thousand[0].left = (int16_t)CAPTURE_MIXER_MAX;
+    two_thousand[1].right = (int16_t)CAPTURE_MIXER_MIN;
+    CHECK_NAMED(capture_pcm_check(two_thousand, 2000u, NULL, 0u) == CAPTURE_OK,
+                "capture_assertions.two-in-2000-allowed");
+    {
+        const lynx_pcm_frame limit = {0, (int16_t)CAPTURE_MIXER_MIN};
+        CHECK_NAMED(capture_pcm_check(NULL, 0u, &limit, 1u) == CAPTURE_PCM_CLIPPED,
+                    "capture_assertions.limit-batch-refused");
+    }
+
+    /* A good complete frame, an empty frame and a good PCM batch all record
+       without an assertion. */
+    memset(&result, 0, sizeof result);
+    result.row_count = 1u;
+    av_trace_record_frame("capture_assertions", &trace, &scratch, &result);
+    CHECK_EQ_U64(trace.frame_count, 1u);
+    result.row_count = 0u;
+    av_trace_record_frame("capture_assertions", &trace, &scratch, &result);
+    CHECK_EQ_U64(trace.frame_count, 2u);
+
+    scratch.pcm[0].left = (int16_t)100;
+    scratch.pcm[0].right = (int16_t)-100;
+    result.pcm_count = 1u;
+    result.first_sample_ordinal = 0u;
+    result.next_sample_ordinal = 1u;
+    CHECK_EQ_U64(av_trace_record_pcm(&trace, &scratch, 1u, &result), 0u);
+    CHECK_EQ_U64(trace.pcm_count, 1u);
+    printf("capture_assertions: uniform frame refused; two pens and empty frames allowed; 1-in-1000 and 2-in-2000 allowed; limit batch refused\n");
+}
+
+static void case_capture_frame_fault(char **args)
+{
+    static av_trace trace;
+    static av_trace_scratch scratch;
+    lynx_av_result result;
+    (void)args;
+    memset(&trace, 0, sizeof trace);
+    memset(&scratch, 0, sizeof scratch);
+    memset(&result, 0, sizeof result);
+    memset(scratch.frame.pens, 0x11, sizeof scratch.frame.pens);
+    result.row_count = LYNX_FRAME_MAX_ROWS;
+    av_trace_record_frame("capture_frame_fault", &trace, &scratch, &result);
+    if (trace.frame_count != 0u) {
+        fprintf(stderr, "ASSERT capture.frame.recorded-after-refusal failed\n");
+        check_failures++;
+    }
+}
+
+static void case_capture_pcm_fault(char **args)
+{
+    static av_trace trace;
+    static av_trace_scratch scratch;
+    lynx_av_result result;
+    (void)args;
+    memset(&trace, 0, sizeof trace);
+    memset(&scratch, 0, sizeof scratch);
+    memset(&result, 0, sizeof result);
+    scratch.pcm[0].left = (int16_t)CAPTURE_MIXER_MAX;
+    scratch.pcm[0].right = (int16_t)CAPTURE_MIXER_MAX;
+    result.pcm_count = 1u;
+    result.first_sample_ordinal = 0u;
+    result.next_sample_ordinal = 1u;
+    (void)av_trace_record_pcm(&trace, &scratch, 1u, &result);
+    if (trace.pcm_count != 0u) {
+        fprintf(stderr, "ASSERT capture.pcm.recorded-after-refusal failed\n");
+        check_failures++;
+    }
+}
+
+/* Post-boot checkpoint values pinned from the first deterministic run of this
+   test (lynx1 and lynx2 agree). The cc65 runtime leaves MAPCTL at $0C after its
+   init, writes IODIR $1A and IODAT $1B, and loops in main with the marker $A5
+   at $8001; the shim marker $53 at $8000 survives the runtime. Each field has
+   its own named assertion so a planted mutant fails exactly one. */
+#define SHIM_TICKS 200000u
+#define SHIM_MARKER_ADDR 0x8000u
+#define SHIM_MARKER 0x53u
+#define SHIM_POST_ADDR 0x8001u
+#define SHIM_POST_MARKER 0xA5u
+#define SHIM_PINNED_MAPCTL 0x0Cu
+#define SHIM_PINNED_IODIR 0x1Au
+#define SHIM_PINNED_IODAT 0x1Bu
+#define SHIM_PINNED_BLOCK 0u
+#define SHIM_PINNED_COUNTER 530u
+#define SHIM_PINNED_A 0xA5u
+#define SHIM_PINNED_X 0x00u
+#define SHIM_PINNED_Y 0x04u
+#define SHIM_PINNED_S 0xFDu
+#define SHIM_PINNED_P 0xB1u
+#define SHIM_PINNED_PC 0x0280u
+
+/* One fresh shim instance built the way the runner's --format lnx mode builds
+   it: the SUZY1 timing policy and the UART feature are what the pinned cc65
+   runtime's init writes require. */
+static int shim_instance_make(instance *in, uint32_t profile, const uint8_t *image,
+                              size_t image_len)
+{
+    lynx_config cfg;
+    lynx_machine_options options;
+    lynx_config_default(&cfg);
+    cfg.profile = profile;
+    cfg.ram_policy = LYNX_RAM_POLICY_SPLITMIX64;
+    cfg.ram_seed = SEED;
+    cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    options.struct_size = (uint32_t)sizeof options;
+    options.flags = (uint32_t)LYNX_MACHINE_UART;
+    memset(in, 0, sizeof *in);
+    in->all_budget_stops = 1;
+    in->mem = malloc(lynx_machine_size());
+    if (in->mem == NULL || (uintptr_t)in->mem % lynx_machine_align() != 0) {
+        return 1;
+    }
+    if (lynx_machine_init_ex(in->mem, lynx_machine_size(), &cfg, &options, &in->m) != LYNX_OK) {
+        return 1;
+    }
+    if (lynx_load_lnx_shim(in->m, image, image_len) != LYNX_OK) {
+        return 1;
+    }
+    return 0;
+}
+
+/* det.shim_state <shim-cart.lnx> <work dir>: two fresh instances per profile
+   boot the project cartridge through the shim to its main marker, and the
+   post-boot state is identical. A planted state-byte mutation must change the
+   digest, proving the comparison is sensitive. */
+static void case_shim_state(char **args)
+{
+    const char *image_path = args[0];
+    uint8_t *image = NULL;
+    size_t image_len = 0;
+    const uint32_t profiles[2] = {LYNX_PROFILE_LYNX1, LYNX_PROFILE_LYNX2};
+    const char *profile_names[2] = {"lynx1", "lynx2"};
+
+    if (read_file(image_path, &image, &image_len) != 0 || image_len == 0u) {
+        CHECK_NAMED(0, "shim_state.fault.image-read");
+        free(image);
+        return;
+    }
+
+    for (size_t p = 0u; p < 2u; p++) {
+        instance a;
+        instance b;
+        if (shim_instance_make(&a, profiles[p], image, image_len) != 0 ||
+            shim_instance_make(&b, profiles[p], image, image_len) != 0) {
+            CHECK_NAMED(0, "shim_state.fault.instance");
+            instance_destroy(&a);
+            instance_destroy(&b);
+            continue;
+        }
+        uint64_t consumed_a = 0u;
+        uint64_t consumed_b = 0u;
+        lynx_stop_reason stop_a = LYNX_STOP_BUDGET;
+        lynx_stop_reason stop_b = LYNX_STOP_BUDGET;
+        const lynx_status advance_a = lynx_advance(a.m, SHIM_TICKS, &consumed_a, &stop_a);
+        const lynx_status advance_b = lynx_advance(b.m, SHIM_TICKS, &consumed_b, &stop_b);
+        char label[64];
+        const char *name = profile_names[p];
+#define SHIM_FIELD(cond, field)                                                                    \
+    do {                                                                                           \
+        (void)snprintf(label, sizeof label, "shim_state.%s.%s", name, field);                     \
+        CHECK_NAMED(cond, label);                                                                  \
+    } while (0)
+        SHIM_FIELD(advance_a == LYNX_OK && advance_b == LYNX_OK, "advance-ok");
+        SHIM_FIELD(stop_a == LYNX_STOP_BUDGET && stop_b == LYNX_STOP_BUDGET, "stop-budget");
+        SHIM_FIELD(consumed_a == SHIM_TICKS && consumed_b == SHIM_TICKS, "ticks-consumed");
+        SHIM_FIELD(a.m->ram[SHIM_MARKER_ADDR] == SHIM_MARKER, "marker-8000");
+        SHIM_FIELD(a.m->ram[SHIM_POST_ADDR] == SHIM_POST_MARKER, "marker-8001");
+        SHIM_FIELD(a.m->mapctl == SHIM_PINNED_MAPCTL, "mapctl");
+        SHIM_FIELD(a.m->cart.iodir == SHIM_PINNED_IODIR, "iodir");
+        SHIM_FIELD(a.m->cart.iodat == SHIM_PINNED_IODAT, "iodat");
+        SHIM_FIELD(a.m->cart.block == SHIM_PINNED_BLOCK, "block");
+        SHIM_FIELD(a.m->cart.counter == SHIM_PINNED_COUNTER, "counter");
+        SHIM_FIELD(a.m->cpu.a == SHIM_PINNED_A, "reg-a");
+        SHIM_FIELD(a.m->cpu.x == SHIM_PINNED_X, "reg-x");
+        SHIM_FIELD(a.m->cpu.y == SHIM_PINNED_Y, "reg-y");
+        SHIM_FIELD(a.m->cpu.s == SHIM_PINNED_S, "reg-s");
+        SHIM_FIELD((a.m->cpu.p | 0x30u) == SHIM_PINNED_P, "reg-p");
+        SHIM_FIELD(a.m->cpu.pc == SHIM_PINNED_PC, "reg-pc");
+        uint8_t digest_a[32];
+        uint8_t digest_b[32];
+        SHIM_FIELD(lynx_state_digest(a.m, digest_a) == LYNX_OK, "digest-a");
+        SHIM_FIELD(lynx_state_digest(b.m, digest_b) == LYNX_OK, "digest-b");
+        SHIM_FIELD(memcmp(digest_a, digest_b, sizeof digest_a) == 0, "digest-agree");
+        /* The planted mutation must move the digest: the comparison is not
+           vacuous. */
+        b.m->ram[SHIM_POST_ADDR] ^= 0xFFu;
+        uint8_t digest_mutated[32];
+        SHIM_FIELD(lynx_state_digest(b.m, digest_mutated) == LYNX_OK, "digest-mutated");
+        SHIM_FIELD(memcmp(digest_a, digest_mutated, sizeof digest_a) != 0, "digest-sensitive");
+#undef SHIM_FIELD
+        instance_destroy(&a);
+        instance_destroy(&b);
+    }
+    free(image);
+}
+
 static const struct {
     const char *name;
     int args; /* arguments after the case name */
@@ -3333,6 +3634,10 @@ static const struct {
     {"video_sensitivity", 0, case_video_sensitivity},
     {"audio_paths", 3, case_audio_paths},
     {"audio_sensitivity", 3, case_audio_sensitivity},
+    {"capture_assertions", 0, case_capture_assertions},
+    {"capture_frame_fault", 0, case_capture_frame_fault},
+    {"capture_pcm_fault", 0, case_capture_pcm_fault},
+    {"shim_state", 2, case_shim_state},
     {"two_instances", 3, case_two_instances},
 };
 

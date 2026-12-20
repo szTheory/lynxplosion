@@ -152,6 +152,37 @@ reject tier_b_listed 'startup_tier: bad startup_tier' --startup-tiers "A none"
 base >"$work/tier_a_listed.kv"
 accept tier_a_listed --startup-tiers "A none"
 
+# Shim tier vocabulary: the closed list now includes shim, a fixture-style
+# manifest may record startup_tier = shim without the run-only startup tag, a
+# run manifest may record startup = shim with startup_tier = shim, and
+# boot_path is shim-only.
+base | grep -Ev '^(content_format|startup|entry_addr|object_len|payload_addr|payload_len) = ' |
+  sed 's/^startup_tier = A$/startup_tier = shim/' >"$work/tier_shim_listed.kv"
+status=0
+sh "$validator" --required "$fixture_required" --startup-tiers "A none cart shim" "$work/tier_shim_listed.kv" \
+  >"$work/tier_shim_listed.out" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+  printf 'manifest_controls: tier_shim_listed: expected exit 0, got %s\n' "$status" >&2
+  cat "$work/tier_shim_listed.out" >&2
+  exit 1
+fi
+printf 'manifest_controls: tier_shim_listed: ok\n'
+
+base | sed -e 's/^startup = A$/startup = shim/' -e 's/^startup_tier = A$/startup_tier = shim/' >"$work/startup_shim.kv"
+accept startup_shim --startup-tiers "A none cart shim"
+
+base | sed 's/^startup_tier = A$/startup_tier = shim/' >"$work/conflicting_shim.kv"
+reject conflicting_shim 'startup: conflicts with startup_tier' --startup-tiers "A none cart shim"
+
+cp "$work/conflicting_shim.kv" "$work/tier_shim_unlisted.kv"
+reject tier_shim_unlisted 'startup_tier: bad startup_tier' --startup-tiers "A none cart"
+
+base | sed 's/^startup = A$/startup = Z/' >"$work/startup_z.kv"
+reject startup_z 'startup: bad startup'
+
+{ base; printf 'boot_path = direct\n'; } >"$work/boot_path_direct.kv"
+reject boot_path_direct 'boot_path: bad boot_path' --optional "boot_path"
+
 # A malformed tier list is a usage error (exit 2), never an empty vocabulary.
 for bad_list in "" "1x" "a-b"; do
   status=0

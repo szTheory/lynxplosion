@@ -54,6 +54,70 @@ find_program(LYNX_SH sh REQUIRED)
 lynx_add_test(NAME api.build_id.refresh
   COMMAND ${LYNX_SH} ${CMAKE_CURRENT_LIST_DIR}/build_id_refresh.sh ${PROJECT_SOURCE_DIR}
   LABELS api TIMEOUT 120)
+lynx_add_test(NAME api.cart_counter COMMAND lynx-test-api cart_counter LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_access COMMAND lynx-test-api cart_access LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_bank_1mb COMMAND lynx-test-api cart_bank_1mb LABELS api TIMEOUT 30)
+# Pins the whole-image SHA-256 of the five synthetic banking fixtures; the five
+# banking claims bind their content_sha256 to these constants.
+lynx_add_test(NAME api.cart_bank_fixture COMMAND lynx-test-api cart_bank_fixture LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.cart_bank_map COMMAND lynx-test-api cart_bank_map LABELS api TIMEOUT 60)
+# Plan 15-02 seeds three bank-0 mapping mutants (a fixed shift-11, a fixed
+# 1024-byte block and a constant pattern). One batch entry reuses the proven
+# copy-mutate-rebuild harness and requires exactly one named assertion each.
+lynx_add_test(NAME api.cart_bank_map.self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DFAULT_IDS=block_shift_11,fixed_block_1024,constant_pattern"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/cart_bank_fault_batch.cmake
+  LABELS api TIMEOUT 600)
+lynx_add_test(NAME api.cart_bank1_compose COMMAND lynx-test-api cart_bank1_compose LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_bank1_compose.self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DFAULT_IDS=bank1_ignored,bank1_block_size"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/cart_bank_fault_batch.cmake
+  LABELS api TIMEOUT 600)
+lynx_add_test(NAME api.cart_bank_cs1 COMMAND lynx-test-api cart_bank_cs1 LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_bank_cs1.self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DFAULT_IDS=cs1_no_advance"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/cart_bank_fault_batch.cmake
+  LABELS api TIMEOUT 600)
+lynx_add_test(NAME api.cart_cost COMMAND lynx-test-api cart_cost LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_hold COMMAND lynx-test-api cart_hold LABELS api TIMEOUT 60)
+# Plan 13-03 seeds the counter width and the sprite grant clamp. Each control
+# mutates one cart rule in a copied source tree and requires the named
+# assertion to fail with exit 1 after a successful compile and link.
+foreach(cart_fault IN ITEMS counter_width early_grant)
+  if(cart_fault STREQUAL "counter_width")
+    set(cart_fault_case cart_counter)
+  else()
+    set(cart_fault_case cart_hold)
+  endif()
+  lynx_add_test(NAME api.${cart_fault_case}.self_test
+    COMMAND ${CMAKE_COMMAND}
+      "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+      "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+      "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+      "-DC_COMPILER=${CMAKE_C_COMPILER}"
+      "-DFAULT_ID=${cart_fault}"
+      -P ${PROJECT_SOURCE_DIR}/tests/api/cart_fault_controls.cmake
+    LABELS api TIMEOUT 300)
+endforeach()
+lynx_add_test(NAME api.cart_io COMMAND lynx-test-api cart_io LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.cart_overlay COMMAND lynx-test-api cart_overlay LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_snapshot COMMAND lynx-test-api cart_snapshot LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.cart_snapshot_refusal COMMAND lynx-test-api cart_snapshot_refusal LABELS api TIMEOUT 60)
 lynx_add_test(NAME api.identity COMMAND lynx-test-api identity LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.init_refusal COMMAND lynx-test-api init_refusal LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.inspect_pure COMMAND lynx-test-api inspect_pure LABELS api TIMEOUT 30)
@@ -61,6 +125,25 @@ lynx_add_test(NAME api.instances_independent COMMAND lynx-test-api instances_ind
 lynx_add_test(NAME api.irq_pending COMMAND lynx-test-api irq_pending LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.irq_poll COMMAND lynx-test-api irq_poll LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.load_refusal_unchanged COMMAND lynx-test-api load_refusal_unchanged LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.lnx_load COMMAND lynx-test-api lnx_load LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.lnx_load_refusal COMMAND lynx-test-api lnx_load_refusal LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.lnx_identity COMMAND lynx-test-api lnx_identity LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.lnx_no_entry COMMAND lynx-test-api lnx_no_entry LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.lnx_shim_load COMMAND lynx-test-api lnx_shim_load LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.lnx_shim_refusal COMMAND lynx-test-api lnx_shim_refusal LABELS api TIMEOUT 60)
+lynx_add_test(NAME api.lnx_shim_snapshot COMMAND lynx-test-api lnx_shim_snapshot LABELS api TIMEOUT 60)
+# The counter-drift control mutates the checked-in shim image's loop tail
+# (CPX #52 -> CPX #51) in a copied tree and requires exactly the named
+# counter-at-jump assertion to fail with exit 1.
+lynx_add_test(NAME api.lnx_shim_counter.self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    "-DFAULT_ID=shim_counter_drift"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/cart_fault_controls.cmake
+  LABELS api TIMEOUT 300)
 lynx_add_test(NAME api.profile_select COMMAND lynx-test-api profile_select LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.request_boundary COMMAND lynx-test-api request_boundary LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.request_hold COMMAND lynx-test-api request_hold LABELS api TIMEOUT 30)
@@ -104,6 +187,20 @@ endforeach()
 lynx_add_test(NAME api.watch_controls COMMAND lynx-test-api watch_controls LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.watch_independent COMMAND lynx-test-api watch_independent LABELS api TIMEOUT 30)
 lynx_add_test(NAME api.watch_post_write COMMAND lynx-test-api watch_post_write LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.trace_tracer COMMAND lynx-test-api trace_tracer LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.trace_wrap COMMAND lynx-test-api trace_wrap LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.trace_stop COMMAND lynx-test-api trace_stop LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.trace_controls COMMAND lynx-test-api trace_controls LABELS api TIMEOUT 30)
+lynx_add_test(NAME api.trace_neutrality COMMAND lynx-test-api trace_neutrality LABELS api TIMEOUT 60)
+# The planted tick mutation must be rejected by the neutrality comparison itself.
+lynx_add_test(NAME api.trace_self_test
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DAPI_TEST_BINARY=$<TARGET_FILE:lynx-test-api>"
+    "-DC_COMPILER=${CMAKE_C_COMPILER}"
+    -P ${PROJECT_SOURCE_DIR}/tests/api/trace_fault_controls.cmake
+  LABELS api TIMEOUT 300)
 lynx_add_test(NAME core.sha256 COMMAND lynx-test-api sha256 LABELS core TIMEOUT 30)
 
 # One persistent control per public contract groups its isolated fault cases.

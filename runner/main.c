@@ -1,12 +1,15 @@
 /* lynx-run: the headless runner.
 
-   lynx-run --content FILE.bll --ticks N --out DIR
-            [--ram-policy zero|splitmix64] [--ram-seed HEX]
+   lynx-run --content FILE --ticks N --out DIR
+            [--format bll|lnx] [--ram-policy zero|splitmix64] [--ram-seed HEX]
             [--profile none|lynx1|lynx2]
 
-   Builds one machine through the public API, loads one binary BS93/BLL object,
-   advances it by N master ticks and writes an artifact bundle
-   into DIR (see bundle.h). Prints two lines on standard output:
+   Builds one machine through the public API, loads one content object, advances
+   it by N master ticks and writes an artifact bundle into DIR (see bundle.h).
+   With --format bll (the default) the content is a binary BS93/BLL object
+   loaded through lynx_load_bll; with --format lnx it is a binary .lnx
+   cartridge image loaded through lynx_load_lnx_shim. Prints two lines on
+   standard output:
 
      observation_digest <64 hex> (repeatability (R), not accuracy)
      bundle_digest <64 hex> (repeatability (R), not accuracy)
@@ -34,8 +37,9 @@
 #define EXIT_USAGE 2
 
 static const char usage_line[] =
-    "usage: lynx-run --content FILE.bll --ticks N --out DIR "
-    "[--ram-policy zero|splitmix64] [--ram-seed HEX] [--profile none|lynx1|lynx2]";
+    "usage: lynx-run --content FILE --ticks N --out DIR "
+    "[--format bll|lnx] [--ram-policy zero|splitmix64] [--ram-seed HEX] "
+    "[--profile none|lynx1|lynx2]";
 
 static int usage_error(const char *reason, const char *what)
 {
@@ -145,13 +149,15 @@ static void unavailable_note(void)
 
 int main(int argc, char **argv)
 {
-    static const char *const flags[] = {"--content", "--ticks", "--out", "--ram-policy",
-                                        "--ram-seed", "--profile"};
-    enum { F_CONTENT, F_TICKS, F_OUT, F_POLICY, F_SEED, F_PROFILE, F_COUNT };
-    const char *value[F_COUNT] = {NULL, NULL, NULL, NULL, NULL, NULL};
+    static const char *const flags[] = {"--content", "--ticks", "--out", "--format",
+                                        "--ram-policy", "--ram-seed", "--profile"};
+    enum { F_CONTENT, F_TICKS, F_OUT, F_FORMAT, F_POLICY, F_SEED, F_PROFILE, F_COUNT };
+    const char *value[F_COUNT] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     uint64_t ticks = 0;
     uint64_t seed = 0;
+    int use_lnx = 0;
     lynx_config cfg;
+    lynx_machine_options options;
     bundle_run run;
     uint8_t *content = NULL;
     size_t content_len = 0;
@@ -215,10 +221,33 @@ int main(int argc, char **argv)
         }
         cfg.ram_seed = seed;
     }
+    if (value[F_FORMAT] != NULL) {
+        if (strcmp(value[F_FORMAT], "bll") == 0) {
+            use_lnx = 0;
+        } else if (strcmp(value[F_FORMAT], "lnx") == 0) {
+            use_lnx = 1;
+        } else {
+            return usage_error("--format must be bll or lnx", value[F_FORMAT]);
+        }
+    }
+    /* The pinned cc65 Lynx runtime writes the Suzy control registers and
+       DISPCTL 0x0D during startup, and the UART SERCTL register; a real
+       cartridge boot needs those targets. The BLL path keeps the legacy
+       feature set and timing policy. */
+    if (use_lnx) {
+        cfg.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    }
+    options.struct_size = (uint32_t)sizeof options;
+    options.flags = use_lnx ? (uint32_t)LYNX_MACHINE_UART : 0u;
 
     /* Everything below is a runtime outcome: one exit path frees what is held. */
     rc = EXIT_RUNTIME;
-    if (bundle_read_bll(value[F_CONTENT], &content, &content_len) != 0) {
+    if (use_lnx) {
+        if (bundle_read_lnx(value[F_CONTENT], &content, &content_len) != 0) {
+            runtime_error("cannot read content as a bounded binary lnx object");
+            goto done;
+        }
+    } else if (bundle_read_bll(value[F_CONTENT], &content, &content_len) != 0) {
         runtime_error("cannot read content as a bounded binary BLL object");
         goto done;
     }
@@ -227,12 +256,17 @@ int main(int argc, char **argv)
         runtime_error("cannot allocate a machine instance");
         goto done;
     }
-    if (lynx_machine_init(mem, lynx_machine_size(), &cfg, &m) != LYNX_OK) {
+    if (lynx_machine_init_ex(mem, lynx_machine_size(), &cfg, &options, &m) != LYNX_OK) {
         runtime_error("the core refused the configuration");
         goto done;
     }
-    if (lynx_load_bll(m, content, content_len) != LYNX_OK) {
-        runtime_error("the core refused the content load");
+    if (use_lnx) {
+        if (lynx_load_lnx_shim(m, content, content_len) != LYNX_OK) {
+            runtime_error("the core refused the lnx content load");
+            goto done;
+        }
+    } else if (lynx_load_bll(m, content, content_len) != LYNX_OK) {
+        runtime_error("the core refused the BLL content load");
         goto done;
     }
 

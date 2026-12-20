@@ -2,8 +2,18 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
+  # release.yml calls this workflow at the exact tag, so a release runs the same
+  # gate as a pull request rather than trusting an earlier run.
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Commit to check; defaults to the caller's github.sha
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -15,16 +25,22 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # provisional
+    # Phase 17 measured the full gate at 919 s (15m19s) on an M5 Pro host.
+    # 30 minutes keeps headroom for slower CI runners without hiding a hang.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
           submodules: false
       - run: scripts/check.sh
+        env:
+          LYNX_RATCHET_BASE: ${{ github.event.pull_request.base.sha }}
+          LYNX_RATCHET_HEAD: ${{ github.event.pull_request.head.sha }}
+          LYNX_RATCHET_ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
       - name: Build and smoke-test the Deck preview
-        if: github.event_name == 'push'
         run: |
           mkdir "$RUNNER_TEMP/deck-preview"
           sh scripts/package-deck-preview.sh "$RUNNER_TEMP/deck-preview"

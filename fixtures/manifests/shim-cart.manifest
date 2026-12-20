@@ -1,0 +1,11 @@
+source = fixtures/cart/shim-cart.c (project-authored)
+revision = in-repo
+recipe = cl65 -t lynx -o shim-cart.lnx shim-cart.c with the cc65 pin from pins.txt (scripts/check.sh shim-fixtures step)
+sha256 = 08e891ea9cbb96763f1aa6d9b647c081beb34142abc84406f2b84fbc16bdb891
+licence = Apache-2.0 project source; linked cc65 runtime zlib
+notices = cc65 runtime library (zlib licence)
+allowed_use = shim-boot evidence only
+startup_tier = shim
+profile = none
+evidence_tier = R
+files = fixtures/cart/shim-cart.c
