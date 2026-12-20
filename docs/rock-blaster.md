@@ -61,6 +61,72 @@ permission text and omits the author's email address, which the repository PII
 policy rejects; the upstream LICENSE SHA-256 above keeps the exact grant
 verifiable. The wording is "MIT-licensed at the pinned upstream commits; no independent legal review".
 
+## Play and audio evidence
+
+The compat lane builds the pinned image, compiles the standalone harness and
+runs it twice on each named profile:
+
+```sh
+sh scripts/check-compat.sh
+```
+
+The harness loads the `.lnx` through `lynx_load_lnx` and, on
+`LYNX_ERR_LNX_NO_ENTRY`, through `lynx_load_lnx_shim`, then applies
+`fixtures/rock-blaster/play-script.txt` one frame at a time. It reads the game's
+own `.lbl` symbols (`gs_state`, `gs_score`, `gs_lives`, `gs_level`,
+`gs_rock_count`, `ship_angle`, `bl_active`) at renderable frame boundaries.
+Both profiles report the same identity:
+
+```text
+IDENTITY profile=lynx1 content_format=lnx startup_tier=shim entry_addr=0xfe00 object_len=24801 content_sha256=8a5357efc66bddf12f558145516341b77f69e95e8c9fd25c517f42b84281b541
+```
+
+Both profiles produced the same transition set. The selected `PLAY-EVIDENCE`
+rows are (the `frame` value is the 1-based advance call index):
+
+| frame | gs_state | gs_score | gs_lives | ship_angle | meaning |
+|---:|---:|---:|---:|---:|---|
+| 21 | 0 | 0 | 0 | 0 | title |
+| 151 | 1 | 0 | 3 | 192 | A start: playing, level 1, 4 rocks |
+| 201 | 1 | 0 | 3 | 189 | holding LEFT decreases `ship_angle` |
+| 329 | 1 | 0 | 3 | 12 | LEFT released after the turn |
+| 399 | 1 | 20 | 3 | 12 | a fired bullet hits a rock |
+| 417 | 1 | 70 | 3 | 12 | score reaches 70 |
+| 1789 | 2 | 70 | 2 | 12 | the ship is hit and loses a life |
+| 1989 | 1 | 70 | 2 | 12 | respawn in the playing state |
+
+The bounded B hold in the script is the thrust input; the run keeps rendering
+after it. Both Mikey channel pairs are non-silent over the run's ordered
+`after_output` events:
+
+| channel pair | events | non-zero | RMS |
+|---|---:|---:|---:|
+| 0/1 | 15514 | 15483 | 59.829128 |
+| 2/3 | 30506 | 30484 | 20.870400 |
+
+The mixed stereo PCM carried 826,721 samples, 691,041 of them non-zero. The
+recorded diagnostics are:
+
+```text
+FRAME-SHA256 380e0895eab9f37b46b97a0fe6d223b831c716759695624cc3bb5894deea8966
+PCM-SHA256 e6e775857234a9ddb73aa080195d174b175eb14533aa3d150cecefa819bccb0b
+PLAY-SEQUENCE-SHA256 1d65c076000cc0dc310438b939a1c4485a98987036149ea1f3f5394bf66b038d
+```
+
+Two runs of the same committed script on the same profile produced the same
+`PLAY-EVIDENCE` line set and the same sequence, frame and PCM hashes. The
+game seeds its RNG from `frame_count` at the A press, so the frame-indexed
+script repeats.
+
+The play-script parser is bounded and strict: it refuses a mask above `0x1ff`,
+a duplicate or non-increasing frame, more than 4,096 records, a missing
+`# LYNX-PLAY 1` header, a final record without a terminating LF and trailing
+bytes, each by name and before a machine is created or a mask is applied.
+
+The play and audio claim rests on the game's own `.lbl` symbols and captured
+PCM, not on a frame hash or an owner report. It is deterministic software
+observation on the named profiles, not a hardware-accuracy claim.
+
 ## Distribution
 
 The built `rock_blaster.lnx` is never committed to Git or added to the source
