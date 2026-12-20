@@ -27,8 +27,13 @@ it does not decide O6 and it is not a licence statement.
 - **Another emulator's constants are never imported as expected values.** A register
   preset, timing figure or table seen in an emulator is not evidence about hardware.
   Each value cites an Epyx page or a hardware test, or stays unset.
-- **Firmware and game bytes never enter the repository** or its artifacts, whatever
-  licence a carrying file claims.
+- **Firmware and commercial game bytes never enter the repository** or its
+  artifacts, whatever licence a carrying file claims. A **project-built,
+  MIT-licensed homebrew image** may ship in a release artifact when it is built
+  from a pinned upstream source with a fixture manifest, its licence notice and a
+  recorded provenance chain. The built image is never committed to the repository
+  or the source archive. Commercial ROMs, boot ROMs, saves and other rights-bearing
+  content remain forbidden.
 - **The rights scan is a safety net, not a proof.** `scripts/scan-binaries.sh` finds
   a non-text file of exactly 512 bytes, an unmanifested binary, a text file that is
   hex digit pairs decoding to exactly 512 bytes (the syntax `lynx-run --content`
