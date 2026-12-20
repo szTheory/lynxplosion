@@ -71,8 +71,9 @@ state. Per-row palette sampling does not prove intra-line color accuracy.
 `lynx_set_input` copies a nine-bit current pressed mask without advancing time.
 Bits 0..3 are Up, Down, Left, Right; bits 4..8 are A, B, Option 1, Option 2,
 Pause. A/B map to JOYSTICK bits 0/1, Option 2/1 to bits 2/3, Pause to
-SWITCHES bit 0. With SPRSYS.Lefthand bit 3 set, directions map Up/Down/Left/
-Right to JOYSTICK bits 7/6/5/4; clear swaps each direction pair. These
+SWITCHES bit 0. The cc65/Handy normal orientation is Lefthand bit 3 clear:
+directions map Up/Down/Left/Right to JOYSTICK bits 7/6/5/4; setting Lefthand
+swaps each direction pair. These
 asserted-high mappings and disconnected cartridge-line behavior are software
 choices, not physical polarity or device claims. Other SPRSYS behavior is
 unsupported. Input is sampled by guest register reads; tick-zero events occur

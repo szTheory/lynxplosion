@@ -83,10 +83,10 @@ levels:
 
 | Logical level | Lefthand = 1 | Lefthand = 0 |
 |---|---:|---:|
-| Up | `$80` | `$40` |
-| Down | `$40` | `$80` |
-| Left | `$20` | `$10` |
-| Right | `$10` | `$20` |
+| Up | `$40` | `$80` |
+| Down | `$80` | `$40` |
+| Left | `$10` | `$20` |
+| Right | `$20` | `$10` |
 | Option 1 | `$08` | `$08` |
 | Option 2 | `$04` | `$04` |
 | B | `$02` | `$02` |
@@ -111,11 +111,15 @@ tick, by the existing grant rule and with no new input rule. The
 `suzy.busy_wait` test pins this ordering for the JOYSTICK read; the SWITCHES
 read takes the same input path but is not separately pinned after a held write.
 
-The direction table follows the Epyx hardware-address appendix's JOYSTICK and
-SPRSYS descriptions, reconciled with the pinned cc65 Lynx aliases. The appendix
-does not establish the electrical value of disconnected cartridge lines or
-physical switch polarity. These mappings and disconnected-line value are
-deterministic software policies; they have not been qualified against
+The direction table follows the cc65/Handy reference, reconciled with the
+pinned cc65 Lynx aliases: with `SPRSYS.Lefthand` clear (the normal orientation)
+Up/Down/Left/Right map to `$80`/`$40`/`$20`/`$10`, and setting Lefthand swaps
+each direction pair. The Epyx hardware-address appendix gives the opposite
+Lefthand polarity; this project follows the cc65/Handy reference as a
+deterministic software policy and makes no hardware-accuracy claim. The
+appendix also does not establish the electrical value of disconnected cartridge
+lines or physical switch polarity. These mappings and disconnected-line value
+are deterministic software policies; they have not been qualified against
 physical hardware. See the [Phase 5 input evidence record](https://github.com/szTheory/lynxplosion/blob/a6d86f5fd73042a9f35e72eb9b44e83891ebbcc7/.planning/phases/05-display-raw-video-and-input/05-INPUT-EVIDENCE-RESEARCH.md)
 for source identity and evidence limits.
 
