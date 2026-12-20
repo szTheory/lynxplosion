@@ -5,10 +5,10 @@ must pass before a release, and publishing depends on them.
 
 | Lane | Trigger | Runs | Proves |
 |---|---|---|---|
-| `ci.yml` / `check` | pull request, push to `main` | `scripts/check.sh` on `ubuntu-24.04`; Deck preview package on pull request and push; artifact upload push-only | The full local gate: pins, cc65, fixtures, shellcheck, build, tests, inventory, artifacts, history |
-| `platforms.yml` / `plan` | nightly, manual dispatch | unchanged-main test | Whether the platform jobs are needed at all |
-| `platforms.yml` / `macos` | nightly or dispatch, only when `main` moved | `scripts/check.sh` on `macos-latest` | The same full gate under Apple clang |
-| `platforms.yml` / `windows` | nightly or dispatch, only when `main` moved | MSVC configure + build of `lynx_core_plain` and `lynx-test-header`, then the header check | The core compiles under MSVC and the public API surface links |
+| `ci.yml` / `check` | pull request, push to `main`, `workflow_call` | `scripts/check.sh` on `ubuntu-24.04`; Deck preview package on pull request and push; artifact upload push-only | The full local gate: pins, cc65, fixtures, shellcheck, build, tests, inventory, artifacts, history |
+| `platforms.yml` / `plan` | nightly, manual dispatch, `workflow_call` | unchanged-main test (skipped for a non-`main` ref or `force: true`) | Whether the platform jobs are needed at all |
+| `platforms.yml` / `macos` | nightly or dispatch, only when `main` moved; always for a forced release call | `scripts/check.sh` on `macos-latest` | The same full gate under Apple clang |
+| `platforms.yml` / `windows` | nightly or dispatch, only when `main` moved; always for a forced release call | MSVC configure + build of `lynx_core_plain` and `lynx-test-header`, then the header check | The core compiles under MSVC and the public API surface links |
 | `platforms.yml` / `platform-gate` | same run | aggregate; exports a `verdict` output | One result naming the whole platform set |
 | `release.yml` / `gate` | `v*` tag push, manual dispatch | version identity against the tag, then `scripts/check.sh` on `ubuntu-24.04`; uploads the verified cc65 toolchain | The exact tagged tree passes the single gate and names its own version |
 | `release.yml` / `platforms` | same run | calls `platforms.yml` with the tag and `force: true` | Both platform jobs pass at the exact tag; the change gate is skipped |
