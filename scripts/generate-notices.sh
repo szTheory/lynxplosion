@@ -51,9 +51,10 @@ libretro_notice() {
 }
 
 for required in LICENSE docs/licenses/muhtari-MIT.txt docs/licenses/cc65-zlib.txt \
-  docs/licenses/lynx-tests-MIT.txt fixtures/suites/NOTICE \
-  fixtures/vectors/sst65x02/LICENSE third_party/libretro/libretro.h \
-  docs/provenance.md pins.txt; do
+  docs/licenses/lynx-tests-MIT.txt docs/licenses/rock-blaster-MIT.txt \
+  fixtures/suites/NOTICE fixtures/vectors/sst65x02/LICENSE \
+  third_party/libretro/libretro.h docs/provenance.md pins.txt \
+  fixtures/pins/rock-blaster.pins; do
   [ -f "$required" ] || die "missing source file: $required"
 done
 
@@ -74,6 +75,11 @@ muhtari_commit=$(grep -oE 'adapted from it at commit `[0-9a-f]+`' docs/provenanc
   sed -n 's/.*`\([0-9a-f]*\)`.*/\1/p')
 libretro_commit=$(grep -oE 'libretro-common` at commit `[0-9a-f]+`' docs/provenance.md |
   sed -n 's/.*`\([0-9a-f]*\)`.*/\1/p')
+# The Rock Blaster component follows the game pin, not pins.txt: the fixture
+# pin file is the single source of its commit, archive URL and archive digest.
+rock_commit=$(awk '$1 == "lynx_games" { print $2 }' fixtures/pins/rock-blaster.pins)
+rock_url=$(awk '$1 == "lynx_games" { print $3 }' fixtures/pins/rock-blaster.pins)
+rock_archive=$(awk '$1 == "lynx_games" { print $4 }' fixtures/pins/rock-blaster.pins)
 
 [ "${#cc65_commit}" -eq 40 ] || die 'pins.txt has no cc65 commit'
 [ "${#cc65_archive}" -eq 64 ] || die 'pins.txt has no cc65 archive SHA-256'
@@ -88,6 +94,12 @@ esac
   die 'docs/provenance.md has no muhtari commit'
 [ "${#libretro_commit}" -eq 40 ] ||
   die 'docs/provenance.md has no libretro commit'
+[ "${#rock_commit}" -eq 40 ] ||
+  die 'fixtures/pins/rock-blaster.pins has no lynx_games commit'
+[ -n "$rock_url" ] ||
+  die 'fixtures/pins/rock-blaster.pins has no lynx_games archive URL'
+[ "${#rock_archive}" -eq 64 ] ||
+  die 'fixtures/pins/rock-blaster.pins has no lynx_games archive SHA-256'
 
 libretro_text=$(libretro_notice)
 printf '%s\n' "$libretro_text" | grep -q 'RetroArch team' ||
@@ -164,6 +176,15 @@ generate() {
   printf -- '- Licence: MIT\n\n'
   printf 'Complete notice text:\n\n'
   emit_file fixtures/vectors/sst65x02/LICENSE
+
+  printf '## Rock Blaster (geekychris/lynx_games) - MIT\n\n'
+  printf -- '- Component: Rock Blaster homebrew game (geekychris/lynx_games)\n'
+  printf -- '- Version: commit `%s`\n' "$rock_commit"
+  printf -- '- Source: %s\n' "$rock_url"
+  printf -- '- Archive SHA-256: `%s`\n' "$rock_archive"
+  printf -- '- Licence: MIT (Copyright (c) 2026 Chris Collins); redacted notice, upstream LICENSE SHA-256 `2de4e47e7d765cb87e91d32a228999b2c902c2ae1afeaf46151a57a6a64c641d`\n\n'
+  printf 'Complete notice text:\n\n'
+  emit_file docs/licenses/rock-blaster-MIT.txt
 }
 
 generate >"$tmp"

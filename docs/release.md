@@ -43,12 +43,13 @@ sh scripts/generate-notices.sh        # rewrite the tracked file
 sh scripts/generate-notices.sh --check # fail when the tracked copy is stale
 ```
 
-The generator emits exactly six components in a fixed order: Lynxplosion
-(Apache-2.0), muhtari (MIT), `libretro.h` (MIT), cc65 (zlib), lynx-tests (MIT)
-and SingleStepTests/65x02 (MIT). It reads the committed licence copies under
-`docs/licenses/` and the `libretro.h` header, and it takes the cc65 and
-lynx-tests pins from `pins.txt` and the SingleStepTests commit from
-`docs/provenance.md`. The output contains no timestamps, host names, absolute
+The generator emits exactly seven components in a fixed order: Lynxplosion
+(Apache-2.0), muhtari (MIT), `libretro.h` (MIT), cc65 (zlib), lynx-tests (MIT),
+SingleStepTests/65x02 (MIT) and Rock Blaster (geekychris/lynx_games) (MIT). It
+reads the committed licence copies under `docs/licenses/` and the `libretro.h`
+header, and it takes the cc65 and lynx-tests pins from `pins.txt`, the
+SingleStepTests commit from `docs/provenance.md` and the Rock Blaster pin from
+`fixtures/pins/rock-blaster.pins`. The output contains no timestamps, host names, absolute
 paths, current dates or generated hashes, so the same tree produces the same
 bytes.
 

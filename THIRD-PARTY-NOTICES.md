@@ -384,3 +384,45 @@ SOFTWARE.
 
 ```
 
+## Rock Blaster (geekychris/lynx_games) - MIT
+
+- Component: Rock Blaster homebrew game (geekychris/lynx_games)
+- Version: commit `d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e`
+- Source: https://github.com/geekychris/lynx_games/archive/d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e.tar.gz
+- Archive SHA-256: `44f038f6794903916cddef884c1fa5c78d71b0cf257ec6c4377fad99f4767edd`
+- Licence: MIT (Copyright (c) 2026 Chris Collins); redacted notice, upstream LICENSE SHA-256 `2de4e47e7d765cb87e91d32a228999b2c902c2ae1afeaf46151a57a6a64c641d`
+
+Complete notice text:
+
+```text
+MIT License
+
+Copyright (c) 2026 Chris Collins
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Redaction note: the upstream LICENSE at geekychris/lynx_games commit
+d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e also carries the author's email
+address. That address is omitted here to satisfy the repository PII policy; the
+copyright holder and the full MIT permission text above are unchanged. The
+upstream LICENSE SHA-256 is
+2de4e47e7d765cb87e91d32a228999b2c902c2ae1afeaf46151a57a6a64c641d.
+
+```
+

@@ -111,6 +111,32 @@ that notice and ships the Lynxplosion core separately from the frontend.
   in invocation-owned scratch, and no upstream source or generated BLL is
   committed.
 
+## Rock Blaster homebrew source (MIT)
+
+- **geekychris/lynx_games** (MIT, Copyright (c) 2026 Chris Collins): Rock
+  Blaster's source is pinned at commit
+  `d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e`, archive SHA-256
+  `44f038f6794903916cddef884c1fa5c78d71b0cf257ec6c4377fad99f4767edd`. This is
+  the submodule pin the `lynxdev` build consumes; the repository also has a
+  docs-only catalogue superset commit `d1cb0f6` that builds the same `.lnx`.
+- **geekychris/lynxdev** (MIT, Copyright (c) 2026 Chris Collins): the SDK is
+  pinned at commit `cd74e90795403c1dd367c305020e0ca33740b23b`, archive SHA-256
+  `3b24109142e1dab629d76cbaf87f7abe237c7ea5d8d76da672308d1255dd6f8b`. Only
+  `sdk/`, `scripts/lib.sh` and documentation were used; the bundled emulator
+  tree was not opened except the input-mapping files named in the Handy row
+  above.
+- The built game is never committed. `scripts/build-rock-blaster.sh` rebuilds
+  it and `fixtures/manifests/rock-blaster.manifest` records its identity. The
+  notice is the redacted `docs/licenses/rock-blaster-MIT.txt`; the upstream
+  LICENSE SHA-256 is
+  `2de4e47e7d765cb87e91d32a228999b2c902c2ae1afeaf46151a57a6a64c641d`.
+- The original Rock Blaster lives in **geekychris/amiga_games** (MIT). Its
+  README still says licensing is "TBD"; that wording is stale against the
+  repository's explicit MIT LICENSE and the Lynx repository's MIT licence, and
+  the Lynx repository licence governs this build.
+- Clean-room: the exposure is recorded in `docs/policy/exposure-record.md`; no
+  emulator implementation source was read beyond the named input-mapping files.
+
 ## Phase 4 suite-source boundary
 
 The CPU and timer wrappers, BLL layout and build recipe under `fixtures/suites/`
