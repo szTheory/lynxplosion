@@ -9,8 +9,21 @@ must pass before a release, and publishing depends on them.
 | `platforms.yml` / `plan` | nightly, manual dispatch | unchanged-main test | Whether the platform jobs are needed at all |
 | `platforms.yml` / `macos` | nightly or dispatch, only when `main` moved | `scripts/check.sh` on `macos-latest` | The same full gate under Apple clang |
 | `platforms.yml` / `windows` | nightly or dispatch, only when `main` moved | MSVC configure + build of `lynx_core_plain` and `lynx-test-header`, then the header check | The core compiles under MSVC and the public API surface links |
-| `platforms.yml` / `platform-gate` | same run | aggregate | One result naming the whole platform set |
-| release preflight | before publishing | `sh scripts/check-platform-gate.sh [COMMIT]` | That commit has a green `platforms.yml` run with both platform jobs |
+| `platforms.yml` / `platform-gate` | same run | aggregate; exports a `verdict` output | One result naming the whole platform set |
+| `release.yml` / `gate` | `v*` tag push, manual dispatch | version identity against the tag, then `scripts/check.sh` on `ubuntu-24.04`; uploads the verified cc65 toolchain | The exact tagged tree passes the single gate and names its own version |
+| `release.yml` / `platforms` | same run | calls `platforms.yml` with the tag and `force: true` | Both platform jobs pass at the exact tag; the change gate is skipped |
+| `release.yml` / `package` | same run, after both gates | deterministic Deck archive, build receipt, source archive | The exact artifact the release will publish |
+| `release.yml` / `publish` | same run, after packaging | `contents: write`; re-downloads and verifies every asset, attaches to a draft, then undrafts | The published bytes are the gate's bytes |
+| release preflight | local rehearsal | `sh scripts/check-platform-gate.sh [COMMIT]` | That commit has a green `platforms.yml` run with both platform jobs |
+
+## Release lane
+
+`release.yml` runs only on a `v*` tag push or an explicit dispatch; it never
+runs on a pull request. Its order is gate (version identity plus
+`scripts/check.sh`) -> platform gate (both platforms at the tag) -> package
+(deterministic Deck archive plus source archive) -> publish (draft, re-download
+and verify, then undraft). The `package` job consumes the platform gate's
+`verdict` output and refuses anything but `passed`. See [Releases](release.md).
 
 ## Windows scope
 
@@ -43,8 +56,9 @@ up-to-date enforcement. Keep it that way.
   required context in the same commit.
 - If pull-request jobs are split into more than one job, add a single aggregator
   job and require that one context, never the individual jobs.
-- The release gate is enforced by `scripts/check-platform-gate.sh`, not by
-  branch protection, because publishing is a manual step.
+- The release gate is enforced by `release.yml`, not by branch protection: a
+  tag runs the full gate and both platform jobs before publishing.
+  `scripts/check-platform-gate.sh` remains the local preflight and audit tool.
 
 ## Efficiency
 
