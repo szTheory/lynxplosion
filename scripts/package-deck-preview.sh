@@ -1,16 +1,45 @@
 #!/bin/sh
 # Build a Linux x86-64 libretro preview after scripts/check.sh prepared cc65.
+#
+#   sh scripts/package-deck-preview.sh [--with-game] EXISTING_OUTPUT_DIRECTORY
+#
+# --with-game is opt-in and adds the built Rock Blaster image and its four
+# companions to the payload. It requires build/toolchain/rock_blaster.lnx and
+# build/toolchain/rock_blaster.lbl from the compat lane; the manifest's size and
+# SHA-256 values are verified before either file is copied.
 set -eu
 
 case $(uname -s):$(uname -m) in
   Linux:x86_64) ;;
   *) printf 'Deck packaging requires an x86-64 Linux builder\n' >&2; exit 1 ;;
 esac
-if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
-  printf 'usage: sh scripts/package-deck-preview.sh EXISTING_OUTPUT_DIRECTORY\n' >&2
+with_game=false
+out_arg=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --with-game)
+      with_game=true
+      shift
+      ;;
+    -*)
+      printf 'usage: sh scripts/package-deck-preview.sh [--with-game] EXISTING_OUTPUT_DIRECTORY\n' >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$out_arg" ]; then
+        printf 'usage: sh scripts/package-deck-preview.sh [--with-game] EXISTING_OUTPUT_DIRECTORY\n' >&2
+        exit 2
+      fi
+      out_arg=$1
+      shift
+      ;;
+  esac
+done
+if [ -z "$out_arg" ] || [ ! -d "$out_arg" ]; then
+  printf 'usage: sh scripts/package-deck-preview.sh [--with-game] EXISTING_OUTPUT_DIRECTORY\n' >&2
   exit 2
 fi
-out=$(cd "$1" && pwd -P)
+out=$(cd "$out_arg" && pwd -P)
 cd "$(git rev-parse --show-toplevel)"
 if [ -n "$(git status --porcelain)" ]; then
   printf 'Deck packaging requires a clean Git checkout\n' >&2
@@ -57,7 +86,46 @@ cp docs/licenses/muhtari-MIT.txt "$payload/"
 sed -n '12,27s/^ \* \{0,1\}//p' third_party/libretro/libretro.h > "$payload/libretro-MIT.txt"
 source_sha=$(git rev-parse HEAD)
 printf '%s\n' "$source_sha" > "$payload/SOURCE-COMMIT"
-(cd "$payload" && sha256sum lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll audio_probe.bll shim-cart.lnx LICENSE deck-preview.md muhtari-MIT.txt libretro-MIT.txt SOURCE-COMMIT > SHA256SUMS)
+
+# The game is opt-in. Its manifest values are verified before either file is
+# copied, so a stale or substituted image never enters the payload.
+if [ "$with_game" = true ]; then
+  game_manifest=fixtures/manifests/rock-blaster.manifest
+  game_sha=$(sed -n 's/^sha256 = //p' "$game_manifest")
+  game_bytes=$(sed -n 's/^game_bytes = //p' "$game_manifest")
+  lbl_sha=$(sed -n 's/^lbl_sha256 = //p' "$game_manifest")
+  if [ -z "$game_sha" ] || [ -z "$game_bytes" ] || [ -z "$lbl_sha" ]; then
+    printf 'the Rock Blaster manifest lacks its game identity\n' >&2
+    exit 1
+  fi
+  if [ ! -f build/toolchain/rock_blaster.lnx ] || [ ! -f build/toolchain/rock_blaster.lbl ]; then
+    printf '%s\n' '--with-game requires build/toolchain/rock_blaster.lnx and .lbl from the compat lane' >&2
+    exit 1
+  fi
+  actual_bytes=$(wc -c <build/toolchain/rock_blaster.lnx | tr -d ' ')
+  if [ "$actual_bytes" != "$game_bytes" ]; then
+    printf 'rock_blaster.lnx is %s bytes, the manifest records %s\n' "$actual_bytes" "$game_bytes" >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$game_sha" build/toolchain/rock_blaster.lnx | sha256sum -c -
+  printf '%s  %s\n' "$lbl_sha" build/toolchain/rock_blaster.lbl | sha256sum -c -
+  cp build/toolchain/rock_blaster.lnx "$payload/rock_blaster.lnx"
+  cp build/toolchain/rock_blaster.lbl "$payload/rock_blaster.lbl"
+  cp docs/licenses/rock-blaster-MIT.txt "$payload/rock-blaster-MIT.txt"
+  cp docs/licenses/cc65-zlib.txt "$payload/cc65-zlib.txt"
+  cp docs/rock-blaster.md "$payload/ROCK-BLASTER-BUILD.md"
+fi
+
+{
+  printf '%s\n' lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll \
+    audio_probe.bll shim-cart.lnx LICENSE deck-preview.md muhtari-MIT.txt \
+    libretro-MIT.txt SOURCE-COMMIT
+  if [ "$with_game" = true ]; then
+    printf '%s\n' rock_blaster.lnx rock_blaster.lbl rock-blaster-MIT.txt \
+      cc65-zlib.txt ROCK-BLASTER-BUILD.md
+  fi
+} >"$work/payload-names"
+(cd "$payload" && while IFS= read -r name; do sha256sum "$name"; done <"$work/payload-names" > SHA256SUMS)
 
 # The archive is deterministic: the commit time, sorted member names and numeric
 # ownership make the same tagged tree produce the same bytes. gzip -n keeps the
@@ -98,4 +166,8 @@ if [ "$receipt_sha" != "$archive_sha" ]; then
   printf 'build-receipt.json does not bind the archive it ships with\n' >&2
   exit 1
 fi
-sh scripts/verify-deck-preview.sh "$out/$archive"
+if [ "$with_game" = true ]; then
+  sh scripts/verify-deck-preview.sh --with-game "$out/$archive"
+else
+  sh scripts/verify-deck-preview.sh "$out/$archive"
+fi

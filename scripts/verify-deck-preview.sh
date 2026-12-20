@@ -1,34 +1,41 @@
 #!/bin/sh
 # Verify a shipped Deck preview archive against its sidecar and exact payload.
 #
-#   sh scripts/verify-deck-preview.sh ARCHIVE [WORK] [--archive-only]
+#   sh scripts/verify-deck-preview.sh ARCHIVE [WORK] [--archive-only] [--with-game]
 #
 # Checks, in order:
 #   1. the .sha256 sidecar matches the archive byte for byte;
-#   2. the archive members equal the exact payload list;
+#   2. the archive members equal the exact payload list (the 11 demo members,
+#      plus five Rock Blaster members when --with-game is set);
 #   3. the extracted payload passes sha256sum -c SHA256SUMS;
 #   4. SHA256SUMS lists every payload file except itself exactly once and
 #      names no unknown member;
 #   5. the extracted lynxplosion_libretro.so is a non-empty regular file;
 #   6. on Linux x86-64 (unless --archive-only) the extracted .so is compiled
-#      with frontend/libretro/smoke.c and run on all three extracted demos.
+#      with frontend/libretro/smoke.c and run on the three extracted demos, and
+#      on rock_blaster.lnx when --with-game is set.
 # Other hosts perform checks 1-5 and print that the extracted-core re-run is
 # Linux x86-64 only. WORK defaults to a fresh temporary directory; a
 # caller-supplied WORK is created but never removed.
 set -eu
 
 usage() {
-  printf 'usage: verify-deck-preview.sh ARCHIVE [WORK] [--archive-only]\n' >&2
+  printf 'usage: verify-deck-preview.sh ARCHIVE [WORK] [--archive-only] [--with-game]\n' >&2
   exit 2
 }
 
 archive=
 work=
 archive_only=false
+with_game=false
 while [ "$#" -gt 0 ]; do
   case $1 in
     --archive-only)
       archive_only=true
+      shift
+      ;;
+    --with-game)
+      with_game=true
       shift
       ;;
     -*)
@@ -85,7 +92,8 @@ fi
 # 2. The member list is exact. The single flat lynxplosion/ directory entry is
 # not a payload member; any other unexpected entry stays in the comparison.
 tar -tzf "$archive" | grep -vx 'lynxplosion/' | LC_ALL=C sort >"$work/archive-members"
-cat >"$work/expected-members" <<'EOF'
+{
+  cat <<'EOF'
 lynxplosion/LICENSE
 lynxplosion/SHA256SUMS
 lynxplosion/SOURCE-COMMIT
@@ -98,6 +106,16 @@ lynxplosion/lynxplosion_libretro.so
 lynxplosion/muhtari-MIT.txt
 lynxplosion/shim-cart.lnx
 EOF
+  if [ "$with_game" = true ]; then
+    cat <<'EOF'
+lynxplosion/ROCK-BLASTER-BUILD.md
+lynxplosion/cc65-zlib.txt
+lynxplosion/rock-blaster-MIT.txt
+lynxplosion/rock_blaster.lbl
+lynxplosion/rock_blaster.lnx
+EOF
+  fi
+} >"$work/expected-members"
 LC_ALL=C sort -o "$work/expected-members" "$work/expected-members"
 if ! cmp -s "$work/archive-members" "$work/expected-members"; then
   printf 'verify-deck-preview: archive members differ from the expected payload\n' >&2
@@ -178,14 +196,21 @@ case $(uname -s):$(uname -m) in
       printf 'verify-deck-preview: could not compile the smoke harness against the extracted core\n' >&2
       exit 1
     fi
-    for demo in av_probe.bll audio_probe.bll shim-cart.lnx; do
+    smoke_one() {
+      demo=$1
       if ! LD_LIBRARY_PATH="$payload${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         "$smoke" "$payload/$demo" >"$work/smoke-$demo.log" 2>&1; then
         cat "$work/smoke-$demo.log" >&2
         printf 'verify-deck-preview: extracted core failed on %s\n' "$demo" >&2
         exit 1
       fi
+    }
+    for demo in av_probe.bll audio_probe.bll shim-cart.lnx; do
+      smoke_one "$demo"
     done
+    if [ "$with_game" = true ]; then
+      smoke_one rock_blaster.lnx
+    fi
     printf 'verify-deck-preview: archive checks and extracted-core re-run passed\n'
     ;;
   *)

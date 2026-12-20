@@ -3,13 +3,16 @@
 #   tests/gates/deck_roundtrip_controls.sh REPO_ROOT WORK positive|controls
 #
 # positive: a synthetic archive with the exact payload members and a matching
-#   sidecar passes the verifier with --archive-only.
+#   sidecar passes the verifier with --archive-only, in both payload shapes:
+#   the 11 demo members and the 16 members of the opt-in game archive.
 # controls: one fault at a time is derived from that baseline and the verifier
 #   must fail at its named diagnostic: a removed member, one appended archive
 #   byte, an unexpected member, a removed SHA256SUMS line (the completeness
-#   check, because sha256sum -c alone ignores unlisted files) and a zero-length
+#   check, because sha256sum -c alone ignores unlisted files), a zero-length
 #   extracted lynxplosion_libretro.so (the no-build-tree-fallback guard, which
-#   runs on every host).
+#   runs on every host), a 16-member archive verified without --with-game, a
+#   16-member archive missing rock_blaster.lnx, and a game SHA256SUMS that
+#   omits rock_blaster.lnx.
 #
 # No network, no build and no production fault switch is used. WORK is removed
 # on success and preserved on failure.
@@ -135,13 +138,29 @@ SOURCE-COMMIT
 EOF
 }
 
+game_payload_names() {
+  cat <<'EOF'
+rock_blaster.lnx
+rock_blaster.lbl
+rock-blaster-MIT.txt
+cc65-zlib.txt
+ROCK-BLASTER-BUILD.md
+EOF
+}
+
 make_payload() {
   root=$1
+  with_game=${2:-false}
   mkdir -p "$root/lynxplosion"
-  payload_names | while IFS= read -r name; do
+  if [ "$with_game" = true ]; then
+    { payload_names; game_payload_names; } >"$work/payload-names"
+  else
+    payload_names >"$work/payload-names"
+  fi
+  while IFS= read -r name; do
     printf 'deck round-trip control fixture: %s\n' "$name" >"$root/lynxplosion/$name"
-  done
-  payload_names | make_sums "$root/lynxplosion"
+  done <"$work/payload-names"
+  make_sums "$root/lynxplosion" <"$work/payload-names"
 }
 
 make_archive() {
@@ -167,7 +186,8 @@ run_verifier() {
 expect_pass() {
   label=$1
   archive=$2
-  if ! run_verifier "$label" "$archive" --archive-only; then
+  shift 2
+  if ! run_verifier "$label" "$archive" --archive-only "$@"; then
     fail "$label" "the verifier rejected a valid archive: $(cat "$work/$label.log")"
   fi
   ok "$label"
@@ -192,9 +212,17 @@ make_payload "$baseline"
 baseline_archive=$work/lynxplosion-linux-x86_64.tar.gz
 make_archive "$baseline" "$baseline_archive"
 
+# The same payload plus the five opt-in Rock Blaster members. The archive name
+# differs only so the two baselines can sit side by side.
+baseline_game=$work/baseline-game
+make_payload "$baseline_game" true
+baseline_game_archive=$work/lynxplosion-with-game-linux-x86_64.tar.gz
+make_archive "$baseline_game" "$baseline_game_archive"
+
 if [ "$mode" = positive ]; then
   expect_pass positive "$baseline_archive"
-  printf 'deck_roundtrip_controls: the valid archive round-tripped\n'
+  expect_pass positive-with-game "$baseline_game_archive" --with-game
+  printf 'deck_roundtrip_controls: the valid archives round-tripped\n'
   rm -rf "$work"
   exit 0
 fi
@@ -241,6 +269,29 @@ payload_names | make_sums "$variant/lynxplosion"
 archive=$work/variant-empty-so.tar.gz
 make_archive "$variant" "$archive"
 expect_fail empty-so "$archive" 'extracted lynxplosion_libretro.so is missing or empty'
+
+# A 16-member archive verified without --with-game fails at the exact-member
+# assertion: the verifier must never accept the game silently.
+expect_fail game-without-flag "$baseline_game_archive" 'archive members differ' --archive-only
+
+# A 16-member archive missing rock_blaster.lnx, verified with --with-game,
+# fails at the exact-member assertion.
+variant=$work/variant-game-member
+cp -R "$baseline_game" "$variant"
+rm "$variant/lynxplosion/rock_blaster.lnx"
+archive=$work/variant-game-member.tar.gz
+make_archive "$variant" "$archive"
+expect_fail game-missing-lnx "$archive" 'archive members differ' --archive-only --with-game
+
+# A 16-member archive whose SHA256SUMS omits rock_blaster.lnx leaves every
+# listed file matching, so the failure must come from the completeness check.
+variant=$work/variant-game-sums
+cp -R "$baseline_game" "$variant"
+grep -v 'rock_blaster.lnx$' "$variant/lynxplosion/SHA256SUMS" >"$variant/lynxplosion/SHA256SUMS.new"
+mv "$variant/lynxplosion/SHA256SUMS.new" "$variant/lynxplosion/SHA256SUMS"
+archive=$work/variant-game-sums.tar.gz
+make_archive "$variant" "$archive"
+expect_fail game-completeness "$archive" 'SHA256SUMS does not list rock_blaster.lnx' --archive-only --with-game
 
 # The Deck package step must run on pull requests while the artifact upload
 # stays push-only. Read the step blocks from the workflow, not a rendered YAML.

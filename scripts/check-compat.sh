@@ -2,13 +2,19 @@
 # Compat lane: build the pinned Rock Blaster image, compile the standalone play
 # harness, and run it on both named profiles twice.
 #
-#   sh scripts/check-compat.sh [--cc65 DIR] [--work DIR] [--out DIR]
+#   sh scripts/check-compat.sh [--cc65 DIR] [--work DIR] [--out DIR] [--package]
 #
 # --cc65 defaults to build/pins/cc65 and --out to build/toolchain. --work
 # defaults to a private mktemp -d outside build/; the game pins are fetched
 # there because the lynx_games archive holds 512-byte files the repository
 # binary scan refuses in every zone. The work tree is removed on success and
 # retained on failure for diagnosis.
+#
+# --package adds the Deck package control: on Linux x86-64 it invokes the real
+# `package-deck-preview.sh --with-game`, which itself runs the extracted-core
+# verifier on the game. It requires a clean Git checkout and the built
+# build/toolchain/rock_blaster.lnx and .lbl this lane produces; on any other
+# host it prints a named Linux-only skip. The compat lane in CI has both.
 #
 # The lane proves, per profile: the shim identity, the game's own guest-symbol
 # transitions (title, start, turn, fire, thrust, score and life change), a
@@ -24,7 +30,7 @@
 set -eu
 
 usage() {
-  printf 'usage: check-compat.sh [--cc65 DIR] [--work DIR] [--out DIR]\n' >&2
+  printf 'usage: check-compat.sh [--cc65 DIR] [--work DIR] [--out DIR] [--package]\n' >&2
   exit 2
 }
 
@@ -33,6 +39,7 @@ cd "$root"
 cc65=build/pins/cc65
 work=
 out=$root/build/toolchain
+package=false
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -50,6 +57,10 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || usage
       out=$2
       shift 2
+      ;;
+    --package)
+      package=true
+      shift
       ;;
     *)
       usage
@@ -83,7 +94,7 @@ cleanup() {
       rm -rf "$work"
     else
       rm -rf "$work/game" "$work/core" "$work/lynx-play-rock-blaster" \
-        "$work/selftest.txt" "$work/evidence.txt" \
+        "$work/selftest.txt" "$work/evidence.txt" "$work/package-out" \
         "$work/lynx1-1.txt" "$work/lynx1-2.txt" \
         "$work/lynx2-1.txt" "$work/lynx2-2.txt"
     fi
@@ -196,5 +207,23 @@ done
 mkdir -p "$root/build/compat" || finding "cannot create build/compat"
 cp "$work/evidence.txt" "$root/build/compat/rock-blaster-evidence.txt" ||
   finding "cannot write the evidence file"
+
+if [ "$package" = true ]; then
+  case $(uname -s):$(uname -m) in
+    Linux:x86_64)
+      printf '== package the Deck archive with the game\n'
+      mkdir -p "$work/package-out" ||
+        finding "cannot create the package output directory"
+      sh "$root/scripts/package-deck-preview.sh" --with-game "$work/package-out" ||
+        finding "the Deck package with the game failed"
+      [ -f "$work/package-out/lynxplosion-linux-x86_64.tar.gz" ] ||
+        finding "the Deck package did not produce an archive"
+      printf 'PACKAGE-CONTROL ok\n'
+      ;;
+    *)
+      printf 'PACKAGE-CONTROL skipped (Linux x86-64 only)\n'
+      ;;
+  esac
+fi
 
 printf 'check-compat: ok (evidence at build/compat/rock-blaster-evidence.txt)\n'
