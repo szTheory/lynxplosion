@@ -56,5 +56,7 @@ catch a distinct recurring failure.
 The Deck preview package step now runs on pull requests; only the artifact
 upload stays push-only. Its added wall time has not been measured on a local
 macOS host because the package script requires Linux x86-64, so the first
-pull-request run records it. The 15-minute job timeout is unchanged until that
-measurement exists; raise it only if the measured total exceeds it.
+pull-request run records it. The check job timeout is 30 minutes after the
+919 s (15m19s) M5 Pro measurement; the added Deck package step is measured on
+the first pull-request run, and the timeout is lowered only with that
+measurement and enough headroom for slower CI runners.
