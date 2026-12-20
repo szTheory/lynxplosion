@@ -54,7 +54,7 @@ ok() {
 # that only mentions the script fails at its named message.
 check_order() {
   order_dir=$1
-  order_expected='identities public-index notices claims manifests ratchet pins cc65 probe shim-fixtures cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
+  order_expected='identities version public-index notices claims manifests ratchet pins cc65 probe shim-fixtures cpu-fixtures diagnostic-fixtures shellcheck workflow junit artifacts history'
   order_actual=$(awk '$1 == "step" { print $2 }' "$order_dir/scripts/check.sh" | tr '\n' ' ')
   order_actual=${order_actual% }
   if [ "$order_actual" != "$order_expected" ]; then
@@ -65,6 +65,7 @@ check_order() {
   # keeps the name and silently disables the gate. Require the exact command of
   # every step whose loss would otherwise pass unnoticed.
   for order_step_line in \
+    'step version run_version' \
     'step claims run_claims' \
     'step manifests run_manifests' \
     'step ratchet sh scripts/check-gate-ratchet.sh' \
@@ -80,6 +81,15 @@ check_order() {
   done
   # Strip comment lines before matching: a comment that names the script does
   # not run it.
+  order_version=$(sed -n '/^run_version() {/,/^}/p' "$order_dir/scripts/check.sh" |
+    sed '/^[[:space:]]*#/d')
+  case $order_version in
+    *scripts/check-version.sh*) ;;
+    *)
+      echo "check_controls: order: run_version does not name scripts/check-version.sh" >&2
+      return 1
+      ;;
+  esac
   order_claims=$(sed -n '/^run_claims() {/,/^}/p' "$order_dir/scripts/check.sh" |
     sed '/^[[:space:]]*#/d')
   case $order_claims in
@@ -255,6 +265,15 @@ check_order_self_test() {
   run_case change_ratchet_command "$order_case_dir" 1 '' \
     'check_controls: order: step command differs: step ratchet sh scripts/check-gate-ratchet.sh'
 
+  order_case "$selftest_source" gut_version
+  awk '
+    /^run_version\(\) \{/ { print "run_version() {"; print "  :"; print "}"; skip = 1; next }
+    skip && /^\}/ { skip = 0; next }
+    !skip { print }
+  ' "$selftest_source" >"$order_case_dir/scripts/check.sh"
+  run_case gut_version "$order_case_dir" 1 '' \
+    'check_controls: order: run_version does not name scripts/check-version.sh'
+
   order_case "$selftest_source" unchanged
   run_case unchanged "$order_case_dir" 0 'check_controls: order: ok' ''
 
@@ -318,3 +337,41 @@ if grep -q '^== step pins' "$work/out2"; then
   fail identities_tool_failure "the run went on past the failed identities step"
 fi
 ok identities_tool_failure
+
+# 3. The version gate fails closed when the committed .info and CMake disagree.
+# A copied tree is used, so the real checkout is never mutated; the unchanged
+# copy passes first, then exactly one display_version is planted.
+version_root=$work/version-root
+mkdir -p "$version_root/scripts" "$version_root/frontend/libretro"
+cp "$repo/scripts/check-version.sh" "$version_root/scripts/check-version.sh"
+cp "$repo/CMakeLists.txt" "$version_root/CMakeLists.txt"
+cp "$repo/frontend/libretro/lynxplosion_libretro.info" \
+  "$version_root/frontend/libretro/lynxplosion_libretro.info"
+version_rc=0
+sh "$version_root/scripts/check-version.sh" --root "$version_root" \
+  >"$work/version-ok.out" 2>"$work/version-ok.err" || version_rc=$?
+[ "$version_rc" -eq 0 ] ||
+  fail version_gate "the unchanged copied tree failed: $(cat "$work/version-ok.err")"
+ok version_gate.clean
+
+version_real=$(sed -n \
+  's/^display_version[[:space:]]*=[[:space:]]*"\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' \
+  "$version_root/frontend/libretro/lynxplosion_libretro.info" | head -n 1)
+[ -n "$version_real" ] || fail version_gate "the copied .info has no display_version"
+version_planted=0.0.0
+[ "$version_planted" != "$version_real" ] || version_planted=0.0.1
+sed "s/^display_version[[:space:]]*=.*/display_version = \"$version_planted\"/" \
+  "$version_root/frontend/libretro/lynxplosion_libretro.info" >"$work/version-planted.info"
+mv "$work/version-planted.info" \
+  "$version_root/frontend/libretro/lynxplosion_libretro.info"
+grep -qx "display_version = \"$version_planted\"" \
+  "$version_root/frontend/libretro/lynxplosion_libretro.info" ||
+  fail version_gate "the planted display_version did not change the file"
+version_rc=0
+sh "$version_root/scripts/check-version.sh" --root "$version_root" \
+  >"$work/version-bad.out" 2>"$work/version-bad.err" || version_rc=$?
+[ "$version_rc" -eq 1 ] ||
+  fail version_gate "expected exit 1, got $version_rc: $(cat "$work/version-bad.err")"
+grep -q 'check-version: version mismatch' "$work/version-bad.err" ||
+  fail version_gate "no version-mismatch finding in: $(cat "$work/version-bad.err")"
+ok version_gate.mismatch

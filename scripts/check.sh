@@ -66,6 +66,13 @@ identities() {
     "${ImageOS:-not-provided}" "${ImageVersion:-not-provided}"
 }
 
+# The version identity gate runs with the cheap checks: the CMake project
+# version, the committed .info display_version and the release-please manifest
+# (when present) must agree before the long build (scripts/check-version.sh).
+run_version() {
+  sh scripts/check-version.sh --root "$PWD"
+}
+
 # Claim and manifest validation run before the long build, so a stale claim or an
 # uncovered fixture fails in milliseconds (scripts/check-claims.sh,
 # scripts/check-manifests.sh).
@@ -478,6 +485,7 @@ run_junit() {
 }
 
 step identities identities
+step version run_version
 step public-index sh scripts/check-public-tree.sh --index
 step notices sh scripts/generate-notices.sh --check
 step claims run_claims
