@@ -12,18 +12,27 @@ must pass before a release, and publishing depends on them.
 | `platforms.yml` / `platform-gate` | same run | aggregate; exports a `verdict` output | One result naming the whole platform set |
 | `release.yml` / `gate` | `v*` tag push, manual dispatch | version identity against the tag, then `scripts/check.sh` on `ubuntu-24.04`; uploads the verified cc65 toolchain | The exact tagged tree passes the single gate and names its own version |
 | `release.yml` / `platforms` | same run | calls `platforms.yml` with the tag and `force: true` | Both platform jobs pass at the exact tag; the change gate is skipped |
-| `release.yml` / `package` | same run, after both gates | deterministic Deck archive, build receipt, source archive | The exact artifact the release will publish |
+| `release.yml` / `compat` | same run, after the gate | restores the gate's cc65 toolchain, runs `scripts/check-compat.sh --cc65 build/pins/cc65 --package`, uploads the two game files at the `rock-blaster` artifact root and the evidence as `rock-blaster-evidence` | The pinned game builds and plays at the exact tag and the real `--with-game` packager passes |
+| `release.yml` / `package` | same run, after both gates and compat | downloads the game files into `build/toolchain`, the evidence into `build/compat`, then the deterministic Deck archive with `--with-game`, build receipt and source archive | The exact artifact the release will publish, with the game in it |
 | `release.yml` / `publish` | same run, after packaging | `contents: write`; re-downloads and verifies every asset, attaches to a draft, then undrafts | The published bytes are the gate's bytes |
+| `compat.yml` / `compat` | weekly schedule, manual dispatch | `scripts/check.sh`, then `scripts/check-compat.sh --package` on `ubuntu-24.04`; uploads the game files and the compat evidence | The pinned game builds, plays on both profiles and packages with `--with-game`, while the pull-request gate stays game-free |
 | release preflight | local rehearsal | `sh scripts/check-platform-gate.sh [COMMIT]` | That commit has a green `platforms.yml` run with both platform jobs |
 
 ## Release lane
 
 `release.yml` runs only on a `v*` tag push or an explicit dispatch; it never
 runs on a pull request. Its order is gate (version identity plus
-`scripts/check.sh`) -> platform gate (both platforms at the tag) -> package
-(deterministic Deck archive plus source archive) -> publish (draft, re-download
-and verify, then undraft). The `package` job consumes the platform gate's
-`verdict` output and refuses anything but `passed`. See [Releases](release.md).
+`scripts/check.sh`) -> platform gate (both platforms at the tag) -> compat (the
+pinned game build, play harness and `--with-game` package control) -> package
+(deterministic Deck archive with the game plus source archive) -> publish
+(draft, re-download and verify, then undraft). The `package` job consumes the
+platform gate's `verdict` output and refuses anything but `passed`, and it
+downloads the compat job's game files into `build/toolchain` so they resolve at
+the exact path the packager reads. See [Releases](release.md).
+
+The scheduled `compat.yml` lane runs the same game path weekly and on dispatch.
+Neither the pull-request gate nor the source archive carries the game; the built
+`.lnx` is an opt-in release payload only.
 
 ## Windows scope
 

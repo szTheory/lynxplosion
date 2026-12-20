@@ -12,7 +12,9 @@
 #   extracted lynxplosion_libretro.so (the no-build-tree-fallback guard, which
 #   runs on every host), a 16-member archive verified without --with-game, a
 #   16-member archive missing rock_blaster.lnx, and a game SHA256SUMS that
-#   omits rock_blaster.lnx.
+#   omits rock_blaster.lnx. controls mode also proves the release workflow's
+#   compat upload and package download resolve each game leaf to exactly
+#   build/toolchain/rock_blaster.lnx and .lbl.
 #
 # No network, no build and no production fault switch is used. WORK is removed
 # on success and preserved on failure.
@@ -323,6 +325,87 @@ check_workflow() {
 }
 
 check_workflow
+
+# The release workflow must hand the game from the compat job to the package
+# job through the artifact-root layout the packager reads: both uploaded leaves
+# under build/toolchain resolve through the package download path to exactly
+# build/toolchain/rock_blaster.lnx and .lbl, never a nested toolchain/toolchain.
+check_release_workflow() {
+  workflow=$project/.github/workflows/release.yml
+  [ -f "$workflow" ] || fail release-workflow-layout "the release workflow is missing: $workflow"
+
+  step_block() {
+    awk -v name="$1" '
+      index($0, "      - name: " name) == 1 { inblock = 1; next }
+      inblock && /^      - / { exit }
+      inblock { print }
+    ' "$workflow"
+  }
+
+  game_upload=$(step_block 'Upload the game files for packaging')
+  [ -n "$game_upload" ] || fail release-workflow-layout "the compat game upload step is missing"
+  case $game_upload in
+    *"name: rock-blaster"*) ;;
+    *) fail release-workflow-layout "the compat game upload does not name rock-blaster" ;;
+  esac
+  game_upload_paths=$(printf '%s\n' "$game_upload" |
+    sed -n 's/^ *\(build\/toolchain\/[^[:space:]]*\)$/\1/p')
+  expected_paths=$(printf '%s\n%s\n' \
+    build/toolchain/rock_blaster.lnx build/toolchain/rock_blaster.lbl)
+  [ "$game_upload_paths" = "$expected_paths" ] ||
+    fail release-workflow-layout "the compat game upload paths are not exactly the two build/toolchain game files"
+
+  game_download=$(step_block 'Download the game files')
+  [ -n "$game_download" ] || fail release-workflow-layout "the package game download step is missing"
+  case $game_download in
+    *"name: rock-blaster"*) ;;
+    *) fail release-workflow-layout "the package game download does not name rock-blaster" ;;
+  esac
+  game_download_path=$(printf '%s\n' "$game_download" |
+    sed -n 's/^ *path: *\([^[:space:]].*[^[:space:]]\) *$/\1/p' | head -n 1)
+  [ "$game_download_path" = build/toolchain ] ||
+    fail release-workflow-layout "the package game download path is '$game_download_path', not build/toolchain"
+  for leaf in rock_blaster.lnx rock_blaster.lbl; do
+    resolved="$game_download_path/$leaf"
+    [ "$resolved" = "build/toolchain/$leaf" ] ||
+      fail release-workflow-layout "the game download resolves $leaf to $resolved, not build/toolchain/$leaf"
+  done
+
+  evidence_upload=$(step_block 'Upload the compat evidence')
+  [ -n "$evidence_upload" ] || fail release-workflow-layout "the compat evidence upload step is missing"
+  case $evidence_upload in
+    *"name: rock-blaster-evidence"*) ;;
+    *) fail release-workflow-layout "the compat evidence upload does not name rock-blaster-evidence" ;;
+  esac
+  evidence_upload_path=$(printf '%s\n' "$evidence_upload" |
+    sed -n 's/^ *path: *\([^[:space:]].*[^[:space:]]\) *$/\1/p' | head -n 1)
+  [ "$evidence_upload_path" = build/compat/rock-blaster-evidence.txt ] ||
+    fail release-workflow-layout "the compat evidence upload path is '$evidence_upload_path'"
+
+  evidence_download=$(step_block 'Download the compat evidence')
+  [ -n "$evidence_download" ] || fail release-workflow-layout "the package evidence download step is missing"
+  evidence_download_path=$(printf '%s\n' "$evidence_download" |
+    sed -n 's/^ *path: *\([^[:space:]].*[^[:space:]]\) *$/\1/p' | head -n 1)
+  [ "$evidence_download_path" = build/compat ] ||
+    fail release-workflow-layout "the package evidence download path is '$evidence_download_path'"
+
+  package_job=$(awk '
+    /^  package:$/ { inblock = 1; next }
+    inblock && /^  [A-Za-z0-9_-]+:$/ { exit }
+    inblock { print }
+  ' "$workflow")
+  [ -n "$package_job" ] || fail release-workflow-layout "the package job is missing"
+  needs=$(printf '%s\n' "$package_job" |
+    sed -n 's/^ *needs: *\(.*\)$/\1/p' | head -n 1)
+  case $needs in
+    *compat*) ;;
+    *) fail release-workflow-layout "the package job does not depend on compat" ;;
+  esac
+
+  ok release-workflow-layout
+}
+
+check_release_workflow
 
 printf 'deck_roundtrip_controls: all planted controls failed at their named assertions\n'
 rm -rf "$work"

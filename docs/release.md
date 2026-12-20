@@ -16,7 +16,8 @@ request.
 local rehearsal -> pull request with check green -> merge -> tag vX.Y.Z
   -> release.yml
        gate      exact tag: version identity + scripts/check.sh + platform gate
-       package   deterministic Deck archive + source archive
+       compat    pinned game build, play harness and --with-game package control
+       package   deterministic Deck archive with the game + source archive
        publish   draft -> re-download and verify the exact bytes -> publish
 ```
 
@@ -139,13 +140,14 @@ draft. A tag push always publishes after verification.
 |---|---|---|
 | `gate` | checkout the tag; `scripts/check-version.sh` with the tag in the environment; `scripts/check.sh`; upload the verified cc65 toolchain | The exact tagged tree passes the single gate and names its own version |
 | `platforms` | calls `platforms.yml` with the tag and `force: true` | macOS and Windows pass at the exact tag; a skipped job is not proof |
-| `package` | restores the gate's cc65 toolchain; `package-deck-preview.sh`; `release-dry-run.sh --offline`; uploads both | The deterministic Deck archive, its receipt and the source archive |
-| `publish` | `contents: write`; downloads both artifacts; verifies `SHA256SUMS`, the sidecar, the receipt, the extracted payload and the source archive; creates or updates a draft; compares an existing asset byte for byte; undrafts unless `dry_run` | The bytes attached to the release are the bytes the gate produced |
+| `compat` | restores the gate's cc65 toolchain; `check-compat.sh --cc65 build/pins/cc65 --package`; uploads the two game files at the `rock-blaster` artifact root and the evidence as `rock-blaster-evidence` | The pinned game builds, plays on both profiles and the real `--with-game` packager passes at the exact tag |
+| `package` | restores the gate's cc65 toolchain; downloads the game files into `build/toolchain` and the evidence into `build/compat`; `package-deck-preview.sh --with-game`; `release-dry-run.sh --offline`; uploads both | The deterministic Deck archive with the game, its receipt and the game-free source archive |
+| `publish` | `contents: write`; downloads both artifacts; verifies `SHA256SUMS`, the sidecar, the receipt, the extracted payload with `--with-game` and the source archive; creates or updates a draft; compares an existing asset byte for byte; undrafts unless `dry_run` | The bytes attached to the release are the bytes the gate produced |
 
 The `package` job consumes the `verdict` output of the platform gate and
-refuses anything but `passed`. The publish job refuses to modify an already
-published release, so a retry either updates the same draft with byte-identical
-assets or fails visibly.
+refuses anything but `passed`, and it depends on `compat`. The publish job
+refuses to modify an already published release, so a retry either updates the
+same draft with byte-identical assets or fails visibly.
 
 ## Deterministic package and receipt
 
@@ -170,6 +172,14 @@ inner `SHA256SUMS` keep their existing meaning. The package script refuses a
 receipt whose `archive_sha256` does not match the archive it just wrote, and the
 publish job re-checks the receipt against the downloaded sidecar, source commit
 and release version.
+
+`--with-game` is opt-in. It verifies the fixture manifest's game size and
+SHA-256 values, then adds `rock_blaster.lnx`, `rock_blaster.lbl`,
+`rock-blaster-MIT.txt`, `cc65-zlib.txt` and `ROCK-BLASTER-BUILD.md` to the
+payload and its inner `SHA256SUMS`; the verifier expects the 16 members and runs
+the extracted `.so` on `rock_blaster.lnx`. The built `.lnx` is never committed,
+so the source archive stays game-free: `release-dry-run.sh` archives only
+`git archive` members, and no `build/` path can enter it.
 
 `docs/release-notes/vX.Y.Z.md` carries a `{{SOURCE_COMMIT}}` placeholder. The
 publish job replaces it with the full tagged commit before creating the draft,
