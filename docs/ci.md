@@ -50,6 +50,15 @@ The repository ruleset `main CI - owner checked-main workflow` requires one
 status check on `main`: the `check` context from GitHub Actions, with strict
 up-to-date enforcement. Keep it that way.
 
+### shellcheck version skew
+
+`ubuntu-24.04` ships shellcheck 0.9.0; a Homebrew host may carry 0.11.0. They
+disagree on some info-level checks (0.9.0 flagged `SC2015` on seven control
+scripts the local 0.11.0 accepted). When the local gate passes but CI fails at
+`step shellcheck`, read the CI version from the step's `shellcheck: version:`
+line and run that version locally before changing the code. The gate prints the
+version it used on every run for exactly this reason.
+
 - Do **not** require `macos`, `windows` or `platform-gate`. They do not run on
   pull requests, so a required context naming them would block every PR.
 - Keep the Linux job's name `check`. If it is ever renamed or split, change the
