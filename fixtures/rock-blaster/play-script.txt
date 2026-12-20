@@ -1,0 +1,24 @@
+# LYNX-PLAY 1
+# frame mask (logical LYNX_INPUT_* bits: LEFT=0x004, A=0x010, B=0x020)
+# The title screen accepts input only after its opening delay, so the start
+# press is held from frame 150. Each hold spans several game loops so the
+# game's input sampling sees the level.
+150 0x010
+190 0x000
+# Turn left.
+200 0x004
+260 0x000
+270 0x004
+330 0x000
+# Fire while turning.
+340 0x010
+420 0x000
+# B thrusts (bounded hold), then release.
+430 0x020
+470 0x000
+# Fire again.
+480 0x010
+560 0x000
+# Hold released to frame 2000: the ship drifts until a rock hits it, so the
+# run ends with a lower life count, then respawns in the playing state.
+2000 0x000
