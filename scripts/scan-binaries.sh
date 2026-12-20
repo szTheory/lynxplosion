@@ -26,6 +26,11 @@
 #      inside the CMake binary dir, outside its scratch/ subtree. The same
 #      magic in the source tree, in build/pins/, in scratch/ or in any other
 #      build path fails, whether or not the file is manifested.
+# In --source mode a regular file whose basename ends in .lnx (any case) is a
+# finding ("game image in the source tree") checked before the size, text and
+# manifest rules, so a committed game image fails even when its SHA-256 is a
+# manifest `sha256` value. The name rule is source-zone only: the artifact scan
+# still accepts build/toolchain/*.lnx.
 # A non-text file of exactly 512 bytes fails in every zone with no exemption
 # (a Lynx boot ROM, and so any firmware-like image, has that size).
 # A text file can carry an image too, and lynx-run reads content given as hex
@@ -226,6 +231,17 @@ check_plain() {
   cp_zone=$2
   if [ -L "$cp_path" ] || [ ! -f "$cp_path" ]; then
     return 0
+  fi
+  # A game image committed under any .lnx name fails in the source zone before
+  # the size, text and manifest rules, so a manifested image cannot slip through.
+  if [ "$cp_zone" = source ]; then
+    cp_base=$(printf '%s\n' "${cp_path##*/}" | tr '[:upper:]' '[:lower:]')
+    case $cp_base in
+      *.lnx)
+        found 'game image in the source tree' "$1"
+        return 0
+        ;;
+    esac
   fi
   cp_size=$(wc -c <"$cp_path" | tr -d ' ')
   nfiles=$((nfiles + 1))

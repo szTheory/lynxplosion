@@ -177,6 +177,16 @@ rm -f "$iso/tool.dat"
 accept source_magic_removed scan_src
 ok source_elf_and_macho
 
+# A committed game image is rejected by name in the source zone even when its
+# SHA-256 is a manifest value: the hash exemption cannot carry the
+# no-committed-image policy by itself.
+printf 'text image\n' >"$iso/game.lnx"
+printf 'sha256 = %s\n' "$(sha_of "$iso/game.lnx")" >"$iso/fixtures/manifests/game.manifest"
+reject source_game_image scan_src 'scan-binaries: game image in the source tree: '
+rm -f "$iso/game.lnx" "$iso/fixtures/manifests/game.manifest"
+accept source_game_image_removed scan_src
+ok source_game_image_rejected_by_name
+
 # Valid UTF-8 with non-ASCII characters is text, not a binary.
 printf 'caf\303\251 \342\200\224 \342\234\223 \316\273\n' >"$iso/utf8.txt"
 accept source_utf8_text scan_src
