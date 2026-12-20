@@ -119,8 +119,9 @@ game seeds its RNG from `frame_count` at the A press, so the frame-indexed
 script repeats.
 
 The play-script parser is bounded and strict: it refuses a mask above `0x1ff`,
-a duplicate or non-increasing frame, a frame above `1,000,000` (so one accepted
-script cannot run for hours), more than 4,096 records, a missing
+a duplicate or non-increasing frame, a frame above `20,000` (about 200 s at the
+measured ~9.9 ms per emulated frame, inside the compat job's 30-minute budget),
+more than 4,096 records, a missing
 `# LYNX-PLAY 1` header, a final record without a terminating LF and trailing
 bytes, each by name and before a machine is created or a mask is applied.
 

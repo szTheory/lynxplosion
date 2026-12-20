@@ -37,9 +37,11 @@
 #define MAX_LBL_BYTES (1u << 20)
 #define MAX_SCRIPT_BYTES (64u << 10)
 #define MAX_SCRIPT_RECORDS 4096u
-/* The run length is derived from the last frame plus FRAME_TAIL, so a frame
-   magnitude bound keeps one accepted script from running for hours. */
-#define MAX_SCRIPT_FRAME 1000000u
+/* The run length is derived from the last frame plus FRAME_TAIL. A frame
+   magnitude bound keeps one accepted script inside the compat job budget:
+   the measured rate is ~9.9 ms per emulated frame, so 20,000 frames is about
+   200 s against a 30-minute job timeout. */
+#define MAX_SCRIPT_FRAME 20000u
 #define FRAME_BUDGET 266667u
 #define FRAME_TAIL 60u
 #define PCM_CAPACITY 8192u
@@ -453,7 +455,7 @@ static int run_self_test(void)
         const char *name;
         script_error want;
         const char *text;
-    } cases[8];
+    } cases[10];
     size_t i;
 
     cases[0].name = "mask";
@@ -479,6 +481,13 @@ static int run_self_test(void)
     cases[6].name = "frame-billions";
     cases[6].want = SCRIPT_ERR_FRAME_RANGE;
     cases[6].text = "# LYNX-PLAY 1\n2000000000 0x000\n";
+    /* The cap itself is accepted; one frame past it is refused. */
+    cases[8].name = "frame-at-cap";
+    cases[8].want = SCRIPT_OK;
+    cases[8].text = "# LYNX-PLAY 1\n20000 0x000\n";
+    cases[9].name = "frame-over-cap";
+    cases[9].want = SCRIPT_ERR_FRAME_RANGE;
+    cases[9].text = "# LYNX-PLAY 1\n20001 0x000\n";
 
     /* The 4097-record case is built here rather than embedded as a literal. */
     {
@@ -500,7 +509,7 @@ static int run_self_test(void)
         cases[7].text = big;
     }
 
-    for (i = 0; i < 8u; i++) {
+    for (i = 0; i < 10u; i++) {
         play_script script;
         script_error got = parse_script(cases[i].text, strlen(cases[i].text), &script);
         if (got != cases[i].want) {

@@ -133,8 +133,8 @@ printf '== parser controls\n'
 cat "$work/selftest.txt"
 control_count=$(grep -c '^PARSER-CONTROL .* ok$' "$work/selftest.txt") ||
   control_count=0
-[ "$control_count" -eq 8 ] ||
-  finding "the parser self-test printed $control_count of 8 control lines"
+[ "$control_count" -eq 10 ] ||
+  finding "the parser self-test printed $control_count of 10 control lines"
 
 : >"$work/evidence.txt"
 {
