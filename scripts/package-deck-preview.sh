@@ -55,9 +55,47 @@ cp "$work/build/lynxplosion_libretro.so" "$payload/"
 cp frontend/libretro/lynxplosion_libretro.info LICENSE docs/deck-preview.md "$payload/"
 cp docs/licenses/muhtari-MIT.txt "$payload/"
 sed -n '12,27s/^ \* \{0,1\}//p' third_party/libretro/libretro.h > "$payload/libretro-MIT.txt"
-git rev-parse HEAD > "$payload/SOURCE-COMMIT"
+source_sha=$(git rev-parse HEAD)
+printf '%s\n' "$source_sha" > "$payload/SOURCE-COMMIT"
 (cd "$payload" && sha256sum lynxplosion_libretro.so lynxplosion_libretro.info av_probe.bll audio_probe.bll shim-cart.lnx LICENSE deck-preview.md muhtari-MIT.txt libretro-MIT.txt SOURCE-COMMIT > SHA256SUMS)
+
+# The archive is deterministic: the commit time, sorted member names and numeric
+# ownership make the same tagged tree produce the same bytes. gzip -n keeps the
+# member name and mtime out of the compressed stream.
 archive=lynxplosion-linux-x86_64.tar.gz
-tar -C "$work" -czf "$out/$archive" lynxplosion
-(cd "$out" && sha256sum "$archive" > "$archive.sha256")
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+export SOURCE_DATE_EPOCH
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+  -C "$work" -cf "$work/package.tar" lynxplosion
+gzip -n <"$work/package.tar" >"$out/$archive"
+rm -f "$work/package.tar"
+(cd "$out" && sha256sum "$archive" >"$archive.sha256")
+archive_sha=$(awk '{print $1}' "$out/$archive.sha256")
+
+# The build receipt is a release sidecar, not an archive member: a file cannot
+# carry the SHA-256 of the archive that contains it. It binds the source commit,
+# the agreed version, the archive digest and the exact sorted member list.
+version=$(sed -n \
+  's/^project([^)]*[[:space:]]VERSION[[:space:]]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' \
+  CMakeLists.txt | head -n 1)
+info_display_version=$(sed -n \
+  's/^display_version[[:space:]]*=[[:space:]]*"\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' \
+  frontend/libretro/lynxplosion_libretro.info | head -n 1)
+if [ -z "$version" ] || [ "$version" != "$info_display_version" ]; then
+  printf 'Deck packaging requires one agreed version (CMake %s, .info %s)\n' \
+    "${version:-missing}" "${info_display_version:-missing}" >&2
+  exit 1
+fi
+payload_json=$(tar -tzf "$out/$archive" | grep -v '/$' | LC_ALL=C sort |
+  awk 'BEGIN { first = 1 } { printf "%s\"%s\"", first ? "" : ",", $0; first = 0 }')
+printf '{"schema":1,"source_sha":"%s","version":"%s","archive_sha256":"%s","info_display_version":"%s","payload":[%s]}\n' \
+  "$source_sha" "$version" "$archive_sha" "$info_display_version" "$payload_json" \
+  >"$out/build-receipt.json"
+(cd "$out" && sha256sum "$archive" build-receipt.json > SHA256SUMS)
+receipt_sha=$(sed -n 's/.*"archive_sha256":"\([0-9a-f]\{64\}\)".*/\1/p' \
+  "$out/build-receipt.json")
+if [ "$receipt_sha" != "$archive_sha" ]; then
+  printf 'build-receipt.json does not bind the archive it ships with\n' >&2
+  exit 1
+fi
 sh scripts/verify-deck-preview.sh "$out/$archive"
