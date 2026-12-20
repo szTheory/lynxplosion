@@ -46,10 +46,9 @@ jobs:
           fetch-depth: 0
           submodules: false
       - name: Require the version identity to match the tag
-        env:
-          GITHUB_REF_TYPE: tag
-          GITHUB_REF_NAME: ${{ env.TAG }}
-        run: sh scripts/check-version.sh
+        # The inline assignment overrides the runner's branch defaults for this
+        # one process; the gate must see the tag it is publishing.
+        run: GITHUB_REF_TYPE=tag GITHUB_REF_NAME="$TAG" sh scripts/check-version.sh
       - name: Run the single gate on the tagged commit
         run: sh scripts/check.sh
       # The package job runs on a fresh runner and needs the pinned cc65 that
