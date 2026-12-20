@@ -146,6 +146,22 @@ static const char *startup_tier_name(uint32_t tier)
     }
 }
 
+/* The loaders own every header, page, size, EEPROM and vector check. This
+   coarse precheck only refuses a size no loader can accept before the adapter
+   copies the bytes: lynx_load_bll accepts at most UINT16_MAX bytes and
+   lynx_load_lnx at most a 64-byte header plus the 512 KiB cart image. */
+static bool content_size_plausible(const uint8_t *bytes, size_t len)
+{
+    if (len > 64u + 524288u) {
+        return false;
+    }
+    if (len >= 10u && bytes[0] == 0x80u && bytes[1] == 0x08u &&
+        memcmp(bytes + 6u, "BS93", 4u) == 0) {
+        return len <= UINT16_MAX;
+    }
+    return true;
+}
+
 /* A bounded lowercase [a-z0-9] hint. The raw path is never copied or used as
    a format string. */
 static void extension_hint(const char *path, char out[9])
@@ -224,6 +240,7 @@ bool retro_load_game(const struct retro_game_info *game)
 {
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
     if (!game || !game->data || !game->size ||
+        !content_size_plausible((const uint8_t *)game->data, game->size) ||
         !environment || !environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
         return false;
     }
