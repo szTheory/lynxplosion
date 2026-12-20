@@ -243,8 +243,8 @@ static void eeprom_decode_command(lynx__eeprom_state *e, uint64_t tick)
 {
     const uint8_t addr_bits = lynx__eeprom_addr_bits(e->config);
     const uint32_t command_len = 1u + 2u + (uint32_t)addr_bits;
-    const uint8_t start = (uint8_t)((e->shift >> (command_len - 1u)) & 1u);
-    const uint8_t opcode = (uint8_t)((e->shift >> addr_bits) & 0x03u);
+    const uint8_t start = (uint8_t)(((uint32_t)e->shift >> (command_len - 1u)) & 1u);
+    const uint8_t opcode = (uint8_t)(((uint32_t)e->shift >> addr_bits) & 0x03u);
     const uint16_t address =
         (uint16_t)(e->shift & (uint16_t)((1u << addr_bits) - 1u));
 

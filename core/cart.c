@@ -462,8 +462,8 @@ bool lynx__cart_overlay_available(const struct lynx_machine *m, uint16_t addr)
     if (m == NULL || m->cart.present == 0u) {
         return false;
     }
-    return (addr >= 0xFE00u && addr <= 0xFFF7u) ||
-           (addr >= 0xFFFAu && addr <= 0xFFFFu);
+    /* addr is a uint16_t, so the vector window's upper bound is implicit. */
+    return (addr >= 0xFE00u && addr <= 0xFFF7u) || addr >= 0xFFFAu;
 }
 
 bool lynx__cart_overlay_peek(const struct lynx_machine *m, uint16_t addr,
