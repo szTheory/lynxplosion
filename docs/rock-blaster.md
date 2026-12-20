@@ -132,3 +132,77 @@ observation on the named profiles, not a hardware-accuracy claim.
 The built `rock_blaster.lnx` is never committed to Git or added to the source
 archive. It is produced locally, recorded by hash in the fixture manifest, and
 shipped only as a release artifact alongside this note and the MIT notice.
+
+## Closing evidence
+
+The phase closes on the full local gate and the compat lane. Both commands were
+run from a clean checkout:
+
+```sh
+sh scripts/check.sh
+sh scripts/check-compat.sh --cc65 build/pins/cc65
+```
+
+The full gate exited 0 with `check: total 641s`. Every step passed:
+
+| step | seconds |
+|---|---:|
+| identities | 0 |
+| version | 0 |
+| public-index | 0 |
+| notices | 0 |
+| claims | 0 |
+| manifests | 1 |
+| ratchet | 0 |
+| pins | 0 |
+| cc65 | 0 |
+| probe | 0 |
+| shim-fixtures | 1 |
+| cpu-fixtures | 0 |
+| diagnostic-fixtures | 0 |
+| shellcheck | 4 |
+| workflow | 433 |
+| junit | 0 |
+| artifacts | 33 |
+| history | 169 |
+
+The `workflow` step is the CMake configure, build and full test run. The
+`cc65` and `pins` steps were cached from an earlier gate and report their
+cached identities.
+
+The compat lane exited 0 and printed `check-compat: ok (evidence at
+build/compat/rock-blaster-evidence.txt)`. Its identity line is unchanged:
+
+```text
+IDENTITY profile=lynx1 content_format=lnx startup_tier=shim entry_addr=0xfe00 object_len=24801 content_sha256=8a5357efc66bddf12f558145516341b77f69e95e8c9fd25c517f42b84281b541
+```
+
+The run ends with score 70 and lives 2 after a rock hit on both profiles:
+
+```text
+PLAY-EVIDENCE frame=417 gs_state=1 gs_score=70 gs_lives=3 ship_angle=12
+PLAY-EVIDENCE frame=1789 gs_state=2 gs_score=70 gs_lives=2 ship_angle=12
+PLAY-EVIDENCE frame=1989 gs_state=1 gs_score=70 gs_lives=2 ship_angle=12
+```
+
+Both Mikey channel pairs are non-silent, and both profiles' two runs agree on
+the evidence line set and the diagnostics:
+
+```text
+AUDIO-PAIR 0/1 events=15514 nonzero=15483 rms=59.829128
+AUDIO-PAIR 2/3 events=30506 nonzero=30484 rms=20.870400
+FRAME-SHA256 380e0895eab9f37b46b97a0fe6d223b831c716759695624cc3bb5894deea8966
+PCM-SHA256 e6e775857234a9ddb73aa080195d174b175eb14533aa3d150cecefa819bccb0b
+PLAY-SEQUENCE-SHA256 1d65c076000cc0dc310438b939a1c4485a98987036149ea1f3f5394bf66b038d
+```
+
+The release CI verifies the shipped archive with the game member set:
+
+```sh
+sh scripts/verify-deck-preview.sh --with-game lynxplosion-linux-x86_64.tar.gz
+```
+
+That extracted-core re-run is Linux x86-64 only. It is owned by the release
+`publish` job and the scheduled compat lane; on a macOS development host it is
+pending there, not a local pass.
+
