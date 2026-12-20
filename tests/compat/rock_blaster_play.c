@@ -17,9 +17,9 @@
    The play script format is bounded: the first line is exactly
    "# LYNX-PLAY 1", '#' lines are comments, and every other line is
    "<decimal frame> <0x hex mask>" with a mask in 0x000..0x1ff, strictly
-   increasing frames, at most 4096 records, a terminating LF and no trailing
-   bytes. Any malformed script is refused by name before a machine is created
-   or a mask is applied.
+   increasing frames no larger than MAX_SCRIPT_FRAME, at most 4096 records, a
+   terminating LF and no trailing bytes. Any malformed script is refused by
+   name before a machine is created or a mask is applied.
 
    Exit status: 0 on success, 1 on a finding, 2 on misuse. */
 #define _POSIX_C_SOURCE 200809L
@@ -37,6 +37,9 @@
 #define MAX_LBL_BYTES (1u << 20)
 #define MAX_SCRIPT_BYTES (64u << 10)
 #define MAX_SCRIPT_RECORDS 4096u
+/* The run length is derived from the last frame plus FRAME_TAIL, so a frame
+   magnitude bound keeps one accepted script from running for hours. */
+#define MAX_SCRIPT_FRAME 1000000u
 #define FRAME_BUDGET 266667u
 #define FRAME_TAIL 60u
 #define PCM_CAPACITY 8192u
@@ -62,6 +65,7 @@ typedef enum script_error {
     SCRIPT_ERR_HEADER,
     SCRIPT_ERR_MASK,
     SCRIPT_ERR_FRAME,
+    SCRIPT_ERR_FRAME_RANGE,
     SCRIPT_ERR_RECORDS,
     SCRIPT_ERR_FINAL_LF,
     SCRIPT_ERR_TRAILING,
@@ -77,6 +81,7 @@ static const char *script_error_name(script_error err)
     case SCRIPT_ERR_HEADER: return "missing-header";
     case SCRIPT_ERR_MASK: return "mask-out-of-range";
     case SCRIPT_ERR_FRAME: return "frame-not-increasing";
+    case SCRIPT_ERR_FRAME_RANGE: return "frame-out-of-range";
     case SCRIPT_ERR_RECORDS: return "too-many-records";
     case SCRIPT_ERR_FINAL_LF: return "missing-final-lf";
     case SCRIPT_ERR_TRAILING: return "trailing-bytes";
@@ -171,6 +176,9 @@ static script_error parse_script(const char *buf, size_t len, play_script *out)
             }
             if (digits == 0u || frame < 1u || frame <= (uint64_t)previous) {
                 return SCRIPT_ERR_FRAME;
+            }
+            if (frame > (uint64_t)MAX_SCRIPT_FRAME) {
+                return SCRIPT_ERR_FRAME_RANGE;
             }
             if (cursor >= line_len || (line[cursor] != ' ' && line[cursor] != '\t')) {
                 return SCRIPT_ERR_FORMAT;
@@ -440,11 +448,12 @@ static void fail(const char *reason)
 
 static int run_self_test(void)
 {
+    static char big[MAX_SCRIPT_BYTES + 1u];
     struct {
         const char *name;
         script_error want;
         const char *text;
-    } cases[6];
+    } cases[8];
     size_t i;
 
     cases[0].name = "mask";
@@ -462,10 +471,17 @@ static int run_self_test(void)
     cases[4].name = "trailing-bytes";
     cases[4].want = SCRIPT_ERR_TRAILING;
     cases[4].text = "# LYNX-PLAY 1\n50 0x010\n\n";
+    /* A last frame near UINT32_MAX would wrap the run-length loop; a frame in
+       the billions would run for hours. Both are refused at parse time. */
+    cases[5].name = "frame-wrap";
+    cases[5].want = SCRIPT_ERR_FRAME_RANGE;
+    cases[5].text = "# LYNX-PLAY 1\n4294967295 0x000\n";
+    cases[6].name = "frame-billions";
+    cases[6].want = SCRIPT_ERR_FRAME_RANGE;
+    cases[6].text = "# LYNX-PLAY 1\n2000000000 0x000\n";
 
     /* The 4097-record case is built here rather than embedded as a literal. */
     {
-        static char big[MAX_SCRIPT_BYTES + 1u];
         size_t used = 0;
         size_t frame;
         const char *header = "# LYNX-PLAY 1\n";
@@ -479,16 +495,12 @@ static int run_self_test(void)
             }
             used += (size_t)wrote;
         }
-        cases[2].name = "record-count";
-        cases[2].want = SCRIPT_ERR_RECORDS;
-        cases[2].text = big;
-        /* Move the header case after the built one. */
-        cases[5].name = "header";
-        cases[5].want = SCRIPT_ERR_HEADER;
-        cases[5].text = "# WRONG 1\n50 0x010\n";
+        cases[7].name = "record-count";
+        cases[7].want = SCRIPT_ERR_RECORDS;
+        cases[7].text = big;
     }
 
-    for (i = 0; i < 6u; i++) {
+    for (i = 0; i < 8u; i++) {
         play_script script;
         script_error got = parse_script(cases[i].text, strlen(cases[i].text), &script);
         if (got != cases[i].want) {
@@ -565,9 +577,9 @@ int main(int argc, char **argv)
     double pair_sumsq[2] = {0.0, 0.0};
     uint32_t script_index = 0;
     uint32_t mask = 0;
-    uint32_t calls;
+    uint64_t calls;
     uint32_t thrust_last_frame = 0;
-    uint32_t call;
+    uint64_t call;
     int saw_title = 0;
     int saw_playing = 0;
     int saw_left_decrease = 0;
@@ -705,7 +717,7 @@ int main(int argc, char **argv)
     lynx__sha256_init(&pcm_hash);
     lynx__sha256_init(&sequence_hash);
 
-    calls = script.records[script.count - 1u].frame + FRAME_TAIL;
+    calls = (uint64_t)script.records[script.count - 1u].frame + FRAME_TAIL;
     if (calls < 200u) {
         calls = 200u;
     }
@@ -719,7 +731,7 @@ int main(int argc, char **argv)
                script.records[script_index].frame == call) {
             mask = script.records[script_index].mask;
             if ((mask & LYNX_INPUT_B) != 0u) {
-                thrust_last_frame = call;
+                thrust_last_frame = (uint32_t)call;
             }
             script_index++;
         }
