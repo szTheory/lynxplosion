@@ -67,6 +67,11 @@ jobs:
 
   platforms:
     name: Platform gate at the tag
+    # platforms.yml reads recent workflow runs for its change gate, so the
+    # caller must grant `actions: read`; the workflow default is `none`.
+    permissions:
+      contents: read
+      actions: read
     # A called workflow's jobs carry their own bounded timeouts; a job that
     # calls a reusable workflow cannot also set timeout-minutes.
     uses: ./.github/workflows/platforms.yml
