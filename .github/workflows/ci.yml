@@ -16,7 +16,9 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # provisional
+    # Phase 17 measured the full gate at 919 s (15m19s) on an M5 Pro host.
+    # 30 minutes keeps headroom for slower CI runners without hiding a hang.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
