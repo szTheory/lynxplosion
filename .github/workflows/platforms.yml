@@ -39,7 +39,7 @@ on:
     outputs:
       verdict:
         description: passed when both platform jobs succeeded, unchanged when the change gate skipped them
-        value: ${{ jobs.platform-gate.outputs.verdict }}
+        value: ${{ jobs['platform-gate'].outputs.verdict }}
 
 permissions:
   contents: read
