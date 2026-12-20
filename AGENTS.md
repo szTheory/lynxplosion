@@ -40,6 +40,13 @@ requirements. The name is not trademark clearance.
   adversarial pass, and stop when more research no longer changes the
   recommendation or evidence plan. Produce one synthesized recommendation and
   keep a rolling roadmap.
+- At every new milestone, refresh the rolling roadmap before scoping:
+  immediate, near, mid and long-term goals plus milestone plans, recorded in
+  `.planning/ROLLING-ROADMAP.md`. Then pick the highest-leverage next
+  milestone. Do this upstream due diligence yourself — fan out subagents,
+  prefer primary sources, run an adversarial pass, and synthesize one coherent
+  recommendation to follow — so downstream phase work stays directionally
+  correct without the owner re-prompting.
 - Keep owner decisions, measured results, source observations, reports,
   inference, recommendations and unknowns distinct. Handoff research is dated;
   independently recheck mutable details and project stops.
@@ -105,6 +112,30 @@ requirements. The name is not trademark clearance.
   its contents, rights, qualification and authority are ready. GSD milestone
   numbers and software release versions are separate. A release blocked by a
   real gate remains pending with an owner and next action.
+
+### Milestone-close release contract (owner direction, 2026-12-20)
+
+A milestone is not done until all three are true: `main` is clean and pushed;
+the required `check` status is green on `main`; the milestone's release is cut
+and published from that exact commit. Then start the next milestone.
+
+- Use GitHub pull requests for the work and GitHub Releases for the artifact.
+  Reduce toil and shift left: automate the release path rather than repeating
+  manual steps.
+- Release shape: exact-tag gate → deterministic package → checksums and a build
+  receipt → attach to a draft → re-download and verify the exact bytes →
+  publish. Never publish from an unverified tree, and never build directly into
+  a published release.
+- Follow the conventions the owner already uses across repositories: full-SHA
+  action pinning, `contents: read` by default with write scopes only on the
+  publishing job, bounded job timeouts, Linux-only PR CI with one aggregate
+  required check, and macOS/Windows as release and scheduled gates.
+- If a step genuinely needs the owner (auth, a physical device, approving a
+  bot-authored release PR), give the exact `gh` command or automate it in the
+  browser instead of leaving it implicit.
+- Re-check the release tooling's DNA against the owner's other repositories when
+  it changes; the current reference implementations are `gabbaboy` (emulator
+  draft/attach/publish) and `minibread` (milestone-close contract).
 
 ## Bootstrap boundary
 
