@@ -13,8 +13,9 @@
 #   runs on every host), a 16-member archive verified without --with-game, a
 #   16-member archive missing rock_blaster.lnx, and a game SHA256SUMS that
 #   omits rock_blaster.lnx. controls mode also proves the release workflow's
-#   compat upload and package download resolve each game leaf to exactly
-#   build/toolchain/rock_blaster.lnx and .lbl.
+#   compat upload path block holds exactly the two game files, its least common
+#   ancestor is build/toolchain, and the package download resolves each game
+#   leaf to exactly build/toolchain/rock_blaster.lnx and .lbl.
 #
 # No network, no build and no production fault switch is used. WORK is removed
 # on success and preserved on failure.
@@ -348,12 +349,50 @@ check_release_workflow() {
     *"name: rock-blaster"*) ;;
     *) fail release-workflow-layout "the compat game upload does not name rock-blaster" ;;
   esac
-  game_upload_paths=$(printf '%s\n' "$game_upload" |
-    sed -n 's/^ *\(build\/toolchain\/[^[:space:]]*\)$/\1/p')
+  # Parse the whole path: block, not just lines that look like build/toolchain
+  # entries: a third upload outside build/toolchain would move the artifact's
+  # least common ancestor and nest the package download as toolchain/toolchain.
+  game_upload_paths=$(printf '%s\n' "$game_upload" | awk '
+    /^ *path: *\|/ { inpath = 1; next }
+    inpath && /^ *[A-Za-z0-9_-]+:/ { exit }
+    inpath {
+      sub(/^[ \t]+/, "")
+      sub(/[ \t]+$/, "")
+      if (length($0) > 0) print
+    }
+  ')
+  [ -n "$game_upload_paths" ] ||
+    fail release-workflow-layout "the compat game upload has no path block"
   expected_paths=$(printf '%s\n%s\n' \
     build/toolchain/rock_blaster.lnx build/toolchain/rock_blaster.lbl)
   [ "$game_upload_paths" = "$expected_paths" ] ||
     fail release-workflow-layout "the compat game upload paths are not exactly the two build/toolchain game files"
+
+  # The artifact root is the least common ancestor of every uploaded path; the
+  # package download path must equal it or the leaves land one level too deep.
+  printf '%s\n' "$game_upload_paths" >"$work/game-upload-paths"
+  artifact_root=
+  artifact_first=1
+  while IFS= read -r uploaded; do
+    [ -n "$uploaded" ] || continue
+    if [ "$artifact_first" -eq 1 ]; then
+      artifact_root=$uploaded
+      artifact_first=0
+    else
+      while :; do
+        case $uploaded in
+          "$artifact_root" | "$artifact_root"/*) break ;;
+        esac
+        case $artifact_root in
+          */*) artifact_root=${artifact_root%/*} ;;
+          *) artifact_root=; break ;;
+        esac
+        [ -n "$artifact_root" ] || break
+      done
+    fi
+  done <"$work/game-upload-paths"
+  [ "$artifact_root" = build/toolchain ] ||
+    fail release-workflow-layout "the compat game artifact root is '${artifact_root}', not build/toolchain"
 
   game_download=$(step_block 'Download the game files')
   [ -n "$game_download" ] || fail release-workflow-layout "the package game download step is missing"
