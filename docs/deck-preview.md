@@ -7,6 +7,79 @@ cartridge image that exercises the `.lnx` shim-tier load path. The `.bll`
 demos use direct RAM load and the cartridge fixture uses the shim tier; none
 require a BIOS. Saves and cheats are outside this preview.
 
+## Play Rock Blaster
+
+Rock Blaster is an MIT-licensed homebrew game rebuilt reproducibly from pinned
+upstream sources. An archive built with the game carries `rock_blaster.lnx`,
+`rock_blaster.lbl`, `rock-blaster-MIT.txt`, `cc65-zlib.txt` and
+`ROCK-BLASTER-BUILD.md` beside the demos. The build and evidence note ships as
+`ROCK-BLASTER-BUILD.md` at the archive root; its repository copy is
+`docs/rock-blaster.md`.
+
+The game is MIT-licensed at the pinned upstream commits; no independent legal
+review. No commercial cartridge or firmware content is shipped.
+
+The `.lnx` loads through the signature-based shim tier, the same tier the
+`shim-cart.lnx` fixture uses. The core uses no boot ROM and does not need one.
+This is deterministic software observation, not a hardware-accuracy claim.
+
+### Install the core
+
+Choose the directory that matches how RetroArch is installed:
+
+- RetroArch Flatpak: put the core in
+  `~/.var/app/org.libretro.RetroArch/config/retroarch/cores/` and the core
+  info in `~/.var/app/org.libretro.RetroArch/config/retroarch/info/`.
+- Native RetroArch: put the core in `~/.config/retroarch/cores/` and the core
+  info in `~/.config/retroarch/info/`.
+
+Copy `lynxplosion_libretro.so` into the matching `cores/` directory and
+`lynxplosion_libretro.info` into the matching `info/` directory. Then refresh
+the core-info cache with **Settings → Core → Update Core Info Files**. Restart
+RetroArch if the core still does not appear in the core list.
+
+### Load and play
+
+Put `rock_blaster.lnx` in a content directory of your choice. In RetroArch,
+choose **Load Content** and open the file.
+
+- LEFT turns the ship left.
+- A starts the game and fires.
+- B thrusts.
+
+Under positional bindings RetroPad A is the Deck's printed B button (bottom
+face position, where an Xbox pad's A sits); Steam Input, RetroArch controller
+profiles and remaps can change that.
+
+### Saves
+
+Saves live under the RetroArch save directory, in its `saves/` folder. This
+preview creates no `.srm` file; Rock Blaster has no EEPROM, so nothing is
+written there for this game.
+
+### Launch from ES-DE
+
+Keep the `.bll` custom system in the section below for the demos. Add a
+separate custom system for `.lnx` game content so the existing Atari Lynx
+library keeps its current emulator. Put `rock_blaster.lnx` in a
+`lynxplosion-game` folder under your ES-DE ROM directory, then add this
+`<system>` entry to your `custom_systems/es_systems.xml`:
+
+```xml
+<system>
+  <name>lynxplosion-game</name>
+  <fullname>Lynxplosion Game</fullname>
+  <path>%ROMPATH%/lynxplosion-game</path>
+  <extension>.lnx .LNX</extension>
+  <command label="Lynxplosion">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/lynxplosion_libretro.so %ROM%</command>
+  <platform>atarilynx</platform>
+  <theme>atarilynx</theme>
+</system>
+```
+
+If ES-DE cannot find the installed core through `%CORE_RETROARCH%`, use its
+quoted absolute path as seen by RetroArch.
+
 ## Already verified — no action needed
 
 ES-DE launch, core loading, and the visible input marker (`av_probe.bll`
