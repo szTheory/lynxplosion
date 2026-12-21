@@ -307,26 +307,28 @@ lynx_status lynx_load_bll(lynx_machine *m, const uint8_t *bytes, size_t len);
 lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
 
 /* Load a strict .lnx image through the project-authored shim. The accepted
-   container is the same pinned-cc65 subset as lynx_load_lnx, including the
-   bank split and the LYNX_ERR_LNX_1MB declared-total refusal. The image must
-   also be a pinned-cc65 image whose first 52 data bytes equal the pinned
-   stage-1 signature. The top 512 bytes of bank 0 (capacity0 - 512 through
+   container is the same subset as lynx_load_lnx, including the bank split and
+   the LYNX_ERR_LNX_1MB declared-total refusal. The image must also be a named
+   cc65 image whose first 52 data bytes equal one of the accepted stage-1
+   signatures in full: the pinned cc65 signature or the cc65 V2.19 signature.
+   The top 512 bytes of bank 0 (capacity0 - 512 through
    capacity0) must be free: any supplied image byte there that is nonzero is
    refused, because the shim is installed there. The core validates the
    signature and the window with side-effect-free reads of the caller bytes,
    then hashes, powers on, copies the data, installs the 512-byte shim into the
    top of bank 0, and starts the CPU at 0xFE00.
 
-   The guest shim consumes exactly 52 RCART0 reads, compares each byte with the
-   pinned signature, copies the documented 50 plaintext bytes to $0200, leaves
-   the cart offset counter at 52, writes the reached marker $53 to $8000 and
-   jumps to $0200. On a guest mismatch it writes $E1 to $8000 and spins. It is
-   a signature-based substitute, not a decrypt and not a boot-ROM boot.
-   startup_tier is LYNX_STARTUP_SHIM and entry_addr is 0xFE00. Refusals are
-   LYNX_ERR_LNX_STAGE1 for a missing, truncated or modified signature and
-   LYNX_ERR_LNX_WINDOW for an occupied shim window, plus the same argument,
-   state, range, magic, version, page and size refusals as lynx_load_lnx.
-   Every refusal leaves the full instance byte-identical. */
+   The guest shim consumes exactly 52 RCART0 reads, tracks a match bit per named
+   signature in one pass, copies the documented 50 plaintext bytes to $0200,
+   leaves the cart offset counter at 52, writes the reached marker $53 to $8000
+   and jumps to $0200. On a guest mismatch (no signature matches in full) it
+   writes $E1 to $8000 and spins. It is a signature-based substitute, not a
+   decrypt and not a boot-ROM boot. startup_tier is LYNX_STARTUP_SHIM,
+   entry_addr is 0xFE00 and shim_signature_profile names the matched entry.
+   Refusals are LYNX_ERR_LNX_STAGE1 for a missing, truncated, mixed or unknown
+   signature and LYNX_ERR_LNX_WINDOW for an occupied shim window, plus the same
+   argument, state, range, magic, version, page and size refusals as
+   lynx_load_lnx. Every refusal leaves the full instance byte-identical. */
 lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len);
 
 /* Host-owned cartridge-port serial EEPROM saves. The device is selected by
