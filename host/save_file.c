@@ -158,14 +158,17 @@ static void log_failure_once(lynx_save *s, const char *message)
     }
 }
 
-/* The path is <save_dir>[/]lynxplosion/<64 hex>.lsv. Check the whole result
-   fits before copying anything, so a truncation can never address a different
-   directory. */
+/* The path is <save_dir>[/]lynxplosion/<64 hex>.lsv. Reserve the longer
+   same-directory temporary as well (.<64 hex>.lsv.tmp.XXXXXX, 12 bytes more
+   than the final name), so a directory that fits the final path can still
+   create its temporary. Check the whole result before copying anything, so a
+   truncation can never address a different directory. */
 static bool path_fits(const char *save_dir, size_t dir_len)
 {
     size_t separator = (dir_len > 0u && save_dir[dir_len - 1u] == '/') ? 0u : 1u;
-    size_t need = dir_len + separator + 10u /* lynxplosion */ + 1u /* / */ +
-                  64u /* key hex */ + 4u /* .lsv */ + 1u /* NUL */;
+    size_t need = dir_len + separator + 11u /* lynxplosion */ + 1u /* / */ +
+                  1u /* . */ + 64u /* key hex */ + 9u /* .lsv.tmp. */ +
+                  6u /* XXXXXX */ + 1u /* NUL */;
 
     return need <= LYNX_SAVE_PATH_MAX;
 }

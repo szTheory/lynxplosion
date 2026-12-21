@@ -532,13 +532,56 @@ static void case_disabled(const char *work)
     CHECK(log.count == 1);
     CHECK(!state.enabled);
 
-    /* A path that cannot fit is refused, never truncated. */
+    /* The path guard reserves lynxplosion/ and the longer temporary name
+       (.<64 hex>.lsv.tmp.XXXXXX). Without a trailing separator the largest
+       directory that fits is LYNX_SAVE_PATH_MAX - 94 = 4002 characters; it
+       passes the length guard and is then refused for a missing parent, with
+       dir and path built. One character more is refused as too long and
+       nothing is copied. */
+    memset(longdir, 'a', 4002u);
+    longdir[4002] = '\0';
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, longdir, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!log_contains(&log, "too long"));
+    CHECK(!state.enabled);
+    CHECK(state.dir[0] != '\0');
+    CHECK(state.path[0] != '\0');
+
+    memset(longdir, 'a', 4003u);
+    longdir[4003] = '\0';
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, longdir, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(log_contains(&log, "too long"));
+    CHECK(!state.enabled);
+    CHECK(state.dir[0] == '\0');
+    CHECK(state.path[0] == '\0');
+
+    /* A trailing separator removes one byte from the requirement, so 4003
+       characters still fit. */
+    memset(longdir, 'a', 4003u);
+    longdir[4002] = '/';
+    longdir[4003] = '\0';
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, longdir, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!log_contains(&log, "too long"));
+    CHECK(!state.enabled);
+    CHECK(state.dir[0] != '\0');
+    CHECK(state.path[0] != '\0');
+
+    /* A path longer than the buffer is refused before any copy. */
     memset(longdir, 'a', sizeof longdir - 1u);
     longdir[sizeof longdir - 1u] = '\0';
     reset_log(&log);
     CHECK(lynx_save_open(&state, longdir, key, 1u, 128u, log_capture, &log) ==
           LYNX_SAVE_DISABLED);
     CHECK(log.count == 1);
+    CHECK(log_contains(&log, "too long"));
     CHECK(!state.enabled);
     CHECK(state.dir[0] == '\0');
     CHECK(state.path[0] == '\0');
