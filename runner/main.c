@@ -180,7 +180,7 @@ int main(int argc, char **argv)
     size_t content_len = 0;
     void *mem = NULL;
     lynx_machine *m = NULL;
-    lynx_save save_state;
+    lynx_save save_state = {0};
     uint8_t save_key[LYNX_SAVE_KEY_BYTES];
     size_t save_len = 0u;
     lynx_save_status save_open_status = LYNX_SAVE_DISABLED;
