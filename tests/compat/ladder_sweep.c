@@ -990,17 +990,21 @@ int main(int argc, char **argv)
     ctx.save_dir = save_dir;
     ctx.rb = &rb;
 
-    if (run_pass(&ctx, 0, 1, &control, &control_tier, &fail_status) == 1) {
-        printf("LADDER alias=%s startup_tier=none first_fault=refused-%s "
-               "rungs=refused:yes,admitted:no,video:no,changing:no,audio:%s,"
-               "responds:no,sustained:skip,playable:skip\n",
-               alias, status_name(fail_status), audio_declared ? "no" : "skip");
-        printf("LADDER-COUNTS refused=1 admitted=0 video=0 changing=0 audio=0 "
-               "responds=0 sustained=skip playable=skip\n");
-        rc = 0;
-        goto done;
-    } else if (fail_status != LYNX_OK) {
-        goto done;
+    {
+        int control_rc = run_pass(&ctx, 0, 1, &control, &control_tier, &fail_status);
+        if (control_rc == 1) {
+            printf("LADDER alias=%s startup_tier=none first_fault=refused-%s "
+                   "rungs=refused:yes,admitted:no,video:no,changing:no,audio:%s,"
+                   "responds:no,sustained:skip,playable:skip\n",
+                   alias, status_name(fail_status), audio_declared ? "no" : "skip");
+            printf("LADDER-COUNTS refused=1 admitted=0 video=0 changing=0 audio=0 "
+                   "responds=0 sustained=skip playable=skip\n");
+            rc = 0;
+            goto done;
+        }
+        if (control_rc != 0) {
+            goto done;
+        }
     }
     if (run_pass(&ctx, 1, 0, &input, &input_tier, &fail_status) != 0) {
         fprintf(stderr, "ladder_sweep: the input pass failed\n");
