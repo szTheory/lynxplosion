@@ -22,7 +22,8 @@ titles.
 - Each title runs in its own process with a fresh temporary save directory.
 - The V2.19 toolchain and fixture build remain a named blocker (see
   `## Named blockers`); `shim_cart_v219` is printed as
-  `refused(build-blocker)` with `startup_tier=none` and is not counted as a run.
+  `refused(build-blocker)` with `startup_tier=none` and counts as a refused
+  title, not as a run.
 
 ### Per-title results
 
@@ -38,12 +39,12 @@ titles.
 ### Per-rung counts
 
 ```
-LADDER-COUNTS refused=0 admitted=5 video=3 changing=3 audio=4 responds=3 sustained=skip playable=skip
+LADDER-COUNTS refused=1 admitted=5 video=3 changing=3 audio=4 responds=3 sustained=skip playable=skip
 ```
 
-The counters cover the five harness-observed titles; the synthesized
-`refused(build-blocker)` line for `shim_cart_v219` is not counted (a known,
-recorded deferred item). `first` skips `audio` because its manifest declares
+The counters cover all six selected titles, including the synthesized
+`refused(build-blocker)` line for `shim_cart_v219`, so the aggregate agrees with
+the per-title lines. `first` skips `audio` because its manifest declares
 `audio = no`.
 
 ### Idempotency

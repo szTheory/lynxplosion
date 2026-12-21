@@ -434,6 +434,15 @@ record_line() {
   printf '%s\n' "$1" >>"$work/evidence.txt"
 }
 
+# Record a synthesized refused/timeout/budget line and count its rungs too, so
+# LADDER-COUNTS covers every selected title rather than only harness-observed
+# ones and never contradicts a per-title first_fault.
+record_synth_line() {
+  rs_line=$1
+  record_line "$rs_line"
+  add_rungs "${rs_line##*rungs=}"
+}
+
 exhausted=0
 # shellcheck disable=SC2086 # titles is a deliberate word list
 for title_alias in $titles; do
@@ -444,13 +453,13 @@ for title_alias in $titles; do
   fi
 
   if [ "$exhausted" -eq 1 ]; then
-    record_line "$(budget_line "$title_alias" "$audio_decl")"
+    record_synth_line "$(budget_line "$title_alias" "$audio_decl")"
     continue
   fi
   now=$(date +%s)
   if [ "$((now - run_start))" -ge "$budget" ]; then
     exhausted=1
-    record_line "$(budget_line "$title_alias" "$audio_decl")"
+    record_synth_line "$(budget_line "$title_alias" "$audio_decl")"
     continue
   fi
 
@@ -472,7 +481,7 @@ for title_alias in $titles; do
       ;;
   esac
   if [ "$route" != run ]; then
-    record_line "$(refused_line "$title_alias" "$route" "$audio_decl")"
+    record_synth_line "$(refused_line "$title_alias" "$route" "$audio_decl")"
     continue
   fi
 
@@ -522,7 +531,7 @@ for title_alias in $titles; do
   fi
 
   if [ "$run_rc" -eq 124 ] || [ "$run_rc" -eq 143 ] || [ "$run_rc" -eq 137 ]; then
-    record_line "$(timeout_line "$title_alias" "$audio_decl")"
+    record_synth_line "$(timeout_line "$title_alias" "$audio_decl")"
     continue
   fi
   if [ "$run_rc" -ne 0 ]; then
