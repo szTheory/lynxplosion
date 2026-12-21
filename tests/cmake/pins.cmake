@@ -1,12 +1,13 @@
 # Adapted from muhtari (MIT, owner project) at commit 7fd0386.
 # Pins file check, run as
-#   cmake -DPINS=<pins.txt> [-DGAME_PINS=<game.pins>] -P pins.cmake
+#   cmake -DPINS=<pins.txt> [-DGAME_PINS=<game.pins>] [-DFIXTURE_PINS=<fixture.pins>]
+#   -P pins.cmake
 # Fault prevented: a pins row that scripts/fetch-pin.sh would misread, or that
 # downloads over plain HTTP or with a truncated digest, so a download is not
 # what was pinned. Every row other than a comment or a blank line is exactly
 # "name version url sha256": a unique name, an https:// URL and a 64-digit
-# lower-case hexadecimal SHA-256. GAME_PINS is optional and is validated by the
-# same rules; the fixture-local game pin file is not in pins.txt.
+# lower-case hexadecimal SHA-256. GAME_PINS and FIXTURE_PINS are optional and
+# are validated by the same rules; neither is in pins.txt.
 cmake_minimum_required(VERSION 3.25)
 if("${PINS}" STREQUAL "")
   message(FATAL_ERROR "pins: -DPINS is required")
@@ -58,4 +59,7 @@ endfunction()
 validate_pins("${PINS}")
 if(DEFINED GAME_PINS AND NOT "${GAME_PINS}" STREQUAL "")
   validate_pins("${GAME_PINS}")
+endif()
+if(DEFINED FIXTURE_PINS AND NOT "${FIXTURE_PINS}" STREQUAL "")
+  validate_pins("${FIXTURE_PINS}")
 endif()

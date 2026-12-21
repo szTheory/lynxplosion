@@ -4,11 +4,12 @@
 set(LYNX_TEST_SCRIPTS ${PROJECT_SOURCE_DIR}/tests/cmake)
 
 # Every pins.txt row is well formed (https, 64-digit digest, unique name), and
-# so is every row of the fixture-local game pin file. The self-test runs the
-# lint over built faulty pins files and requires each finding.
+# so is every row of the fixture-local game and V2.19 pin files. The self-test
+# runs the lint over built faulty pins files and requires each finding.
 lynx_add_test(NAME policy.pins
   COMMAND ${CMAKE_COMMAND} -DPINS=${PROJECT_SOURCE_DIR}/pins.txt
     -DGAME_PINS=${PROJECT_SOURCE_DIR}/fixtures/pins/rock-blaster.pins
+    -DFIXTURE_PINS=${PROJECT_SOURCE_DIR}/fixtures/pins/cc65-v219.pins
     -P ${LYNX_TEST_SCRIPTS}/pins.cmake
   LABELS policy TIMEOUT 30)
 
