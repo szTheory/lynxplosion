@@ -1,0 +1,13 @@
+# LYNX-PLAY 1
+# Generic sweep input: a start press, a direction hold, two fire presses, a
+# thrust hold and a long release. A per-title script is test input, never an
+# emulator branch; this one is shared by every title the sweep runs.
+150 0x010
+190 0x000
+200 0x004
+260 0x000
+340 0x010
+420 0x000
+500 0x020
+560 0x000
+2000 0x000

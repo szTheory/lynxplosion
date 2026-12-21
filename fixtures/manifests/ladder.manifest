@@ -1,0 +1,11 @@
+source = fixtures/compat/ladder.txt (project-authored)
+revision = in-repo
+recipe = hand-authored ladder definition
+sha256 = 78b2bbf86276f11938fc9d3f4cb51e1b8de8fec6180a4f708b5c66a11d915b88
+licence = Apache-2.0 project source
+notices = none
+allowed_use = compatibility sweep rung order and skip rules
+startup_tier = none
+profile = none
+evidence_tier = R
+files = fixtures/compat/ladder.txt fixtures/compat/input-script.txt

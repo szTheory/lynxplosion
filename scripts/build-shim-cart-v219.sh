@@ -165,7 +165,7 @@ fi
 if [ -n "$harness" ]; then
   boot_log=$(mktemp "${TMPDIR:-/tmp}/shim-cart-v219-boot.XXXXXX")
   if "$harness" --content "$out" --format lnx --profile none --markers \
-    >"$boot_log" 2>&1; then
+    --ladder "$root/fixtures/compat/ladder.txt" >"$boot_log" 2>&1; then
     printf 'shim-cart-v219: BOOT ok 8000=53 8001=a5\n' >"$boot_record"
     printf 'shim-cart-v219: BOOT ok 8000=53 8001=a5\n'
   else
@@ -183,8 +183,8 @@ if [ -n "$harness" ]; then
     {
       printf 'shim-cart-v219: BLOCKER boot 8000=%s 8001=%s\n' "$seen_8000" "$seen_8001"
       printf 'exit status: %s\n' "$boot_rc"
-      printf 'command: %s --content %s --format lnx --profile none --markers\n' \
-        "$harness" "$out"
+      printf 'command: %s --content %s --format lnx --profile none --markers --ladder %s\n' \
+        "$harness" "$out" "$root/fixtures/compat/ladder.txt"
       tail -n 20 "$boot_log"
     } >"$boot_blocker"
     rm -f "$out"

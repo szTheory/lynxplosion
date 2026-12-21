@@ -1,0 +1,13 @@
+# LYNX-LADDER 1
+# The one shared compatibility ladder, in order. A title is evaluated against
+# each rung in turn and the first rung it fails names its first-fault class.
+# A rung marked "skip automated" is never evaluated by an automated run.
+# scripts/check-ladder.sh enforces this exact order and these exact markers.
+refused(reason)
+admitted
+video
+changing
+audio
+responds
+sustained skip automated
+playable skip automated
