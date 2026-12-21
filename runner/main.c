@@ -183,6 +183,7 @@ int main(int argc, char **argv)
     uint8_t save_key[LYNX_SAVE_KEY_BYTES];
     size_t save_len = 0u;
     lynx_save_status save_open_status = LYNX_SAVE_DISABLED;
+    bool save_suspended = false;
     char obs_hex[65];
     char bundle_hex[65];
     int rc;
@@ -323,7 +324,15 @@ int main(int argc, char **argv)
                                                   NULL);
                 if (save_open_status != LYNX_SAVE_DISABLED &&
                     lynx_save_load(&save_state, image, save_len) == LYNX_SAVE_OK) {
-                    (void)lynx_eeprom_load(m, key, image, save_len);
+                    /* A failed re-apply leaves the device zeroed; suspend the
+                       final store so those zeros cannot overwrite the good
+                       file just read. */
+                    if (lynx_eeprom_load(m, key, image, save_len) != LYNX_OK) {
+                        fprintf(stderr,
+                                "lynx-run: save: loaded save could not be applied\n");
+                        lynx_save_close(&save_state);
+                        save_suspended = true;
+                    }
                 }
             }
         }
@@ -337,10 +346,11 @@ int main(int argc, char **argv)
         runtime_error("the core refused to advance");
         goto done;
     }
-    /* A disabled open built no path, so skipping the store keeps the single
-       disabled line and never creates a temporary file from a partial
-       directory. The module also no-ops a store while enabled is false. */
-    if (save_open_status != LYNX_SAVE_DISABLED && save_len != 0u) {
+    /* A disabled open built no path, and a suspended run refused the loaded
+       image, so skipping the store keeps the single explanatory line and never
+       publishes a zeroed device over a good file. The module also no-ops a
+       store while enabled is false. */
+    if (!save_suspended && save_open_status != LYNX_SAVE_DISABLED && save_len != 0u) {
         uint8_t image[LYNX_SAVE_DATA_MAX];
         if (lynx_eeprom_save(m, save_key, image, save_len) == LYNX_OK) {
             (void)lynx_save_store(&save_state, image, save_len);

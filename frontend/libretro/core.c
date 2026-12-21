@@ -332,9 +332,15 @@ static void save_open_for_machine(void)
     save_len = len;
     save_run_count = 0u;
     /* The device is still idle right after load_content, which is the only
-       point where lynx_eeprom_load is accepted. */
+       point where lynx_eeprom_load is accepted. A failed re-apply leaves the
+       device zeroed, so persistence is switched off: a later flush must never
+       publish those zeros over the good file just read. */
     if (lynx_save_load(&save_state, image, len) == LYNX_SAVE_OK) {
-        (void)lynx_eeprom_load(machine, key, image, len);
+        if (lynx_eeprom_load(machine, key, image, len) != LYNX_OK) {
+            save_log(NULL, "loaded save could not be applied");
+            lynx_save_close(&save_state);
+            save_active = false;
+        }
     }
 }
 
@@ -417,9 +423,14 @@ void retro_reset(void)
                         load_content(machine, content, content_size) != LYNX_OK;
         /* The device is idle again after load_content; re-apply the bytes the
            reset erased. A failed reset leaves the guest stopped and does not
-           re-apply. */
+           re-apply. A failed re-apply leaves the device zeroed, so stop
+           persisting rather than let a later flush overwrite the good file. */
         if (!guest_stopped && have) {
-            (void)lynx_eeprom_load(machine, save_key, image, save_len);
+            if (lynx_eeprom_load(machine, save_key, image, save_len) != LYNX_OK) {
+                save_log(NULL, "loaded save could not be applied");
+                lynx_save_close(&save_state);
+                save_active = false;
+            }
         }
     }
 }
