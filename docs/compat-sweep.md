@@ -18,7 +18,9 @@ titles.
   changing > audio > responds > sustained > playable`. `sustained` and
   `playable` are `skip automated` in every automated run.
 - Total wall-clock budget: 15 minutes, with a 120 s per-title timeout. The
-  measured full run is 65 s (build phase 8 s), well inside the budget.
+  measured full run is 53 s (build phase 7 s, about 46 s of title runs); the
+  compat workflow records the same-class run at 54 s (7 s of builds and 47 s of
+  title runs). Both are well inside the budget.
 - Each title runs in its own process with a fresh temporary save directory.
 - The V2.19 toolchain and fixture build remain a named blocker (see
   `## Named blockers`); `shim_cart_v219` is printed as
