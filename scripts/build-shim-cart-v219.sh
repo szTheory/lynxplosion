@@ -93,10 +93,7 @@ write_build_blocker() {
 }
 
 mkdir -p "$out_dir"
-rm -f "$build_blocker" "$boot_blocker"
-if [ -n "$harness" ]; then
-  rm -f "$boot_record"
-fi
+rm -f "$build_blocker" "$boot_blocker" "$boot_record"
 
 if [ -f "$toolchain_blocker" ]; then
   rm -f "$boot_record" "$boot_blocker"
