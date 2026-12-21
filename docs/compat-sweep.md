@@ -1,9 +1,77 @@
 # Content ladder compatibility sweep
 
-This note records the cc65 V2.19 compatibility probe from the Phase 20 sweep:
-the pinned source, the toolchain build result, and the named blocker that stands
-in place of a V2.19 fixture identity. The counts-only ladder report is added by a
-later plan.
+This note records the counts-only content-ladder sweep from Phase 20 and the
+cc65 V2.19 compatibility probe that stands beside it: the pinned source, the
+toolchain build result, and the named blocker that stands in place of a V2.19
+fixture identity. The sweep is the diagnostic that names the largest
+first-fault group; it publishes aliases, per-rung counts and first-fault classes
+only, never content bytes, frame hashes or absolute paths.
+
+## Counts
+
+Dated 2026-12-21. Full six-title sweep, run three times on the same built
+titles.
+
+### Sweep configuration
+
+- Ladder order, evaluated in turn: `refused(reason) > admitted > video >
+  changing > audio > responds > sustained > playable`. `sustained` and
+  `playable` are `skip automated` in every automated run.
+- Total wall-clock budget: 15 minutes, with a 120 s per-title timeout. The
+  measured full run is 65 s (build phase 8 s), well inside the budget.
+- Each title runs in its own process with a fresh temporary save directory.
+- The V2.19 toolchain and fixture build remain a named blocker (see
+  `## Named blockers`); `shim_cart_v219` is printed as
+  `refused(build-blocker)` with `startup_tier=none` and is not counted as a run.
+
+### Per-title results
+
+| alias | startup_tier | first_fault |
+|-------|--------------|-------------|
+| `rock_blaster` | `shim` | `none` |
+| `jump_quest` | `shim` | `none` |
+| `nova_defense` | `shim` | `responds` |
+| `first` | `a` | `video` |
+| `av_probe` | `a` | `video` |
+| `shim_cart_v219` | `none` | `build-blocker` |
+
+### Per-rung counts
+
+```
+LADDER-COUNTS refused=0 admitted=5 video=3 changing=3 audio=4 responds=3 sustained=skip playable=skip
+```
+
+The counters cover the five harness-observed titles; the synthesized
+`refused(build-blocker)` line for `shim_cart_v219` is not counted (a known,
+recorded deferred item). `first` skips `audio` because its manifest declares
+`audio = no`.
+
+### Idempotency
+
+Three full runs produced the same six `LADDER` lines and the same
+`LADDER-COUNTS` line. No difference is recorded as a finding.
+
+### Largest first-fault group
+
+The largest first-fault group is `video`, with two titles: `first` and
+`av_probe`. Both are the BLL diagnostic controls, and their `video:no` is an
+**expected control stop, not an emulator first fault**: neither control
+requests a frame stop, so the sweep observes no frame and the `video` rung
+cannot be credited. `av_probe` still reaches `audio:yes` and `responds:yes`,
+which confirms the run itself progressed; `first` is a boot-only control that
+stops after its bounded RAM checks. This is a fixture property.
+
+Among the real game titles the largest first-fault group is `responds`, with one
+title (`nova_defense`). It reaches `admitted`, `video`, `changing` and `audio`
+but does not differ from its no-input control under the shared generic input
+script. That script is shared test input, not an emulator branch; changing it to
+suit one title would be tuning, which the phase's locked decisions forbid.
+
+### First-fault fix attempt
+
+Not attempted. The largest group is an expected control stop (a fixture
+property), so no emulator fix is needed and Task 2 is skipped per the plan. The
+V2.19 build blocker is already named below.
 
 ## V2.19 pin
 
