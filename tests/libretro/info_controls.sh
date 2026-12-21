@@ -188,5 +188,24 @@ fi
 changed "$info_abs" "$work/missing.info"
 run_expect missing "$work/missing.info" supported_extensions
 
+# 9. libretro_saves false -> true: the adapter writes its own .lsv, never a .srm.
+cp "$info_abs" "$work/libretro-saves.info"
+replace_line "$work/libretro-saves.info" \
+  'libretro_saves = "false"' 'libretro_saves = "true"'
+changed "$info_abs" "$work/libretro-saves.info"
+run_expect libretro-saves "$work/libretro-saves.info" libretro_saves
+
+# 10. delete notes -> the player is no longer told where the save goes.
+cp "$info_abs" "$work/notes.info"
+grep -Fvx 'notes = "EEPROM saves use saves/lynxplosion/ with a 64-hex key and .lsv extension; no .srm is written"' \
+  "$work/notes.info" >"$work/notes.info.tmp"
+mv "$work/notes.info.tmp" "$work/notes.info"
+if grep -Fqx 'notes = "EEPROM saves use saves/lynxplosion/ with a 64-hex key and .lsv extension; no .srm is written"' \
+  "$work/notes.info"; then
+  fail notes "the deletion did not remove notes"
+fi
+changed "$info_abs" "$work/notes.info"
+run_expect notes "$work/notes.info" notes
+
 rm -rf "$work"
 printf 'info_controls: all field mutations failed at their named field\n'

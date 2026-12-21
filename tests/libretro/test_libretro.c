@@ -883,6 +883,17 @@ static void case_info_contract(const char *path)
                 "info_contract: core_options is present and not false");
     }
 
+    /* The adapter owns its save format: an identity-and-config-keyed .lsv file,
+       never the libretro save-RAM interface. RetroArch reads libretro_saves to
+       decide whether to expect a .srm, so a missing or true value is a contract
+       break, and the notes value must tell the player where the save goes. */
+    const char *libretro_saves = info_require(&info, "libretro_saves");
+    require(strcmp(libretro_saves, "false") == 0,
+            "info_contract: libretro_saves is not false");
+    const char *notes = info_require(&info, "notes");
+    require(strstr(notes, ".lsv") != NULL,
+            "info_contract: notes does not name .lsv");
+
     /* The savestate field and the descriptor and core-option runtime claims
        are observed through a real load of the synthetic direct .lnx. */
     uint8_t *image = make_direct_lnx();
