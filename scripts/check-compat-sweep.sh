@@ -113,6 +113,8 @@ alias_allowed() {
 title_content() {
   case $1 in
     rock_blaster) printf '%s\n' "$out/rock_blaster.lnx" ;;
+    jump_quest) printf '%s\n' "$out/jump_quest.lnx" ;;
+    nova_defense) printf '%s\n' "$out/nova_defense.lnx" ;;
     first) printf '%s\n' "$work/first.bll" ;;
     av_probe) printf '%s\n' "$work/av_probe.bll" ;;
     shim_cart_v219) printf '%s\n' "$out/shim-cart-v219.lnx" ;;
@@ -122,7 +124,7 @@ title_content() {
 
 title_format() {
   case $1 in
-    rock_blaster | shim_cart_v219) printf '%s\n' lnx ;;
+    rock_blaster | jump_quest | nova_defense | shim_cart_v219) printf '%s\n' lnx ;;
     first | av_probe) printf '%s\n' bll ;;
     *) return 1 ;;
   esac
@@ -131,6 +133,7 @@ title_format() {
 title_profile() {
   case $1 in
     rock_blaster) printf '%s\n' lynx2 ;;
+    jump_quest | nova_defense) printf '%s\n' lynx1 ;;
     first | av_probe | shim_cart_v219) printf '%s\n' none ;;
     *) return 1 ;;
   esac
@@ -266,7 +269,7 @@ cleanup() {
     if [ "$created_work" -eq 1 ]; then
       rm -rf "$work"
     else
-      rm -rf "$work/core" "$work/game" "$work/ladder_sweep" \
+      rm -rf "$work/core" "$work/game" "$work/games" "$work/ladder_sweep" \
         "$work/evidence.txt" "$work"/title-*.txt \
         "$work/first.bll" "$work/first.lbl" "$work/first.o" "$work/first.s" \
         "$work/av_probe.bll" "$work/av_probe.lbl" "$work/av_probe.o" \
@@ -314,6 +317,17 @@ if selected rock_blaster; then
   printf '== build Rock Blaster\n'
   sh scripts/build-rock-blaster.sh --cc65 "$cc65" --work "$work/game" --out "$out" >&2 ||
     finding "the Rock Blaster build failed"
+fi
+
+if selected jump_quest || selected nova_defense; then
+  printf '== build the MIT games\n'
+  game_only=
+  if selected jump_quest; then game_only="$game_only --only jump_quest"; fi
+  if selected nova_defense; then game_only="$game_only --only nova_defense"; fi
+  # shellcheck disable=SC2086 # game_only is a fixed option list
+  sh scripts/build-lynx-games.sh --cc65 "$cc65" --work "$work/games" --out "$out" \
+    $game_only >&2 ||
+    finding "the game build failed"
 fi
 
 if selected first || selected av_probe; then
@@ -401,14 +415,22 @@ for title_alias in $titles; do
   fi
 
   route=run
-  if [ "$title_alias" = shim_cart_v219 ]; then
-    if [ -f "$root/build/pins/cc65-v219/.lynx-blocker" ] ||
-      [ -f "$out/shim-cart-v219.build-blocker" ]; then
-      route=build-blocker
-    elif [ -f "$out/shim-cart-v219.boot-blocker" ]; then
-      route=boot-blocker
-    fi
-  fi
+  case $title_alias in
+    jump_quest | nova_defense)
+      if [ -f "$out/$title_alias.lynx-blocker" ] ||
+        [ ! -f "$(title_content "$title_alias")" ]; then
+        route=build-blocker
+      fi
+      ;;
+    shim_cart_v219)
+      if [ -f "$root/build/pins/cc65-v219/.lynx-blocker" ] ||
+        [ -f "$out/shim-cart-v219.build-blocker" ]; then
+        route=build-blocker
+      elif [ -f "$out/shim-cart-v219.boot-blocker" ]; then
+        route=boot-blocker
+      fi
+      ;;
+  esac
   if [ "$route" != run ]; then
     record_line "$(refused_line "$title_alias" "$route" "$audio_decl")"
     continue

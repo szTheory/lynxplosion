@@ -1,0 +1,19 @@
+source = geekychris/lynx_games nova_defense at d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e via geekychris/lynxdev cd74e90795403c1dd367c305020e0ca33740b23b sdk
+revision = d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e
+recipe = sh scripts/build-lynx-games.sh: make RELEASE=1 with the pinned cc65; verifies the .lnx SHA-256 and size
+sha256 = 6bc2b039aa2133c2b015c95ab284a7fb230c3efe26d0bb39b148b28ba5ce260b
+licence = MIT (Copyright (c) 2026 Chris Collins); linked cc65 runtime zlib
+notices = docs/licenses/rock-blaster-MIT.txt; docs/licenses/cc65-zlib.txt
+allowed_use = automated compatibility sweep evidence; MIT-licensed at the pinned upstream commits; no independent legal review
+startup_tier = shim
+profile = lynx1
+evidence_tier = R
+lynxdev_commit = cd74e90795403c1dd367c305020e0ca33740b23b
+lynxdev_archive_sha256 = 3b24109142e1dab629d76cbaf87f7abe237c7ea5d8d76da672308d1255dd6f8b
+lynx_games_commit = d2ed5fd8a4537d1a6443cb2c0b0fa07be153506e
+lynx_games_archive_sha256 = 44f038f6794903916cddef884c1fa5c78d71b0cf257ec6c4377fad99f4767edd
+game_bytes = 23961
+lbl_sha256 = c34459d977e1060d2b542120c35b49b067e73309ca4c87496566b1aafc3f6c1b
+upstream_license_sha256 = 2de4e47e7d765cb87e91d32a228999b2c902c2ae1afeaf46151a57a6a64c641d
+notice_sha256 = ffb271063e9c1f8b505ccb020d35f1de4c4dfc1bb4718480caa3c40e9e75a1a9
+files = fixtures/pins/rock-blaster.pins
