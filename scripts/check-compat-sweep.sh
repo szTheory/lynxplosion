@@ -305,7 +305,11 @@ cleanup() {
         "$work/av_probe.s" "$work/bll.cfg" "$work/av_probe.cfg"
     fi
   else
-    printf 'check-compat-sweep: work tree retained at %s\n' "$work" >&2
+    if [ -n "${SWEEP_DEBUG:-}" ]; then
+      printf 'check-compat-sweep: work tree retained at %s\n' "$work" >&2
+    else
+      printf 'check-compat-sweep: work tree retained (set SWEEP_DEBUG=1 for its path)\n' >&2
+    fi
   fi
   exit "$cleanup_rc"
 }
@@ -317,7 +321,8 @@ build_start=$(date +%s)
 printf '== ladder\n'
 sh scripts/check-ladder.sh --root "$root" || finding "the ladder check failed"
 
-[ -x "$cc65/bin/cl65" ] || finding "the pinned cl65 is missing at $cc65/bin/cl65"
+cc65_rel=${cc65#"$root/"}
+[ -x "$cc65/bin/cl65" ] || finding "the pinned cl65 is missing at $cc65_rel/bin/cl65"
 command -v cc >/dev/null 2>&1 || finding "cc is not available"
 command -v cmake >/dev/null 2>&1 || finding "cmake is not available"
 command -v ninja >/dev/null 2>&1 || finding "ninja is not available"
