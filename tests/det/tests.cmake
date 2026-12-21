@@ -49,12 +49,15 @@ lynx_add_test(NAME runner.cli
   LABELS runner TIMEOUT 30)
 
 # The runner's opt-in save path: the 93C46 guest writes one identity-keyed
-# .lsv through host/save_file and a second process reloads it byte-identically.
+# .lsv through host/save_file and a second process reloads it byte-identically;
+# the no-flag, absent-directory and no-EEPROM controls write nothing.
 set(LYNX_RUNNER_SAVE_CONTENT ${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx)
+set(LYNX_RUNNER_SAVE_NO_EEPROM ${PROJECT_SOURCE_DIR}/build/toolchain/shim-cart.lnx)
 lynx_add_test(NAME runner.save
   COMMAND ${CMAKE_COMMAND}
     -DRUNNER=$<TARGET_FILE:lynx-run>
     -DCONTENT=${LYNX_RUNNER_SAVE_CONTENT}
+    -DNO_EEPROM_CONTENT=${LYNX_RUNNER_SAVE_NO_EEPROM}
     -DWORK=${LYNX_SCRATCH_DIR}/det/runner_save
     -P ${CMAKE_CURRENT_LIST_DIR}/runner_save.cmake
   LABELS runner TIMEOUT 120)
