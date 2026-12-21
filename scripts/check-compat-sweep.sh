@@ -14,7 +14,9 @@
 #
 # The one shared ladder (fixtures/compat/ladder.txt) is validated by
 # scripts/check-ladder.sh before anything is built and is passed to every
-# harness invocation. Each selected title runs in its own process under a hard
+# harness invocation. The default title set is all six: Rock Blaster, Jump
+# Quest, Nova Defense, the first and av_probe BLL controls and the V2.19
+# fixture. Each selected title runs in its own process under a hard
 # 120 s timeout with a fresh temporary save directory. A title that reaches the
 # timeout is reported as first_fault=timeout and does not fail the lane. The
 # total title-run budget (default 900 s) starts after the build phase; when it
@@ -273,7 +275,7 @@ for title_alias in $only_list; do
   titles="$titles $title_alias"
 done
 if [ -z "$titles" ]; then
-  titles=" rock_blaster"
+  titles=" rock_blaster jump_quest nova_defense first av_probe shim_cart_v219"
 fi
 
 created_work=0

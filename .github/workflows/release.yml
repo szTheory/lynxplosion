@@ -86,8 +86,10 @@ jobs:
     permissions:
       contents: read
     # The game build, four play runs and the --with-game package control
-    # measured about a minute locally beside the restored cc65 artifact; 30
-    # minutes is bounded headroom for the pinned fetches and a slower runner.
+    # measured about a minute locally beside the restored cc65 artifact; the
+    # six-title content sweep measured 54 s. 30 minutes is bounded headroom for
+    # the pinned fetches, the V2.19 toolchain build on a cold cache, and a
+    # slower runner.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,6 +113,8 @@ jobs:
           fi
       - name: Build the game, run the play harness and package the Deck archive
         run: sh scripts/check-compat.sh --cc65 build/pins/cc65 --package
+      - name: Run the content compatibility sweep
+        run: sh scripts/check-compat-sweep.sh
       - name: Upload the game files for packaging
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

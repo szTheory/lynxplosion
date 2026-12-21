@@ -16,7 +16,8 @@ request.
 local rehearsal -> pull request with check green -> merge -> tag vX.Y.Z
   -> release.yml
        gate      exact tag: version identity + scripts/check.sh + platform gate
-       compat    pinned game build, play harness and --with-game package control
+       compat    pinned game build, play harness, --with-game package control
+                 and check-compat-sweep.sh content sweep
        package   deterministic Deck archive with the game + source archive
        publish   draft -> re-download and verify the exact bytes -> publish
 ```
@@ -140,7 +141,7 @@ draft. A tag push always publishes after verification.
 |---|---|---|
 | `gate` | checkout the tag; `scripts/check-version.sh` with the tag in the environment; `scripts/check.sh`; upload the verified cc65 toolchain | The exact tagged tree passes the single gate and names its own version |
 | `platforms` | calls `platforms.yml` with the tag and `force: true` | macOS and Windows pass at the exact tag; a skipped job is not proof |
-| `compat` | restores the gate's cc65 toolchain; `check-compat.sh --cc65 build/pins/cc65 --package`; uploads the two game files at the `rock-blaster` artifact root and the evidence as `rock-blaster-evidence` | The pinned game builds, plays on both profiles and the real `--with-game` packager passes at the exact tag |
+| `compat` | restores the gate's cc65 toolchain; `check-compat.sh --cc65 build/pins/cc65 --package`; `check-compat-sweep.sh`; uploads the two game files at the `rock-blaster` artifact root and the evidence as `rock-blaster-evidence` | The pinned game builds, plays on both profiles and the real `--with-game` packager passes at the exact tag, and the six-title content sweep records a startup tier for every fixture |
 | `package` | restores the gate's cc65 toolchain; downloads the game files into `build/toolchain` and the evidence into `build/compat`; `package-deck-preview.sh --with-game`; `release-dry-run.sh --offline`; uploads both | The deterministic Deck archive with the game, its receipt and the game-free source archive |
 | `publish` | `contents: write`; downloads both artifacts; verifies `SHA256SUMS`, the sidecar, the receipt, the extracted payload with `--with-game` and the source archive; creates or updates a draft; compares an existing asset byte for byte; undrafts unless `dry_run` | The bytes attached to the release are the bytes the gate produced |
 
