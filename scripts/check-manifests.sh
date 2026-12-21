@@ -10,7 +10,7 @@
 #                                   shim, because a software-model vector injects
 #                                   state and is not tier A)
 #   files independence wrapper_sha256, the complete input-probe provenance group,
-#   and the complete A/V provenance group (optional)
+#   the complete A/V provenance group and audio = yes|no (optional)
 # and the checks below hold across the whole set:
 #   - no two manifests carry the same sha256 (an ambiguous identity);
 #   - every "files" entry is a relative path under fixtures/ and exists;
@@ -128,7 +128,7 @@ while IFS= read -r manifest; do
   # Key validation: findings arrive on standard error, one per line.
   sh "$validator" --startup-tiers "A none cart shim" \
     --required "source revision recipe sha256 licence notices allowed_use startup_tier profile evidence_tier" \
-    --optional "files independence wrapper_sha256 config_sha256 cc65_pin_sha256 cc65_build_recipe legacy_source legacy_source_sha256 source_built_legacy_tracer_guest_sha256 source_built_legacy_tracer_guest_bytes source_built_guest_sha256_lefthand_0 source_built_guest_bytes_lefthand_0 source_built_guest_sha256_lefthand_1 source_built_guest_bytes_lefthand_1 av_config_sha256 av_guest_sha256 av_guest_bytes lynxdev_commit lynxdev_archive_sha256 lynx_games_commit lynx_games_archive_sha256 game_bytes lbl_sha256 upstream_license_sha256 notice_sha256" "$root/$manifest" 2>&1 |
+    --optional "files independence wrapper_sha256 config_sha256 cc65_pin_sha256 cc65_build_recipe legacy_source legacy_source_sha256 source_built_legacy_tracer_guest_sha256 source_built_legacy_tracer_guest_bytes source_built_guest_sha256_lefthand_0 source_built_guest_bytes_lefthand_0 source_built_guest_sha256_lefthand_1 source_built_guest_bytes_lefthand_1 av_config_sha256 av_guest_sha256 av_guest_bytes lynxdev_commit lynxdev_archive_sha256 lynx_games_commit lynx_games_archive_sha256 game_bytes lbl_sha256 upstream_license_sha256 notice_sha256 audio" "$root/$manifest" 2>&1 |
     sed "s|$root/||" |
     sed 's|^validate-kv: |check-manifests: |' >>"$findings"
 
@@ -159,6 +159,21 @@ while IFS= read -r manifest; do
         }
         if ("av_guest_bytes" in seen && seen["av_guest_bytes"] !~ /^[1-9][0-9]*$/) {
           printf "check-manifests: %s: av_guest_bytes must be a positive decimal integer\n", m
+        }
+      }
+    }
+  ' "$root/$manifest"
+
+  # The optional audio declaration is a closed vocabulary: the sweep skips the
+  # audio rung only when a fixture manifest declares no audio, so any other
+  # value would silently mis-state the rule.
+  awk -v m="$manifest" '
+    {
+      i = index($0, " = ")
+      if (i > 0 && substr($0, 1, i - 1) == "audio") {
+        value = substr($0, i + 3)
+        if (value != "yes" && value != "no") {
+          printf "check-manifests: %s: audio must be yes or no\n", m
         }
       }
     }

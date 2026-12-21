@@ -7,6 +7,7 @@ notices = docs/licenses/rock-blaster-MIT.txt; docs/licenses/cc65-zlib.txt
 allowed_use = automated compatibility sweep evidence; MIT-licensed at the pinned upstream commits; no independent legal review
 startup_tier = shim
 profile = lynx1
+audio = yes
 evidence_tier = R
 lynxdev_commit = cd74e90795403c1dd367c305020e0ca33740b23b
 lynxdev_archive_sha256 = 3b24109142e1dab629d76cbaf87f7abe237c7ea5d8d76da672308d1255dd6f8b

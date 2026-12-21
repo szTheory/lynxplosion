@@ -10,5 +10,6 @@ notices = none
 allowed_use = original input-responsive audio/video diagnostic and distributable preview demo
 startup_tier = A
 profile = none
+audio = yes
 evidence_tier = R
 files = fixtures/diagnostic/av_probe.s fixtures/diagnostic/av_probe.cfg

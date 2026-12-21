@@ -7,5 +7,6 @@ notices = none
 allowed_use = original diagnostic fixture test content
 startup_tier = A
 profile = none
+audio = no
 evidence_tier = R
 files = fixtures/diagnostic/first.s fixtures/diagnostic/bll.cfg fixtures/diagnostic/first.hex

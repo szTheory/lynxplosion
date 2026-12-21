@@ -607,5 +607,26 @@ sed '/^lynx_games_archive_sha256 = /d' "$t/fixtures/manifests/a.manifest" >"$wor
 cp "$work/m" "$t/fixtures/manifests/a.manifest"
 expect_reject game_provenance_incomplete "$t" \
   "incomplete game provenance group: missing key: lynx_games_archive_sha256"
+
+# 19. The optional audio declaration accepts yes and no and refuses any other
+# value with the named finding; the sweep reads the declaration rather than
+# guessing from a title name.
+make_tree "$t"
+printf 'audio = yes\n' >>"$t/fixtures/manifests/a.manifest"
+run_check "$t"
+[ "$rc" -eq 0 ] || fail audio_yes "audio = yes was rejected: $out"
+ok audio_yes
+
+make_tree "$t"
+printf 'audio = no\n' >>"$t/fixtures/manifests/a.manifest"
+run_check "$t"
+[ "$rc" -eq 0 ] || fail audio_no "audio = no was rejected: $out"
+ok audio_no
+
+make_tree "$t"
+printf 'audio = maybe\n' >>"$t/fixtures/manifests/a.manifest"
+expect_reject audio_unknown "$t" \
+  "check-manifests: fixtures/manifests/a.manifest: audio must be yes or no"
+
 assert_owned_work
 rm -rf "$work"

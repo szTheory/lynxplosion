@@ -139,11 +139,38 @@ title_profile() {
   esac
 }
 
-title_audio() {
+# The audio declaration is read from the title's fixture manifest, the only
+# source of the audio skip rule; it is never inferred from the title name.
+# The V2.19 fixture has no manifest while its build is a named blocker, and it
+# produces no audio path, so it declares no.
+title_manifest() {
   case $1 in
-    first | shim_cart_v219) printf '%s\n' no ;;
-    *) printf '%s\n' yes ;;
+    rock_blaster) printf '%s\n' "$root/fixtures/manifests/rock-blaster.manifest" ;;
+    jump_quest) printf '%s\n' "$root/fixtures/manifests/jump-quest.manifest" ;;
+    nova_defense) printf '%s\n' "$root/fixtures/manifests/nova-defense.manifest" ;;
+    first) printf '%s\n' "$root/fixtures/manifests/first-diagnostic.manifest" ;;
+    av_probe) printf '%s\n' "$root/fixtures/manifests/av-probe.manifest" ;;
+    shim_cart_v219) printf '%s\n' "$root/fixtures/manifests/shim-cart-v219.manifest" ;;
+    *) return 1 ;;
   esac
+}
+
+title_audio() {
+  audio_manifest=$(title_manifest "$1") || return 1
+  if [ -f "$audio_manifest" ]; then
+    audio_value=$(awk '
+      { i = index($0, " = ") }
+      i > 0 && substr($0, 1, i - 1) == "audio" { print substr($0, i + 3); exit }
+    ' "$audio_manifest")
+    case $audio_value in
+      yes | no)
+        printf '%s\n' "$audio_value"
+        return 0
+        ;;
+    esac
+    return 1
+  fi
+  printf '%s\n' no
 }
 
 # Print "alias startup_tier first_fault rungs" from the first LADDER line.
@@ -398,7 +425,8 @@ record_line() {
 exhausted=0
 # shellcheck disable=SC2086 # titles is a deliberate word list
 for title_alias in $titles; do
-  audio_decl=$(title_audio "$title_alias")
+  audio_decl=$(title_audio "$title_alias") ||
+    finding "$title_alias has no valid audio declaration"
   if [ -n "$audio_override" ]; then
     audio_decl=$audio_override
   fi
