@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "libretro.h"
 #include "lynxplosion_libretro_identity.h"
+#include "save_file.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 enum {
     DIRECT_LNX_PAGE0 = 512,
@@ -61,6 +65,11 @@ static unsigned video_calls;
 static uint32_t last_video_hash;
 static bool guest_stopped_logged;
 static char last_log[512];
+/* The frontend save directory answered to GET_SAVE_DIRECTORY. Null keeps every
+   existing case on the no-persistence path. */
+static const char *save_directory;
+static unsigned save_log_lines;
+static char last_save_log[512];
 static const struct retro_input_descriptor *reported_descriptors;
 static unsigned descriptor_calls;
 static unsigned core_option_calls;
@@ -205,6 +214,10 @@ static void log_printf(enum retro_log_level level, const char *fmt, ...)
     if (strstr(last_log, "guest stopped") != NULL) {
         guest_stopped_logged = true;
     }
+    if (strstr(last_log, "Lynxplosion: save:") != NULL) {
+        ++save_log_lines;
+        memcpy(last_save_log, last_log, sizeof last_save_log);
+    }
 }
 
 static retro_log_printf_t log_callback = log_printf;
@@ -244,6 +257,13 @@ static bool environment(unsigned command, void *data)
     if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
         struct retro_log_callback *callback = data;
         callback->log = log_callback;
+        return true;
+    }
+    if (command == RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY) {
+        if (save_directory == NULL) {
+            return false;
+        }
+        *(const char **)data = save_directory;
         return true;
     }
     return false;
@@ -455,6 +475,240 @@ static void close_machine(lynx_machine *m)
 {
     lynx_machine_deinit(m);
     free(m);
+}
+
+/* ---- Save-file evidence ---------------------------------------------------
+   The adapter's save module copy lives hidden inside the shared library, so
+   the test compiles host/save_file.c itself. A twin machine loads the same
+   content with the same SUZY1/UART configuration the adapter uses; it supplies
+   the identity-and-config key for reading the .lsv payload. */
+
+struct save_twin {
+    void *storage;
+    lynx_machine *machine;
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t config;
+    size_t len;
+};
+
+static void save_twin_open(struct save_twin *twin, const char *content_path)
+{
+    size_t size = 0u;
+    uint8_t *bytes = read_file(content_path, &size);
+    uint8_t probe[LYNX_SAVE_DATA_MAX];
+    const size_t machine_size = lynx_machine_size();
+    const size_t align = lynx_machine_align();
+    const size_t capacity = (machine_size + align - 1u) / align * align;
+    lynx_config config;
+    lynx_machine_options options;
+
+    memset(&options, 0, sizeof options);
+    options.struct_size = (uint32_t)sizeof options;
+    options.flags = LYNX_MACHINE_UART;
+    lynx_config_default(&config);
+    config.timing_policy = LYNX_TIMING_POLICY_SUZY1;
+    twin->storage = aligned_alloc(align, capacity);
+    require(twin->storage != NULL, "allocate the save twin");
+    require(lynx_machine_init_ex(twin->storage, machine_size, &config, &options,
+                                 &twin->machine) == LYNX_OK,
+            "initialize the save twin");
+    require(lynx_load_lnx_shim(twin->machine, bytes, size) == LYNX_OK,
+            "load the save twin content");
+    require(size > 60u, "the save content has no config byte");
+    twin->config = bytes[60u];
+    free(bytes);
+    require(lynx_eeprom_key(twin->machine, twin->key) == LYNX_OK,
+            "compute the save twin key");
+    if (lynx_eeprom_save(twin->machine, twin->key, probe, 128u) == LYNX_OK) {
+        twin->len = 128u;
+    } else if (lynx_eeprom_save(twin->machine, twin->key, probe, 512u) == LYNX_OK) {
+        twin->len = 512u;
+    } else if (lynx_eeprom_save(twin->machine, twin->key, probe, 2048u) == LYNX_OK) {
+        twin->len = 2048u;
+    } else {
+        twin->len = 0u;
+    }
+    require(twin->len != 0u, "the save content has no EEPROM device");
+}
+
+static void save_twin_close(struct save_twin *twin)
+{
+    lynx_machine_deinit(twin->machine);
+    free(twin->storage);
+    twin->machine = NULL;
+    twin->storage = NULL;
+}
+
+static void read_save_payload(const struct save_twin *twin,
+                              const char *directory, uint8_t *out, size_t len)
+{
+    lynx_save module;
+    require(lynx_save_open(&module, directory, twin->key, twin->config,
+                           (uint32_t)twin->len, NULL, NULL) == LYNX_SAVE_OK,
+            "open the save file for reading");
+    require(lynx_save_load(&module, out, len) == LYNX_SAVE_OK,
+            "read the save payload");
+    lynx_save_close(&module);
+}
+
+/* Writes a syntactically valid file and then flips one payload byte so the CRC
+   no longer matches. The module must refuse it, and the unload flush must
+   replace it with the zeroed device image. */
+static void write_corrupt_save(const struct save_twin *twin,
+                               const char *directory)
+{
+    static const char digits[] = "0123456789abcdef";
+    uint8_t file[LYNX_SAVE_HEADER_BYTES + LYNX_SAVE_DATA_MAX];
+    char key_hex[65];
+    char subdir[LYNX_SAVE_PATH_MAX];
+    char path[LYNX_SAVE_PATH_MAX];
+    const size_t total = (size_t)LYNX_SAVE_HEADER_BYTES + twin->len;
+    uint32_t crc;
+    int written;
+    FILE *out;
+
+    for (size_t i = 0u; i < (size_t)LYNX_SAVE_KEY_BYTES; ++i) {
+        key_hex[2u * i] = digits[twin->key[i] >> 4];
+        key_hex[2u * i + 1u] = digits[twin->key[i] & 0x0Fu];
+    }
+    key_hex[64] = '\0';
+    written = snprintf(subdir, sizeof subdir, "%s/lynxplosion", directory);
+    require(written > 0 && (size_t)written < sizeof subdir,
+            "the corrupt save subdirectory path does not fit");
+    require(mkdir(subdir, (mode_t)0700) == 0 || errno == EEXIST,
+            "create the corrupt save subdirectory");
+    written = snprintf(path, sizeof path, "%s/%s.lsv", subdir, key_hex);
+    require(written > 0 && (size_t)written < sizeof path,
+            "the corrupt save path does not fit");
+
+    memset(file, 0, total);
+    memcpy(file, "LYNXSAV1", 8u);
+    file[8] = (uint8_t)LYNX_SAVE_VERSION;
+    file[12] = twin->config;
+    file[16] = (uint8_t)(twin->len & 0xFFu);
+    file[17] = (uint8_t)((twin->len >> 8) & 0xFFu);
+    memcpy(file + 20u, twin->key, LYNX_SAVE_KEY_BYTES);
+    crc = lynx_save_crc32(file, (size_t)LYNX_SAVE_PREFIX_BYTES + twin->len);
+    file[LYNX_SAVE_PREFIX_BYTES + twin->len] = (uint8_t)(crc & 0xFFu);
+    file[LYNX_SAVE_PREFIX_BYTES + twin->len + 1u] = (uint8_t)((crc >> 8) & 0xFFu);
+    file[LYNX_SAVE_PREFIX_BYTES + twin->len + 2u] = (uint8_t)((crc >> 16) & 0xFFu);
+    file[LYNX_SAVE_PREFIX_BYTES + twin->len + 3u] = (uint8_t)((crc >> 24) & 0xFFu);
+    file[LYNX_SAVE_PREFIX_BYTES] ^= 0xFFu;
+
+    out = fopen(path, "wb");
+    require(out != NULL, "create the corrupt save file");
+    require(fwrite(file, 1u, total, out) == total, "write the corrupt save file");
+    require(fclose(out) == 0, "close the corrupt save file");
+}
+
+/* save_write <content> <save-dir>: load, run 30 frames, unload. The guest
+   writes 0x1234 to EEPROM word 0, so the saved payload starts 0x34 0x12. */
+static void case_save_write(const char *content_path, const char *directory)
+{
+    size_t size = 0u;
+    uint8_t *bytes = read_file(content_path, &size);
+    struct save_twin twin;
+    uint8_t payload[LYNX_SAVE_DATA_MAX];
+    struct retro_game_info game = {
+        .path = content_path, .data = bytes, .size = size,
+    };
+
+    adapter_init();
+    save_directory = directory;
+    require(retro_load_game(&game), "adapter rejected the save content");
+    for (unsigned i = 0; i < 30u; ++i) {
+        retro_run();
+    }
+    retro_unload_game();
+    free(bytes);
+
+    save_twin_open(&twin, content_path);
+    require(twin.len == 128u, "the 93C46 save length is not 128");
+    read_save_payload(&twin, directory, payload, twin.len);
+    require(payload[0] == 0x34u && payload[1] == 0x12u,
+            "the guest's first EEPROM word was not saved");
+    save_twin_close(&twin);
+}
+
+/* save_reload <content> <save-dir> read|noread: load and unload immediately.
+   read compares the file before and after; noread is the wrong-content control
+   that must not touch the first content's file. */
+static void case_save_reload(const char *content_path, const char *directory,
+                             const char *mode)
+{
+    const bool read_before = strcmp(mode, "read") == 0;
+    size_t size = 0u;
+    uint8_t *bytes;
+    struct save_twin twin;
+    uint8_t before[LYNX_SAVE_DATA_MAX];
+    uint8_t after[LYNX_SAVE_DATA_MAX];
+    struct retro_game_info game;
+
+    require(read_before || strcmp(mode, "noread") == 0,
+            "save_reload mode must be read or noread");
+    save_twin_open(&twin, content_path);
+    if (read_before) {
+        read_save_payload(&twin, directory, before, twin.len);
+    }
+
+    bytes = read_file(content_path, &size);
+    game = (struct retro_game_info){
+        .path = content_path, .data = bytes, .size = size,
+    };
+    adapter_init();
+    save_directory = directory;
+    require(retro_load_game(&game), "adapter rejected the reload content");
+    retro_unload_game();
+    free(bytes);
+
+    require(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) == NULL,
+            "RETRO_MEMORY_SAVE_RAM data is not null");
+    require(retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0u,
+            "RETRO_MEMORY_SAVE_RAM size is not zero");
+
+    if (read_before) {
+        read_save_payload(&twin, directory, after, twin.len);
+        require(memcmp(before, after, twin.len) == 0,
+                "the reload changed the save file");
+    }
+    save_twin_close(&twin);
+}
+
+/* save_corrupt <content> <save-dir>: a CRC-broken file is refused with exactly
+   one log line and the unload flush publishes the zeroed device image. */
+static void case_save_corrupt(const char *content_path, const char *directory)
+{
+    size_t size = 0u;
+    uint8_t *bytes;
+    struct save_twin twin;
+    uint8_t payload[LYNX_SAVE_DATA_MAX];
+    struct retro_game_info game;
+
+    save_twin_open(&twin, content_path);
+    require(twin.len == 128u, "the 93C46 save length is not 128");
+    write_corrupt_save(&twin, directory);
+
+    bytes = read_file(content_path, &size);
+    game = (struct retro_game_info){
+        .path = content_path, .data = bytes, .size = size,
+    };
+    adapter_init();
+    save_directory = directory;
+    save_log_lines = 0u;
+    require(retro_load_game(&game), "adapter rejected the corrupt-load content");
+    require(save_log_lines == 1u,
+            "the corrupt save did not log exactly one line");
+    require(strstr(last_save_log, "CRC mismatch") != NULL,
+            "the corrupt save log line does not name the CRC");
+    retro_unload_game();
+    free(bytes);
+
+    read_save_payload(&twin, directory, payload, twin.len);
+    for (size_t i = 0u; i < twin.len; ++i) {
+        require(payload[i] == 0u,
+                "the corrupt load did not flush a zeroed image");
+    }
+    save_twin_close(&twin);
 }
 
 /* HOST-04: the committed .info is the frontend's contract. Every advertised
@@ -1115,6 +1369,25 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "info_contract") == 0) {
         require(argc == 3, "info_contract expects a .info path");
         case_info_contract(argv[2]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "save_write") == 0) {
+        require(argc == 4, "save_write expects a content path and a save directory");
+        case_save_write(argv[2], argv[3]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "save_reload") == 0) {
+        require(argc == 5,
+                "save_reload expects a content path, a save directory and read|noread");
+        case_save_reload(argv[2], argv[3], argv[4]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "save_corrupt") == 0) {
+        require(argc == 4, "save_corrupt expects a content path and a save directory");
+        case_save_corrupt(argv[2], argv[3]);
         puts("libretro test: ok");
         return EXIT_SUCCESS;
     }

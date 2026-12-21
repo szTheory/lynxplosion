@@ -2,6 +2,7 @@
 #include "libretro.h"
 #include "lynxplosion.h"
 #include "lynxplosion_libretro_identity.h"
+#include "save_file.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,14 @@ static uint8_t *content;
 static size_t content_size;
 static unsigned clock_remainder;
 static bool guest_stopped;
+
+/* Host-owned save persistence. The core owns the EEPROM bytes and the key; the
+   adapter resolves the frontend save directory and schedules the flushes. */
+static lynx_save save_state;
+static uint8_t save_key[32];
+static size_t save_len;
+static unsigned save_run_count;
+static bool save_active;
 
 static uint32_t pixels[LYNX_FRAME_MAX_ROWS][LYNX_FRAME_WIDTH];
 static uint8_t pens[LYNX_FRAME_PENS_CAPACITY], palettes[LYNX_FRAME_PALETTE_CAPACITY];
@@ -88,8 +97,49 @@ static void clear_presentation(void)
     memset(pixels, 0, sizeof pixels);
 }
 
+/* The save module's static reason strings are forwarded as one warning line.
+   The prefix lets the adapter's own tests count save refusals without parsing
+   the module. */
+static void save_log(void *ctx, const char *message)
+{
+    (void)ctx;
+    if (log_message != NULL) {
+        log_message(RETRO_LOG_WARN, "Lynxplosion: save: %s\n", message);
+    }
+}
+
+/* A frontend that does not answer GET_SAVE_DIRECTORY, or answers null or
+   empty, disables persistence silently. The packaging smoke takes this path. */
+static const char *save_directory(void)
+{
+    const char *directory = NULL;
+    if (environment == NULL ||
+        !environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &directory) ||
+        directory == NULL || directory[0] == '\0') {
+        return NULL;
+    }
+    return directory;
+}
+
+static void save_flush(void)
+{
+    uint8_t image[LYNX_SAVE_DATA_MAX];
+    if (!save_active || machine == NULL || save_len == 0u) {
+        return;
+    }
+    if (lynx_eeprom_save(machine, save_key, image, save_len) == LYNX_OK) {
+        (void)lynx_save_store(&save_state, image, save_len);
+    }
+}
+
 void retro_unload_game(void)
 {
+    save_flush();
+    lynx_save_close(&save_state);
+    memset(save_key, 0, sizeof save_key);
+    save_len = 0u;
+    save_active = false;
+    save_run_count = 0u;
     lynx_machine_deinit(machine);
     free(machine);
     free(content);
@@ -236,6 +286,58 @@ static const struct retro_input_descriptor input_descriptors[] = {
     {0, 0, 0, 0, NULL},
 };
 
+/* Resolve the identity-and-config-keyed save for the machine just installed.
+   Called after retro_unload_game has flushed the old machine and after the new
+   machine, content and size are assigned, so the key and the byte-60 config
+   come from the new content. A content with no EEPROM (Rock Blaster, every BLL
+   demo) and an all-zero payload digest return silently with no log line. */
+static void save_open_for_machine(void)
+{
+    const char *directory = save_directory();
+    lynx_identity id;
+    uint8_t key[32];
+    uint8_t image[LYNX_SAVE_DATA_MAX];
+    size_t len = 0u;
+
+    if (directory == NULL || machine == NULL || content == NULL ||
+        content_size <= 60u) {
+        return;
+    }
+    if (lynx_get_identity(machine, &id) != LYNX_OK ||
+        !lynx_save_payload_digest_usable(id.payload_sha256)) {
+        return;
+    }
+    if (lynx_eeprom_key(machine, key) != LYNX_OK) {
+        return;
+    }
+    if (lynx_eeprom_save(machine, key, image, 128u) == LYNX_OK) {
+        len = 128u;
+    } else if (lynx_eeprom_save(machine, key, image, 512u) == LYNX_OK) {
+        len = 512u;
+    } else if (lynx_eeprom_save(machine, key, image, 2048u) == LYNX_OK) {
+        len = 2048u;
+    }
+    if (len == 0u) {
+        return;
+    }
+    (void)lynx_save_open(&save_state, directory, key, content[60u],
+                         (uint32_t)len, save_log, NULL);
+    /* A refused file keeps the module enabled so the unload flush can replace
+       it; a disabled directory does not. */
+    save_active = save_state.enabled;
+    if (!save_active) {
+        return;
+    }
+    memcpy(save_key, key, sizeof save_key);
+    save_len = len;
+    save_run_count = 0u;
+    /* The device is still idle right after load_content, which is the only
+       point where lynx_eeprom_load is accepted. */
+    if (lynx_save_load(&save_state, image, len) == LYNX_SAVE_OK) {
+        (void)lynx_eeprom_load(machine, key, image, len);
+    }
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -288,6 +390,7 @@ bool retro_load_game(const struct retro_game_info *game)
     machine = loaded;
     content = copy;
     content_size = game->size;
+    save_open_for_machine();
     lynx_identity id;
     if (lynx_get_identity(machine, &id) == LYNX_OK) {
         log_identity(&id, game->path);

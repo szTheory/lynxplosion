@@ -3,11 +3,16 @@
 # visibility, so the identity assertions must call the project-owned exported
 # accessor rather than the internal lynx_get_identity. Do not add core/ to the
 # include dirs; the fixtures are self-contained.
-add_executable(lynx-test-libretro ${CMAKE_CURRENT_LIST_DIR}/test_libretro.c)
+# The save cases call the shared host module directly (the adapter's copy is
+# hidden inside the shared library), so it is compiled into the test too.
+add_executable(lynx-test-libretro ${CMAKE_CURRENT_LIST_DIR}/test_libretro.c
+  ${PROJECT_SOURCE_DIR}/host/save_file.c)
 target_include_directories(lynx-test-libretro PRIVATE
   ${PROJECT_SOURCE_DIR}/include
   ${PROJECT_SOURCE_DIR}/third_party/libretro
-  ${PROJECT_SOURCE_DIR}/frontend/libretro)
+  ${PROJECT_SOURCE_DIR}/frontend/libretro
+  ${PROJECT_SOURCE_DIR}/host)
+target_compile_definitions(lynx-test-libretro PRIVATE _POSIX_C_SOURCE=200809L)
 target_link_libraries(lynx-test-libretro PRIVATE lynxplosion_libretro lynx_core_plain)
 lynx_warnings(lynx-test-libretro)
 set_target_properties(lynx-test-libretro PROPERTIES
@@ -53,6 +58,29 @@ lynx_add_test(NAME libretro.input_descriptors
   COMMAND lynx-test-libretro input_descriptors LABELS libretro TIMEOUT 30)
 lynx_add_test(NAME libretro.input_empty
   COMMAND lynx-test-libretro input_empty LABELS libretro TIMEOUT 30)
+# SAVE-01/02/08: two separate processes save through the adapter, exit and
+# reload the 93C46 EEPROM guest. The driver creates the frontend save directory
+# (the module creates only its own lynxplosion/ subdirectory) and removes WORK
+# on success so no .lsv reaches the artifact scan.
+lynx_add_test(NAME libretro.save_persist
+  COMMAND ${CMAKE_COMMAND}
+    -DTEST=$<TARGET_FILE:lynx-test-libretro>
+    -DCONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx
+    -DWRONG_CONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c66-16.lnx
+    -DWORK=${PROJECT_BINARY_DIR}/scratch/libretro/save_persist
+    -DCASE=persist
+    -P ${PROJECT_SOURCE_DIR}/tests/libretro/save_persist.cmake
+  LABELS libretro TIMEOUT 120)
+lynx_add_test(NAME libretro.save_corrupt
+  COMMAND ${CMAKE_COMMAND}
+    -DTEST=$<TARGET_FILE:lynx-test-libretro>
+    -DCONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx
+    -DWRONG_CONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c66-16.lnx
+    -DWORK=${PROJECT_BINARY_DIR}/scratch/libretro/save_corrupt
+    -DCASE=corrupt
+    -P ${PROJECT_SOURCE_DIR}/tests/libretro/save_persist.cmake
+  LABELS libretro TIMEOUT 120)
+
 lynx_add_test(NAME libretro.input_timing
   COMMAND ${CMAKE_COMMAND}
     -DROOT=${PROJECT_SOURCE_DIR}

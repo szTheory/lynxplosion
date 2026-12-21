@@ -244,8 +244,12 @@ endif()
 
 option(LYNX_LIBRETRO "Build the experimental libretro frontend" OFF)
 if(LYNX_LIBRETRO)
-  add_library(lynxplosion_libretro SHARED frontend/libretro/core.c)
+  # host/save_file.c is compiled into the adapter directly, never a sanitized
+  # static library: the shipped adapter stays uninstrumented.
+  add_library(lynxplosion_libretro SHARED frontend/libretro/core.c host/save_file.c)
   target_include_directories(lynxplosion_libretro SYSTEM PUBLIC third_party/libretro)
+  target_include_directories(lynxplosion_libretro PRIVATE ${PROJECT_SOURCE_DIR}/host)
+  target_compile_definitions(lynxplosion_libretro PRIVATE _POSIX_C_SOURCE=200809L)
   target_link_libraries(lynxplosion_libretro PRIVATE lynx_core_plain)
   set_target_properties(lynxplosion_libretro PROPERTIES
     PREFIX "" C_VISIBILITY_PRESET hidden)
