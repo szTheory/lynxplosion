@@ -212,70 +212,135 @@ static bool parent_acceptable(const char *save_dir)
            (unsigned)info.st_uid == (unsigned)geteuid();
 }
 
-/* Resolve the core-owned lynxplosion subdirectory. lstat before chmod: a
-   planted symlink or a foreign-owned entry is refused before any chmod, so a
-   symlink target is never modified. */
-static lynx_save_status resolve_directory(lynx_save *s)
+/* Open the core-owned lynxplosion subdirectory and verify it through the
+   descriptor. O_NOFOLLOW refuses a planted symlink before any fchmod, so a
+   symlink target is never modified, and every later operation is relative to
+   this descriptor, so a swapped intermediate directory cannot redirect it.
+   With create, a missing directory is made and its mode is forced to 0700;
+   without create, an existing directory must already be 0700. Returns -1 after
+   logging exactly one line. */
+static int open_directory_fd(lynx_save *s, bool create)
 {
     struct stat info;
     unsigned euid = (unsigned)geteuid();
-    bool existed;
+    int fd = open(s->dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 
-    existed = lstat(s->dir, &info) == 0;
-    if (!existed && errno != ENOENT) {
-        save_log(s, "save directory cannot be inspected");
-        return LYNX_SAVE_DISABLED;
-    }
-    if (existed) {
-        if (!S_ISDIR(info.st_mode) || S_ISLNK(info.st_mode) ||
-            (unsigned)info.st_uid != euid) {
-            save_log(s, "save directory is not a usable directory");
-            return LYNX_SAVE_DISABLED;
-        }
-    } else {
-        if (mkdir(s->dir, (mode_t)0700) != 0) {
+    if (fd < 0 && create && errno == ENOENT) {
+        if (mkdir(s->dir, (mode_t)0700) != 0 && errno != EEXIST) {
             save_log(s, "save directory cannot be created");
-            return LYNX_SAVE_DISABLED;
+            return -1;
         }
-        if (lstat(s->dir, &info) != 0) {
-            save_log(s, "save directory cannot be inspected");
-            return LYNX_SAVE_DISABLED;
-        }
-        if (!S_ISDIR(info.st_mode) || S_ISLNK(info.st_mode) ||
-            (unsigned)info.st_uid != euid) {
-            save_log(s, "save directory is not a usable directory");
-            return LYNX_SAVE_DISABLED;
-        }
+        fd = open(s->dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     }
-    if (chmod(s->dir, (mode_t)0700) != 0) {
+    if (fd < 0) {
+        save_log(s, "save directory is not a usable directory");
+        return -1;
+    }
+    if (fstat(fd, &info) != 0) {
+        save_log(s, "save directory cannot be inspected");
+        (void)close(fd);
+        return -1;
+    }
+    if (!S_ISDIR(info.st_mode) || (unsigned)info.st_uid != euid) {
+        save_log(s, "save directory is not a usable directory");
+        (void)close(fd);
+        return -1;
+    }
+    if (create && fchmod(fd, (mode_t)0700) != 0) {
         save_log(s, "save directory permissions cannot be set");
-        return LYNX_SAVE_DISABLED;
+        (void)close(fd);
+        return -1;
     }
-    if (lstat(s->dir, &info) != 0 ||
-        !lynx_save_directory_acceptable(S_ISDIR(info.st_mode) != 0,
-                                        S_ISLNK(info.st_mode) != 0,
+    if (fstat(fd, &info) != 0 ||
+        !lynx_save_directory_acceptable(S_ISDIR(info.st_mode) != 0, false,
                                         (unsigned)info.st_uid, euid,
                                         (unsigned)(info.st_mode & (mode_t)0777))) {
         save_log(s, "save directory is not a usable directory");
+        (void)close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static lynx_save_status resolve_directory(lynx_save *s, int *dir_fd)
+{
+    int fd = open_directory_fd(s, true);
+
+    if (fd < 0) {
         return LYNX_SAVE_DISABLED;
     }
+    *dir_fd = fd;
     return LYNX_SAVE_OK;
 }
 
-static lynx_save_status read_existing(lynx_save *s)
+/* The final name, "<64 lowercase hex>.lsv". Fixed length, so it can never
+   truncate. */
+#define LYNX_SAVE_NAME_BYTES 128u
+
+static void build_name(const lynx_save *s, char out[LYNX_SAVE_NAME_BYTES])
+{
+    char hex[65];
+
+    key_hex(s->key, hex);
+    (void)snprintf(out, LYNX_SAVE_NAME_BYTES, "%s.lsv", hex);
+}
+
+/* Create a unique temporary inside the already-verified directory. The name is
+   relative to the descriptor, so a swapped path cannot redirect it; O_EXCL and
+   O_NOFOLLOW refuse a pre-existing entry or a planted symlink. */
+static int open_temporary(int dir_fd, const char *hex,
+                          char name[LYNX_SAVE_NAME_BYTES])
+{
+    static unsigned serial;
+    unsigned attempt;
+
+    for (attempt = 0u; attempt < 32u; ++attempt) {
+        int written = snprintf(name, LYNX_SAVE_NAME_BYTES, ".%s.lsv.tmp.%ld.%u",
+                               hex, (long)getpid(), ++serial);
+        int fd;
+
+        if (written < 0 || (size_t)written >= LYNX_SAVE_NAME_BYTES) {
+            return -1;
+        }
+        fd = openat(dir_fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+                                     O_CLOEXEC, (mode_t)0600);
+        if (fd >= 0) {
+            return fd;
+        }
+        if (errno != EEXIST) {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+/* fsync that retries an interrupted call; any other error is a real failure. */
+static bool fsync_retry(int fd)
+{
+    while (fsync(fd) != 0) {
+        if (errno != EINTR) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static lynx_save_status read_existing(lynx_save *s, int dir_fd)
 {
     uint8_t buffer[LYNX_SAVE_HEADER_BYTES + LYNX_SAVE_DATA_MAX];
     struct stat info;
     unsigned euid = (unsigned)geteuid();
     size_t expected = (size_t)LYNX_SAVE_HEADER_BYTES + (size_t)s->data_len;
     size_t got = 0u;
+    char name[LYNX_SAVE_NAME_BYTES];
     int fd;
 
+    build_name(s, name);
     /* O_NONBLOCK so a FIFO at the final path returns immediately and reaches
        the non-regular refusal below; it never blocks waiting for a writer. It
        has no effect on a regular file, and every non-regular file is refused
        by the fstat check. */
-    fd = open(s->path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    fd = openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         if (errno == ENOENT) {
             s->have_last = false;
@@ -372,6 +437,7 @@ lynx_save_status lynx_save_open(lynx_save *s, const char *save_dir,
 {
     size_t dir_len;
     lynx_save_status status;
+    int dir_fd = -1;
 
     if (s == NULL) {
         return LYNX_SAVE_REFUSED;
@@ -405,12 +471,14 @@ lynx_save_status lynx_save_open(lynx_save *s, const char *save_dir,
         s->enabled = false;
         return LYNX_SAVE_DISABLED;
     }
-    status = resolve_directory(s);
+    status = resolve_directory(s, &dir_fd);
     if (status != LYNX_SAVE_OK) {
         s->enabled = false;
         return status;
     }
-    return read_existing(s);
+    status = read_existing(s, dir_fd);
+    (void)close(dir_fd);
+    return status;
 }
 
 lynx_save_status lynx_save_load(const lynx_save *s, uint8_t *out, size_t len)
@@ -432,12 +500,13 @@ lynx_save_status lynx_save_store(lynx_save *s, const uint8_t *bytes, size_t len)
 {
     uint8_t file[LYNX_SAVE_HEADER_BYTES + LYNX_SAVE_DATA_MAX];
     char hex[65];
-    char temporary[LYNX_SAVE_PATH_MAX];
+    char name[LYNX_SAVE_NAME_BYTES];
+    char temporary[LYNX_SAVE_NAME_BYTES];
     size_t total;
     size_t offset;
     bool failed = false;
+    int dir_fd;
     int fd;
-    int written;
 
     if (s == NULL) {
         return LYNX_SAVE_REFUSED;
@@ -463,15 +532,18 @@ lynx_save_status lynx_save_store(lynx_save *s, const uint8_t *bytes, size_t len)
     put_u32le(file + LYNX_SAVE_PREFIX_BYTES + len,
               lynx_save_crc32(file, LYNX_SAVE_PREFIX_BYTES + len));
 
-    key_hex(s->key, hex);
-    written = snprintf(temporary, sizeof temporary, "%s/.%s.lsv.tmp.XXXXXX",
-                       s->dir, hex);
-    if (written < 0 || (size_t)written >= sizeof temporary) {
-        log_failure_once(s, "save temporary path is too long");
+    /* Re-open and re-verify the core-owned directory for this write, then
+       operate only through its descriptor: a swapped intermediate directory
+       cannot redirect the temporary or the rename. */
+    dir_fd = open_directory_fd(s, false);
+    if (dir_fd < 0) {
         return LYNX_SAVE_IO;
     }
-    fd = mkstemp(temporary);
+    key_hex(s->key, hex);
+    build_name(s, name);
+    fd = open_temporary(dir_fd, hex, temporary);
     if (fd < 0) {
+        (void)close(dir_fd);
         log_failure_once(s, "save temporary file cannot be created");
         return LYNX_SAVE_IO;
     }
@@ -494,27 +566,23 @@ lynx_save_status lynx_save_store(lynx_save *s, const uint8_t *bytes, size_t len)
         }
         offset += (size_t)count;
     }
-    if (!failed && fsync(fd) != 0) {
+    if (!failed && !fsync_retry(fd)) {
         failed = true;
     }
     if (close(fd) != 0) {
         failed = true;
     }
-    if (!failed && rename(temporary, s->path) != 0) {
+    if (!failed && renameat(dir_fd, temporary, dir_fd, name) != 0) {
         failed = true;
     }
     if (failed) {
-        (void)unlink(temporary);
+        (void)unlinkat(dir_fd, temporary, 0);
+        (void)close(dir_fd);
         log_failure_once(s, "save file write failed");
         return LYNX_SAVE_IO;
     }
-    {
-        int directory_fd = open(s->dir, O_RDONLY | O_DIRECTORY);
-        if (directory_fd >= 0) {
-            (void)fsync(directory_fd); /* EINVAL/ENOTSUP means unsupported */
-            (void)close(directory_fd);
-        }
-    }
+    (void)fsync_retry(dir_fd); /* EINVAL/ENOTSUP means unsupported */
+    (void)close(dir_fd);
     memcpy(s->last, bytes, len);
     s->have_last = true;
     s->failure_logged = false;
