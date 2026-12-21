@@ -1,11 +1,13 @@
 #!/bin/sh
 # Build the project-authored cc65 cartridge fixture with the pinned cc65 V2.19.
 #
-#   sh scripts/build-shim-cart-v219.sh [--harness PATH]
+#   sh scripts/build-shim-cart-v219.sh [--out DIR] [--harness PATH]
 #
-# Writes build/toolchain/shim-cart-v219.lnx from fixtures/cart/shim-cart.c with
-# the toolchain built by scripts/build-cc65-v219.sh. The intermediate .o and .s
-# files cl65 writes in the build directory are removed.
+# Writes DIR/shim-cart-v219.lnx from fixtures/cart/shim-cart.c with the
+# toolchain built by scripts/build-cc65-v219.sh. --out defaults to
+# build/toolchain; the blocker and boot records land beside the fixture in the
+# same directory. The intermediate .o and .s files cl65 writes in the build
+# directory are removed.
 #
 # A toolchain blocker, a cl65 failure, a missing fixture or a 512-byte fixture
 # is a named blocker, never an unrecorded nonzero exit: the first line of
@@ -25,14 +27,20 @@ set -eu
 set -f
 
 usage() {
-  printf 'usage: build-shim-cart-v219.sh [--harness PATH]\n' >&2
+  printf 'usage: build-shim-cart-v219.sh [--out DIR] [--harness PATH]\n' >&2
   exit 2
 }
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+out_dir=$root/build/toolchain
 harness=
 while [ "$#" -gt 0 ]; do
   case $1 in
+    --out)
+      [ "$#" -ge 2 ] || usage
+      out_dir=$2
+      shift 2
+      ;;
     --harness)
       [ "$#" -ge 2 ] || usage
       harness=$2
@@ -43,6 +51,10 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+case $out_dir in
+  /*) ;;
+  *) out_dir=$PWD/$out_dir ;;
+esac
 if [ -n "$harness" ]; then
   case $harness in
     /*) ;;
@@ -52,7 +64,6 @@ fi
 
 cc65=$root/build/pins/cc65-v219
 source_file=$root/fixtures/cart/shim-cart.c
-out_dir=$root/build/toolchain
 out=$out_dir/shim-cart-v219.lnx
 build_blocker=$out_dir/shim-cart-v219.build-blocker
 boot_blocker=$out_dir/shim-cart-v219.boot-blocker

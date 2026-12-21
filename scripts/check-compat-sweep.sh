@@ -386,7 +386,7 @@ if selected shim_cart_v219; then
   printf '== build the V2.19 fixture\n'
   sh scripts/build-cc65-v219.sh >&2 ||
     finding "the V2.19 toolchain build failed"
-  sh scripts/build-shim-cart-v219.sh --harness "$harness" >&2 ||
+  sh scripts/build-shim-cart-v219.sh --out "$out" --harness "$harness" >&2 ||
     finding "the V2.19 fixture build failed"
 fi
 
