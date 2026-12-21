@@ -17,8 +17,10 @@ The save lives in a core-owned subdirectory of the frontend save directory:
 ```
 
 - The `lynxplosion/` subdirectory is created with mode `0700` when it is
-  missing. No other directory is ever created; a missing parent is a refusal,
-  not something to build.
+  missing. It is opened with `O_DIRECTORY | O_NOFOLLOW` and verified through
+  the descriptor (type, owner and mode), and every read and publish is relative
+  to that descriptor. No other directory is ever created; a missing parent is a
+  refusal, not something to build.
 - The file name is the full 64-character lowercase hex of the 32-byte key
   followed by `.lsv`. A truncated name was rejected: two different contents
   that share a prefix would load each other's save.
@@ -58,13 +60,14 @@ header and the key as well as the payload, so header corruption is caught too.
 
 ## Validation and refusal
 
-A read validates, in order: the file opens with `O_NOFOLLOW` and `O_CLOEXEC`;
-`lstat` and `fstat` show a regular file, not a symlink, owned by the current
+A read validates, in order: the file opens with `O_NOFOLLOW`, `O_CLOEXEC` and
+`O_NONBLOCK`; `fstat` shows a regular file, not a symlink, owned by the current
 user, of exactly the expected size; the read is complete; one extra byte read
 returns end of file; then the magic, version, configuration selector, length,
 key and CRC are each checked before any payload byte is copied. A save whose key
 does not match the loaded content is refused with a key mismatch and is never
-returned under another key.
+returned under another key. The non-blocking open makes a FIFO at the path
+return immediately so it is refused as non-regular instead of blocking.
 
 Every refusal:
 
@@ -86,14 +89,16 @@ A store first compares the bytes with the last bytes read from or written to
 disk; identical bytes are a no-op, so an idle flush writes nothing. A changed
 store:
 
-1. creates a same-directory temporary named `.<64 hex>.lsv.tmp.XXXXXX` with
-   `mkstemp`;
+1. creates a unique same-directory temporary named
+   `.<64 hex>.lsv.tmp.<pid>.<serial>` with
+   `openat(..., O_CREAT | O_EXCL | O_NOFOLLOW)` relative to the verified
+   directory descriptor;
 2. sets the file mode to `0600`;
 3. writes the whole file through an `EINTR`-retrying loop that treats a
    zero-byte return as a failure;
-4. `fsync`s the file;
-5. `rename`s it over the destination;
-6. `fsync`s the directory where the platform supports it.
+4. `fsync`s the file, retrying an interrupted call;
+5. `renameat`s it over the destination through the same directory descriptor;
+6. `fsync`s the directory descriptor where the platform supports it.
 
 Any failure before the rename removes the temporary and returns an I/O error,
 leaving the previous file byte-identical and no temporary entry behind. Because
@@ -103,10 +108,12 @@ within that filesystem.
 ## Hardening
 
 - The save directory must be a real directory owned by the current user with
-  mode `0700`. `lstat` runs before any `chmod`, so a planted symlink's target is
-  never modified.
-- The save file is opened with `O_NOFOLLOW`, so a symlink at the save path is
-  refused rather than followed.
+  mode `0700`. It is opened with `O_DIRECTORY | O_NOFOLLOW` and checked with
+  `fstat` before any `fchmod`, so a planted symlink's target is never modified;
+  reads and renames are relative to that descriptor, so a swapped intermediate
+  directory cannot redirect them.
+- The save file is opened with `O_NOFOLLOW` and `O_NONBLOCK`, so a symlink or a
+  FIFO at the save path is refused rather than followed or blocked on.
 - The read is bounded by the exact expected size, never by a larger fixed
   buffer, and the maximum is 2,104 bytes.
 - The save-directory string is length-checked before it is copied into the
@@ -133,9 +140,10 @@ No other host path writes the save.
 `lynx-run` is a diagnostic tool whose value is that it writes nothing unless
 asked. It persists only when given `--save-dir DIR`, and then uses the same
 module, the same key and the same file name. Without the flag it writes no file
-and creates no `lynxplosion/` directory. A content with no EEPROM logs one line
-and continues, and a missing or unusable directory logs the module's one line;
-neither changes the exit status or the runner's two-line standard output.
+and creates no `lynxplosion/` directory. A content with no EEPROM or an
+unusable content identity logs one line and continues, and a missing or unusable
+directory logs the module's one line; neither changes the exit status or the
+runner's two-line standard output.
 
 ## No `.srm`
 
