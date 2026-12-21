@@ -72,6 +72,14 @@ that notice and ships the Lynxplosion core separately from the frontend.
   `fixtures/shim/shim.s` under owner approval O2. The existing cc65 runtime
   notice (`docs/licenses/cc65-zlib.txt`) covers it. It does not involve boot-ROM
   or firmware content. `docs/policy/exposure-record.md` records the exposure.
+- **cc65 V2.19 `libsrc/lynx/bootldr.s` stage-1 signature** (zlib, cc65 project):
+  the 52-byte V2.19 stage-1 signature is reproduced as fixture data in
+  `fixtures/shim/shim.s` and the generated `core/shim_image.h`, under the same
+  owner approval O2 as the pinned plaintext. The V2.19 source is pinned at commit
+  `555282497c3ecf8b313d87d5973093af19c35bd5` and carries the zlib licence
+  (`docs/licenses/cc65-zlib.txt`). It does not reproduce boot-ROM or firmware
+  content, and no clean-room rights claim is published.
+  `docs/policy/exposure-record.md` records the read and build exposure.
 
 ## Project-authored Phase 3 diagnostic fixture
 
