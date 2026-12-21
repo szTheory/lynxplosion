@@ -246,6 +246,26 @@ static bool path_exists(const char *path)
     return lstat(path, &info) == 0;
 }
 
+/* Number of same-directory temporary entries, or -1 when the directory cannot
+   be read. A failed store must leave none behind. */
+static int count_temporaries(const char *dir)
+{
+    DIR *directory = opendir(dir);
+    struct dirent *entry;
+    int count = 0;
+
+    if (directory == NULL) {
+        return -1;
+    }
+    while ((entry = readdir(directory)) != NULL) {
+        if (strstr(entry->d_name, ".tmp.") != NULL) {
+            count++;
+        }
+    }
+    (void)closedir(directory);
+    return count;
+}
+
 /* ---- Cases -------------------------------------------------------------- */
 
 static void case_format(const char *work)
@@ -666,17 +686,19 @@ static void case_atomic(const char *work)
     char saves[LYNX_SAVE_PATH_MAX];
     char dir[LYNX_SAVE_PATH_MAX];
     char path[LYNX_SAVE_PATH_MAX];
+    char other_path[LYNX_SAVE_PATH_MAX];
     uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t other_key[LYNX_SAVE_KEY_BYTES];
     uint8_t first_payload[128];
     uint8_t second_payload[128];
     uint8_t before_file[LYNX_SAVE_HEADER_BYTES + 128];
     uint8_t after_file[LYNX_SAVE_HEADER_BYTES + 128];
     size_t before_len = 0u;
     size_t after_len = 0u;
+    struct stat info;
     test_log log = {0, {0}};
     lynx_save state;
     int written;
-    int temporary_count = 0;
 
     if (geteuid() == 0) {
         fprintf(stderr, "hostsave.atomic: requires a non-root effective uid\n");
@@ -692,11 +714,13 @@ static void case_atomic(const char *work)
     written = snprintf(dir, sizeof dir, "%s/lynxplosion", saves);
     CHECK(written > 0 && (size_t)written < sizeof dir);
     fill_key(key, 51u);
+    fill_key(other_key, 52u);
     fill_payload(first_payload, sizeof first_payload, 17u);
     fill_payload(second_payload, sizeof second_payload, 93u);
 
-    /* Reach the write path: open while the directory is 0700, then take write
-       permission away so mkstemp fails inside lynx_save_store. */
+    /* Store one good file, then take the directory mode away. The store
+       re-verifies the core-owned directory and refuses before creating a
+       temporary, so the previous file stays byte-identical. */
     CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) == LYNX_SAVE_OK);
     CHECK(lynx_save_store(&state, first_payload, sizeof first_payload) == LYNX_SAVE_OK);
     expected_path(path, saves, key);
@@ -710,25 +734,35 @@ static void case_atomic(const char *work)
     CHECK(read_file(path, after_file, sizeof after_file, &after_len));
     CHECK(after_len == before_len);
     CHECK(memcmp(after_file, before_file, before_len) == 0);
-
-    {
-        DIR *directory = opendir(dir);
-        struct dirent *entry;
-
-        CHECK(directory != NULL);
-        if (directory != NULL) {
-            while ((entry = readdir(directory)) != NULL) {
-                if (strstr(entry->d_name, ".tmp.") != NULL) {
-                    temporary_count++;
-                }
-            }
-            CHECK(closedir(directory) == 0);
-        }
-    }
-    CHECK(temporary_count == 0);
+    CHECK(count_temporaries(dir) == 0);
 
     CHECK(chmod(dir, (mode_t)0700) == 0);
     lynx_save_close(&state);
+
+    /* A temporary is really created and the rename fails: a directory sits at
+       the other key's final path. The failed store removes its temporary and
+       leaves both the planted directory and the first key's good file intact. */
+    expected_path(other_path, saves, other_key);
+    CHECK(make_dir(other_path, 0700u));
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, saves, other_key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_REFUSED);
+    CHECK(log.count == 1);
+    CHECK(state.enabled);
+    CHECK(!state.have_last);
+
+    reset_log(&log);
+    CHECK(lynx_save_store(&state, second_payload, sizeof second_payload) == LYNX_SAVE_IO);
+    CHECK(log.count == 1);
+    CHECK(count_temporaries(dir) == 0);
+    CHECK(lstat(other_path, &info) == 0);
+    CHECK(S_ISDIR(info.st_mode));
+    CHECK(read_file(path, after_file, sizeof after_file, &after_len));
+    CHECK(after_len == before_len);
+    CHECK(memcmp(after_file, before_file, before_len) == 0);
+    lynx_save_close(&state);
+    CHECK(rmdir(other_path) == 0);
+
     CHECK(remove_tree(work));
 }
 
