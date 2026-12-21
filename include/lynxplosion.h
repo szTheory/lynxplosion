@@ -744,8 +744,9 @@ lynx_status lynx_guest_ticks(const lynx_machine *m, uint64_t *ticks);
    (bank 0 followed by bank 1), and object_len is the complete image length
    including the 64-byte header. entry_addr is the first CPU address. Before
    any load, the content and startup fields are zero. reserved is always zero.
-   timing_policy is the immutable LYNX_TIMING_POLICY_* chosen at
-   initialization. */
+   shim_signature_profile is the LYNX_SHIM_SIGNATURE_* matched by a shim load,
+   and is zero unless a shim load matched a named entry. timing_policy is the
+   immutable LYNX_TIMING_POLICY_* chosen at initialization. */
 typedef struct lynx_identity {
     uint32_t profile;    /* LYNX_PROFILE_* */
     uint32_t ram_policy; /* LYNX_RAM_POLICY_* */
@@ -766,6 +767,7 @@ typedef struct lynx_identity {
     uint32_t audio_channels;
     uint32_t audio_bits;
     uint8_t payload_sha256[32]; /* normalized-payload SHA-256; zero unless LNX */
+    uint32_t shim_signature_profile; /* LYNX_SHIM_SIGNATURE_*; zero unless a shim load */
 } lynx_identity;
 
 /* Side-effect-free inspect. NULL m or out gives LYNX_ERR_ARGUMENT; a
@@ -792,8 +794,9 @@ lynx_status lynx_state_digest(const lynx_machine *m, uint8_t out[32]);
    (the project VERSION used by the installed config and version files): it
    changes only for an incompatible public API change, is append-only, and is
    never renumbered. A consumer may assert it at compile time and compare it
-   with lynx_api_version() at run time. */
-#define LYNX_API_VERSION 4u
+   with lynx_api_version() at run time. Version 5 appends shim_signature_profile
+   to lynx_identity. */
+#define LYNX_API_VERSION 5u
 uint32_t lynx_api_version(void);
 
 /* Identity of this core build, as a NUL-terminated string of the form

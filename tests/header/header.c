@@ -18,8 +18,13 @@ _Static_assert(LYNX_UART_TX_FLAG_BREAK == 2u, "UART break flag value");
 _Static_assert(offsetof(lynx_uart_tx_row, byte) == 8, "UART TX byte offset");
 _Static_assert(offsetof(lynx_uart_tx_row, flags) == 9, "UART TX flags offset");
 _Static_assert(offsetof(lynx_uart_tx_row, reserved) == 10, "UART TX reserved offset");
-_Static_assert(sizeof(lynx_identity) == 136, "identity layout");
+/* The uint64_t ram_seed gives lynx_identity 8-byte alignment, so the appended
+   shim_signature_profile (a uint32_t at offset 136) ends at byte 140 and the
+   compiler pads the struct to 144; the trailing 4 bytes are alignment padding. */
+_Static_assert(sizeof(lynx_identity) == 144, "identity layout");
 _Static_assert(offsetof(lynx_identity, payload_sha256) == 104, "identity payload digest offset");
+_Static_assert(offsetof(lynx_identity, shim_signature_profile) == 136,
+               "identity shim signature profile offset");
 _Static_assert(sizeof(lynx_audio_event) == 16, "audio event layout");
 _Static_assert(sizeof(lynx_pcm_frame) == 4, "PCM frame layout");
 _Static_assert(sizeof(lynx_av_buffers) == 96, "A/V buffers layout");
@@ -42,6 +47,9 @@ _Static_assert(LYNX_CONTENT_LNX == 3, "LNX content format id");
 _Static_assert(LYNX_STARTUP_A == 1, "tier A startup id");
 _Static_assert(LYNX_STARTUP_CART == 2, "cart startup id");
 _Static_assert(LYNX_STARTUP_SHIM == 3, "shim startup id");
+_Static_assert(LYNX_SHIM_SIGNATURE_NONE == 0, "shim signature profile none id");
+_Static_assert(LYNX_SHIM_SIGNATURE_PINNED == 1, "shim signature profile pinned id");
+_Static_assert(LYNX_SHIM_SIGNATURE_CC65_V219 == 2, "shim signature profile cc65 v219 id");
 _Static_assert(LYNX_STOP_HALT == 3, "stop reason HALT value");
 _Static_assert(LYNX_STOP_WATCH == 2, "stop reason WATCH value");
 _Static_assert(LYNX_STOP_UNDEFINED == 4, "stop reason UNDEFINED value");
@@ -70,7 +78,7 @@ _Static_assert(LYNX_REG_CPU_LATCH == 7, "register id CPU_LATCH");
 _Static_assert(LYNX_REG_MAPCTL == 8, "register id MAPCTL");
 _Static_assert(LYNX_REG_COUNT == 9, "register count");
 _Static_assert(LYNX_ADDRESS_SPACE == 0x10000u, "address space size");
-_Static_assert(LYNX_API_VERSION == 4u, "API version value");
+_Static_assert(LYNX_API_VERSION == 5u, "API version value");
 
 static void (*const config_default_fn)(lynx_config *) = lynx_config_default;
 static const char *(*const profile_name_fn)(uint32_t) = lynx_profile_name;

@@ -643,6 +643,7 @@ static void case_identity(void)
     CHECK_EQ_U64(id.audio_rate_den, LYNX_AUDIO_RATE_DEN);
     CHECK_EQ_U64(id.audio_channels, LYNX_AUDIO_PCM_CHANNELS);
     CHECK_EQ_U64(id.audio_bits, LYNX_AUDIO_PCM_BITS);
+    CHECK_EQ_U64(id.shim_signature_profile, LYNX_SHIM_SIGNATURE_NONE);
 
     CHECK_EQ_U64(load_bll_at(m, tracer_image, sizeof tracer_image, 0x0200u), LYNX_OK);
     memset(&id, 0xA5, sizeof id);
@@ -664,6 +665,7 @@ static void case_identity(void)
     CHECK_EQ_U64(id.audio_rate_den, LYNX_AUDIO_RATE_DEN);
     CHECK_EQ_U64(id.audio_channels, LYNX_AUDIO_PCM_CHANNELS);
     CHECK_EQ_U64(id.audio_bits, LYNX_AUDIO_PCM_BITS);
+    CHECK_EQ_U64(id.shim_signature_profile, LYNX_SHIM_SIGNATURE_NONE);
     char hex[65];
     lynx__sha256_hex(id.content_sha256, hex);
     CHECK(strcmp(hex, "bab6f7ea8d9ba129db7e7a776f61a73162ccd67f2348d3a17a31ae7dda31da4e") == 0);
@@ -1988,6 +1990,7 @@ static void case_lnx_shim_load(void)
     CHECK_EQ_U64(id.content_len, 530u);
     CHECK_EQ_U64(id.object_len, image_len);
     CHECK_EQ_U64(id.entry_addr, LYNX__SHIM_ENTRY);
+    CHECK_EQ_U64(id.shim_signature_profile, LYNX_SHIM_SIGNATURE_PINNED);
     CHECK(memcmp(id.content_sha256, want_image_sha, 32u) == 0);
     CHECK(memcmp(id.payload_sha256, want_payload_sha, 32u) == 0);
     CHECK_EQ_U64(m->cart.capacity, 1024u * 256u);
@@ -2033,6 +2036,7 @@ static void case_lnx_shim_load(void)
         CHECK_EQ_U64(v219_id.content_format, LYNX_CONTENT_LNX);
         CHECK_EQ_U64(v219_id.startup_tier, LYNX_STARTUP_SHIM);
         CHECK_EQ_U64(v219_id.entry_addr, LYNX__SHIM_ENTRY);
+        CHECK_EQ_U64(v219_id.shim_signature_profile, LYNX_SHIM_SIGNATURE_CC65_V219);
         CHECK_EQ_U64(lynx_watch_configure(m, 0x8000u, 1u), LYNX_OK);
         uint64_t v219_consumed = 0u;
         lynx_stop_reason v219_stop = LYNX_STOP_BUDGET;

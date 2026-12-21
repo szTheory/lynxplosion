@@ -764,6 +764,7 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
     m->content_format = LYNX_CONTENT_LNX;
     m->startup_tier = LYNX_STARTUP_SHIM;
     m->object_len = (uint32_t)len;
+    m->shim_signature_profile = matched_profile;
     memcpy(m->content_sha256, image_sha256, sizeof m->content_sha256);
     memcpy(m->payload_sha256, payload_sha256, sizeof m->payload_sha256);
     m->entry_addr = LYNX__SHIM_ENTRY;

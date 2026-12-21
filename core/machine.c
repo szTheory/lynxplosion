@@ -186,6 +186,7 @@ void lynx__power_on(lynx_machine *m)
     m->startup_tier = LYNX_STARTUP_NONE;
     m->entry_addr = 0u;
     m->object_len = 0u;
+    m->shim_signature_profile = LYNX_SHIM_SIGNATURE_NONE;
     memset(m->content_sha256, 0, sizeof m->content_sha256);
     memset(m->payload_sha256, 0, sizeof m->payload_sha256);
     lynx__cart_reset(m);
@@ -2563,6 +2564,7 @@ lynx_status lynx_get_identity(const lynx_machine *m, lynx_identity *out)
     out->startup_tier = m->startup_tier;
     out->entry_addr = m->entry_addr;
     out->object_len = m->object_len;
+    out->shim_signature_profile = m->shim_signature_profile;
     out->audio_policy = LYNX_AUDIO_POLICY_DIGITAL_1;
     out->audio_rate_num = LYNX_AUDIO_RATE_NUM;
     out->audio_rate_den = LYNX_AUDIO_RATE_DEN;

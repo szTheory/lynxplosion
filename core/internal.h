@@ -817,6 +817,7 @@ struct lynx_machine {
     uint8_t cost_model; /* LYNX__COST_*: prices every bus cycle; flat5 after power-on */
     uint32_t has_content, content_addr, content_len;
     uint32_t content_format, startup_tier, entry_addr, object_len;
+    uint32_t shim_signature_profile; /* LYNX_SHIM_SIGNATURE_*; zero unless a shim load */
     uint8_t content_sha256[32]; /* SHA-256 of the accepted image bytes; zero before a load */
     uint8_t mapctl; /* provisional byte latch; all written bits are retained */
     uint8_t cpu_page_latch; /* zero invalid; page+1 for the latest eligible RAM access */
