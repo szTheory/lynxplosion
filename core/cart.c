@@ -22,7 +22,7 @@ _Static_assert(sizeof lynx__shim_image == LYNX__CART_ROM_WINDOW,
 _Static_assert(sizeof lynx__shim_signature == LYNX__SHIM_SIGNATURE_LEN,
                "the shim signature is 52 bytes");
 _Static_assert(sizeof lynx__shim_signature_v219 == LYNX__SHIM_SIGNATURE_LEN,
-               "the V2.19 shim signature is 52 bytes");
+               "the cc65 V219 shim signature is 52 bytes");
 _Static_assert(sizeof lynx__shim_plaintext == LYNX__SHIM_PLAINTEXT_LEN,
                "the shim plaintext is 50 bytes");
 

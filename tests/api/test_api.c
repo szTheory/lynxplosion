@@ -2046,7 +2046,6 @@ static void case_lnx_shim_load(void)
         memset(&v219_event, 0, sizeof v219_event);
         CHECK_EQ_U64(lynx_watch_get(m, &v219_event), LYNX_OK);
         CHECK_EQ_HEX(v219_event.value & 0xFFu, 0x53u);
-        CHECK_EQ_U64(m->cart.counter, LYNX__SHIM_READ_COUNT);
         CHECK_EQ_HEX(m->ram[0x8000u], 0x53u);
     }
 

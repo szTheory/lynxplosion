@@ -310,7 +310,7 @@ lynx_status lynx_load_lnx(lynx_machine *m, const uint8_t *bytes, size_t len);
    container is the same subset as lynx_load_lnx, including the bank split and
    the LYNX_ERR_LNX_1MB declared-total refusal. The image must also be a named
    cc65 image whose first 52 data bytes equal one of the accepted stage-1
-   signatures in full: the pinned cc65 signature or the cc65 V2.19 signature.
+   signatures in full: the pinned cc65 signature or the cc65 V219 signature.
    The top 512 bytes of bank 0 (capacity0 - 512 through
    capacity0) must be free: any supplied image byte there that is nonzero is
    refused, because the shim is installed there. The core validates the
