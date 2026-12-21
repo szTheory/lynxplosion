@@ -118,6 +118,10 @@ if [ "$fetch_rc" -ne 0 ]; then
 fi
 
 export CC65_HOME="$dir"
+# A rebuild invalidates any prior cache stamp first: if a make step fails while
+# lynx.lib survives, a later run must not pass the cache check and report the
+# failed attempt as cached.
+rm -f "$build_stamp" "$build_list"
 build_start=$(date +%s)
 
 run_make() {
