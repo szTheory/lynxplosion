@@ -481,6 +481,10 @@ lynx_save_status lynx_save_store(lynx_save *s, const uint8_t *bytes, size_t len)
             failed = true;
             break;
         }
+        if (count == 0) {
+            failed = true;
+            break;
+        }
         offset += (size_t)count;
     }
     if (!failed && fsync(fd) != 0) {

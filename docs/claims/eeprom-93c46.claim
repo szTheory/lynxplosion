@@ -4,5 +4,5 @@ content_sha256 = 6a7c6a80f1a7b765913d53fe58ca9de636bb36483ec4256e8558c3025d8ad1b
 startup_tier = shim
 boot_path = shim
 evidence_tier = R
-inventory_sha256 = 3adc593a4c2f2d264042eaf94f2a276d3d8af304826fe5cebc9a63cb323d645a
+inventory_sha256 = 4b51c8f28c4a9d0e6cd93b7d201e1cbc43011d3e776b6bb4300991960adce7fa
 evidence = det.eeprom_transcript api.eeprom_commands toolchain.eeprom_guest

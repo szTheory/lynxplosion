@@ -618,6 +618,183 @@ static void case_change(const char *work)
     CHECK(remove_tree(work));
 }
 
+static void case_atomic(const char *work)
+{
+    char saves[LYNX_SAVE_PATH_MAX];
+    char dir[LYNX_SAVE_PATH_MAX];
+    char path[LYNX_SAVE_PATH_MAX];
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t first_payload[128];
+    uint8_t second_payload[128];
+    uint8_t before_file[LYNX_SAVE_HEADER_BYTES + 128];
+    uint8_t after_file[LYNX_SAVE_HEADER_BYTES + 128];
+    size_t before_len = 0u;
+    size_t after_len = 0u;
+    test_log log = {0, {0}};
+    lynx_save state;
+    int written;
+    int temporary_count = 0;
+
+    if (geteuid() == 0) {
+        fprintf(stderr, "hostsave.atomic: requires a non-root effective uid\n");
+        check_failures++;
+        return;
+    }
+
+    CHECK(remove_tree(work));
+    CHECK(make_dirs(work));
+    written = snprintf(saves, sizeof saves, "%s/saves", work);
+    CHECK(written > 0 && (size_t)written < sizeof saves);
+    CHECK(make_dir(saves, 0700u));
+    written = snprintf(dir, sizeof dir, "%s/lynxplosion", saves);
+    CHECK(written > 0 && (size_t)written < sizeof dir);
+    fill_key(key, 51u);
+    fill_payload(first_payload, sizeof first_payload, 17u);
+    fill_payload(second_payload, sizeof second_payload, 93u);
+
+    /* Reach the write path: open while the directory is 0700, then take write
+       permission away so mkstemp fails inside lynx_save_store. */
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) == LYNX_SAVE_OK);
+    CHECK(lynx_save_store(&state, first_payload, sizeof first_payload) == LYNX_SAVE_OK);
+    expected_path(path, saves, key);
+    CHECK(read_file(path, before_file, sizeof before_file, &before_len));
+    CHECK_EQ_U64(before_len, LYNX_SAVE_HEADER_BYTES + 128u);
+    CHECK(chmod(dir, (mode_t)0500) == 0);
+
+    reset_log(&log);
+    CHECK(lynx_save_store(&state, second_payload, sizeof second_payload) == LYNX_SAVE_IO);
+    CHECK(log.count == 1);
+    CHECK(read_file(path, after_file, sizeof after_file, &after_len));
+    CHECK(after_len == before_len);
+    CHECK(memcmp(after_file, before_file, before_len) == 0);
+
+    {
+        DIR *directory = opendir(dir);
+        struct dirent *entry;
+
+        CHECK(directory != NULL);
+        if (directory != NULL) {
+            while ((entry = readdir(directory)) != NULL) {
+                if (strstr(entry->d_name, ".tmp.") != NULL) {
+                    temporary_count++;
+                }
+            }
+            CHECK(closedir(directory) == 0);
+        }
+    }
+    CHECK(temporary_count == 0);
+
+    CHECK(chmod(dir, (mode_t)0700) == 0);
+    lynx_save_close(&state);
+    CHECK(remove_tree(work));
+}
+
+static void case_hardening(const char *work)
+{
+    char saves[LYNX_SAVE_PATH_MAX];
+    char dir[LYNX_SAVE_PATH_MAX];
+    char path[LYNX_SAVE_PATH_MAX];
+    char target[LYNX_SAVE_PATH_MAX];
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t target_bytes[8];
+    uint8_t oversized[2105];
+    size_t target_len = 0u;
+    test_log log = {0, {0}};
+    lynx_save state;
+    int written;
+
+    CHECK(remove_tree(work));
+    CHECK(make_dirs(work));
+    written = snprintf(saves, sizeof saves, "%s/saves", work);
+    CHECK(written > 0 && (size_t)written < sizeof saves);
+    CHECK(make_dir(saves, 0700u));
+    written = snprintf(dir, sizeof dir, "%s/lynxplosion", saves);
+    CHECK(written > 0 && (size_t)written < sizeof dir);
+    CHECK(make_dir(dir, 0700u));
+    fill_key(key, 61u);
+    expected_path(path, saves, key);
+
+    /* A symlink at the final path is refused and its target is untouched. */
+    written = snprintf(target, sizeof target, "%s/target", work);
+    CHECK(written > 0 && (size_t)written < sizeof target);
+    CHECK(write_file(target, (const uint8_t *)"keep", 4u));
+    CHECK(symlink(target, path) == 0);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_REFUSED);
+    CHECK(log.count == 1);
+    CHECK(!state.have_last);
+    CHECK(state.enabled);
+    CHECK(read_file(target, target_bytes, sizeof target_bytes, &target_len));
+    CHECK(target_len == 4u && memcmp(target_bytes, "keep", 4u) == 0);
+    lynx_save_close(&state);
+    CHECK(unlink(path) == 0);
+
+    /* A directory at the final path is refused as non-regular. */
+    CHECK(make_dir(path, 0700u));
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_REFUSED);
+    CHECK(log.count == 1);
+    CHECK(!state.have_last);
+    lynx_save_close(&state);
+    CHECK(rmdir(path) == 0);
+
+    /* An oversized regular file is refused before any read. */
+    fill_payload(oversized, sizeof oversized, 1u);
+    CHECK(write_file(path, oversized, sizeof oversized));
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_REFUSED);
+    CHECK(log.count == 1);
+    CHECK(!state.have_last);
+    lynx_save_close(&state);
+    CHECK(unlink(path) == 0);
+
+    /* The pure file predicate accepts the valid combination and rejects each
+       hostile one. */
+    CHECK(lynx_save_file_acceptable(true, false, 1000u, 1000u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(true, false, 1000u, 1001u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(true, true, 1000u, 1000u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(false, false, 1000u, 1000u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(true, false, 1000u, 1000u, 2105u, 184u));
+
+    CHECK(remove_tree(work));
+}
+
+static void case_modes(const char *work)
+{
+    char saves[LYNX_SAVE_PATH_MAX];
+    char dir[LYNX_SAVE_PATH_MAX];
+    char path[LYNX_SAVE_PATH_MAX];
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t payload[128];
+    test_log log = {0, {0}};
+    lynx_save state;
+    int written;
+
+    CHECK(remove_tree(work));
+    CHECK(make_dirs(work));
+    written = snprintf(saves, sizeof saves, "%s/saves", work);
+    CHECK(written > 0 && (size_t)written < sizeof saves);
+    /* 0755 proves the module forces the core-owned directory to 0700. */
+    CHECK(make_dir(saves, 0755u));
+    written = snprintf(dir, sizeof dir, "%s/lynxplosion", saves);
+    CHECK(written > 0 && (size_t)written < sizeof dir);
+    fill_key(key, 71u);
+    fill_payload(payload, sizeof payload, 29u);
+
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) == LYNX_SAVE_OK);
+    CHECK(lynx_save_store(&state, payload, sizeof payload) == LYNX_SAVE_OK);
+    expected_path(path, saves, key);
+    CHECK_EQ_U64(file_mode(dir), 0700u);
+    CHECK_EQ_U64(file_mode(path), 0600u);
+    CHECK(log.count == 0);
+    lynx_save_close(&state);
+
+    CHECK(remove_tree(work));
+}
+
 /* ---- Dispatch ----------------------------------------------------------- */
 
 struct hostsave_case {
@@ -631,6 +808,9 @@ static const struct hostsave_case cases[] = {
     {"key", case_key},
     {"disabled", case_disabled},
     {"change", case_change},
+    {"atomic", case_atomic},
+    {"hardening", case_hardening},
+    {"modes", case_modes},
 };
 
 int main(int argc, char **argv)

@@ -28,3 +28,12 @@ lynx_add_test(NAME hostsave.disabled
 lynx_add_test(NAME hostsave.change
   COMMAND lynx-test-hostsave change ${LYNX_SCRATCH_DIR}/hostsave/change
   LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.atomic
+  COMMAND lynx-test-hostsave atomic ${LYNX_SCRATCH_DIR}/hostsave/atomic
+  LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.hardening
+  COMMAND lynx-test-hostsave hardening ${LYNX_SCRATCH_DIR}/hostsave/hardening
+  LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.modes
+  COMMAND lynx-test-hostsave modes ${LYNX_SCRATCH_DIR}/hostsave/modes
+  LABELS hostsave TIMEOUT 60)
