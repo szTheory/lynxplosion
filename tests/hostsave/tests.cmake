@@ -16,3 +16,15 @@ set_target_properties(lynx-test-hostsave PROPERTIES
 lynx_add_test(NAME hostsave.format
   COMMAND lynx-test-hostsave format ${LYNX_SCRATCH_DIR}/hostsave/format
   LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.refusal
+  COMMAND lynx-test-hostsave refusal ${LYNX_SCRATCH_DIR}/hostsave/refusal
+  LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.key
+  COMMAND lynx-test-hostsave key ${LYNX_SCRATCH_DIR}/hostsave/key
+  LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.disabled
+  COMMAND lynx-test-hostsave disabled ${LYNX_SCRATCH_DIR}/hostsave/disabled
+  LABELS hostsave TIMEOUT 60)
+lynx_add_test(NAME hostsave.change
+  COMMAND lynx-test-hostsave change ${LYNX_SCRATCH_DIR}/hostsave/change
+  LABELS hostsave TIMEOUT 60)

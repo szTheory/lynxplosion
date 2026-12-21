@@ -41,6 +41,17 @@ static void log_capture(void *ctx, const char *message)
     }
 }
 
+static bool log_contains(const test_log *log, const char *needle)
+{
+    return strstr(log->last, needle) != NULL;
+}
+
+static void reset_log(test_log *log)
+{
+    log->count = 0;
+    log->last[0] = '\0';
+}
+
 /* ---- Filesystem helpers ------------------------------------------------- */
 
 static void fill_key(uint8_t key[LYNX_SAVE_KEY_BYTES], uint8_t seed)
@@ -183,6 +194,38 @@ static uint32_t read_u32le(const uint8_t *in)
            ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
 }
 
+static bool write_file(const char *path, const uint8_t *bytes, size_t len)
+{
+    size_t offset = 0u;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, (mode_t)0600);
+
+    if (fd < 0) {
+        return false;
+    }
+    while (offset < len) {
+        ssize_t count = write(fd, bytes + offset, len - offset);
+        if (count < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            (void)close(fd);
+            return false;
+        }
+        offset += (size_t)count;
+    }
+    return close(fd) == 0;
+}
+
+static unsigned file_mode(const char *path)
+{
+    struct stat info;
+
+    if (lstat(path, &info) != 0) {
+        return 0u;
+    }
+    return (unsigned)(info.st_mode & (mode_t)0777);
+}
+
 static void expected_path(char out[LYNX_SAVE_PATH_MAX], const char *saves,
                           const uint8_t key[LYNX_SAVE_KEY_BYTES])
 {
@@ -266,6 +309,315 @@ static void case_format(const char *work)
     CHECK(remove_tree(work));
 }
 
+/* Overwrite the save file with bytes, open it, and assert a one-line refusal
+   that leaves the output buffer untouched. A null reason skips the wording
+   check (used for the exact-size refusal). */
+static void expect_refusal(const char *saves,
+                           const uint8_t key[LYNX_SAVE_KEY_BYTES],
+                           const uint8_t *bytes, size_t len,
+                           const char *reason, test_log *log)
+{
+    char path[LYNX_SAVE_PATH_MAX];
+    uint8_t out[128];
+    lynx_save state;
+    size_t i;
+    bool untouched = true;
+
+    expected_path(path, saves, key);
+    CHECK(write_file(path, bytes, len));
+    reset_log(log);
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, log) ==
+          LYNX_SAVE_REFUSED);
+    CHECK(log->count == 1);
+    if (reason != NULL) {
+        CHECK(log_contains(log, reason));
+    }
+    CHECK(!state.have_last);
+    CHECK(state.enabled);
+    memset(out, 0xAA, sizeof out);
+    CHECK(lynx_save_load(&state, out, sizeof out) == LYNX_SAVE_DISABLED);
+    for (i = 0u; i < sizeof out; ++i) {
+        if (out[i] != 0xAAu) {
+            untouched = false;
+        }
+    }
+    CHECK(untouched);
+    lynx_save_close(&state);
+}
+
+static void case_refusal(const char *work)
+{
+    char saves[LYNX_SAVE_PATH_MAX];
+    char path[LYNX_SAVE_PATH_MAX];
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t payload[128];
+    uint8_t valid[LYNX_SAVE_HEADER_BYTES + 128];
+    uint8_t mutated[LYNX_SAVE_HEADER_BYTES + 128];
+    size_t valid_len = 0u;
+    test_log log = {0, {0}};
+    lynx_save state;
+    int written;
+
+    CHECK(remove_tree(work));
+    CHECK(make_dirs(work));
+    written = snprintf(saves, sizeof saves, "%s/saves", work);
+    CHECK(written > 0 && (size_t)written < sizeof saves);
+    CHECK(make_dir(saves, 0700u));
+    fill_key(key, 21u);
+    fill_payload(payload, sizeof payload, 9u);
+
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) == LYNX_SAVE_OK);
+    CHECK(lynx_save_store(&state, payload, sizeof payload) == LYNX_SAVE_OK);
+    lynx_save_close(&state);
+    expected_path(path, saves, key);
+    CHECK(read_file(path, valid, sizeof valid, &valid_len));
+    CHECK_EQ_U64(valid_len, LYNX_SAVE_HEADER_BYTES + 128u);
+
+    /* One byte short is refused by the exact-size check. */
+    expect_refusal(saves, key, valid, valid_len - 1u, NULL, &log);
+
+    memcpy(mutated, valid, valid_len);
+    mutated[0] = (uint8_t)'X';
+    expect_refusal(saves, key, mutated, valid_len, "magic", &log);
+
+    memcpy(mutated, valid, valid_len);
+    mutated[8] = 2u;
+    expect_refusal(saves, key, mutated, valid_len, "version", &log);
+
+    memcpy(mutated, valid, valid_len);
+    mutated[12] = 2u;
+    expect_refusal(saves, key, mutated, valid_len, "config", &log);
+
+    memcpy(mutated, valid, valid_len);
+    mutated[16] = 0u;
+    mutated[17] = 2u; /* header claims 512 while the request is 128 */
+    expect_refusal(saves, key, mutated, valid_len, "length", &log);
+
+    memcpy(mutated, valid, valid_len);
+    mutated[20] = (uint8_t)(mutated[20] ^ 0xFFu);
+    expect_refusal(saves, key, mutated, valid_len, "key", &log);
+
+    memcpy(mutated, valid, valid_len);
+    mutated[LYNX_SAVE_PREFIX_BYTES] =
+        (uint8_t)(mutated[LYNX_SAVE_PREFIX_BYTES] ^ 0x01u);
+    expect_refusal(saves, key, mutated, valid_len, "CRC", &log);
+
+    /* A missing file is a clean zeroed start with no log line. */
+    CHECK(unlink(path) == 0);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) == LYNX_SAVE_OK);
+    CHECK(!state.have_last);
+    CHECK(state.enabled);
+    CHECK(log.count == 0);
+    lynx_save_close(&state);
+
+    /* The file predicate rejects each hostile shape. */
+    CHECK(lynx_save_file_acceptable(true, false, 1000u, 1000u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(true, false, 1000u, 1001u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(true, true, 1000u, 1000u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(false, false, 1000u, 1000u, 184u, 184u));
+    CHECK(!lynx_save_file_acceptable(true, false, 1000u, 1000u, 183u, 184u));
+
+    CHECK(remove_tree(work));
+}
+
+static void case_key(const char *work)
+{
+    uint8_t zero[LYNX_SAVE_KEY_BYTES] = {0};
+    uint8_t nonzero[LYNX_SAVE_KEY_BYTES] = {0};
+
+    (void)work;
+    CHECK(!lynx_save_payload_digest_usable(zero));
+    nonzero[0] = 1u;
+    CHECK(lynx_save_payload_digest_usable(nonzero));
+    memset(nonzero, 0xFF, sizeof nonzero);
+    CHECK(lynx_save_payload_digest_usable(nonzero));
+    memset(nonzero, 0, sizeof nonzero);
+    nonzero[LYNX_SAVE_KEY_BYTES - 1u] = 0x80u;
+    CHECK(lynx_save_payload_digest_usable(nonzero));
+}
+
+static void case_disabled(const char *work)
+{
+    char parent[LYNX_SAVE_PATH_MAX];
+    char sub[LYNX_SAVE_PATH_MAX];
+    char target[LYNX_SAVE_PATH_MAX];
+    char marker[LYNX_SAVE_PATH_MAX];
+    char longdir[LYNX_SAVE_PATH_MAX + 64];
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t payload[128];
+    uint8_t keep[8];
+    size_t keep_len = 0u;
+    test_log log = {0, {0}};
+    lynx_save state;
+    int written;
+
+    CHECK(remove_tree(work));
+    CHECK(make_dirs(work));
+    fill_key(key, 31u);
+    fill_payload(payload, sizeof payload, 13u);
+
+    /* Null and empty directories disable persistence. */
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, NULL, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, "", key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+
+    /* A missing parent is never created. */
+    written = snprintf(parent, sizeof parent, "%s/missing", work);
+    CHECK(written > 0 && (size_t)written < sizeof parent);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, parent, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+    CHECK(!path_exists(parent));
+
+    /* A read-only parent makes mkdir fail; only the lynxplosion subdirectory
+       would ever be created, and it is not. */
+    written = snprintf(parent, sizeof parent, "%s/readonly", work);
+    CHECK(written > 0 && (size_t)written < sizeof parent);
+    CHECK(make_dir(parent, 0700u));
+    CHECK(chmod(parent, (mode_t)0500) == 0);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, parent, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+    written = snprintf(sub, sizeof sub, "%s/lynxplosion", parent);
+    CHECK(written > 0 && (size_t)written < sizeof sub);
+    CHECK(!path_exists(sub));
+    CHECK(chmod(parent, (mode_t)0700) == 0);
+
+    /* A planted symlink at lynxplosion/ is refused before any chmod, so the
+       target's mode and contents are untouched. */
+    written = snprintf(parent, sizeof parent, "%s/symparent", work);
+    CHECK(written > 0 && (size_t)written < sizeof parent);
+    CHECK(make_dir(parent, 0700u));
+    written = snprintf(target, sizeof target, "%s/target", work);
+    CHECK(written > 0 && (size_t)written < sizeof target);
+    CHECK(make_dir(target, 0755u));
+    written = snprintf(marker, sizeof marker, "%s/marker", target);
+    CHECK(written > 0 && (size_t)written < sizeof marker);
+    CHECK(write_file(marker, (const uint8_t *)"keep", 4u));
+    written = snprintf(sub, sizeof sub, "%s/lynxplosion", parent);
+    CHECK(written > 0 && (size_t)written < sizeof sub);
+    CHECK(symlink(target, sub) == 0);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, parent, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+    CHECK_EQ_U64(file_mode(target), 0755u);
+    CHECK(read_file(marker, keep, sizeof keep, &keep_len));
+    CHECK(keep_len == 4u && memcmp(keep, "keep", 4u) == 0);
+
+    /* A non-directory lynxplosion entry is refused. */
+    written = snprintf(parent, sizeof parent, "%s/fileparent", work);
+    CHECK(written > 0 && (size_t)written < sizeof parent);
+    CHECK(make_dir(parent, 0700u));
+    written = snprintf(sub, sizeof sub, "%s/lynxplosion", parent);
+    CHECK(written > 0 && (size_t)written < sizeof sub);
+    CHECK(write_file(sub, (const uint8_t *)"x", 1u));
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, parent, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+
+    /* A path that cannot fit is refused, never truncated. */
+    memset(longdir, 'a', sizeof longdir - 1u);
+    longdir[sizeof longdir - 1u] = '\0';
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, longdir, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(!state.enabled);
+    CHECK(state.dir[0] == '\0');
+    CHECK(state.path[0] == '\0');
+
+    /* A store after a disabled open writes nothing and adds no log line. */
+    written = snprintf(parent, sizeof parent, "%s/missing2", work);
+    CHECK(written > 0 && (size_t)written < sizeof parent);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, parent, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+    CHECK(lynx_save_store(&state, payload, sizeof payload) == LYNX_SAVE_DISABLED);
+    CHECK(log.count == 1);
+
+    /* The directory predicate rejects each hostile shape. */
+    CHECK(lynx_save_directory_acceptable(true, false, 1000u, 1000u, 0700u));
+    CHECK(!lynx_save_directory_acceptable(true, false, 1000u, 1001u, 0700u));
+    CHECK(!lynx_save_directory_acceptable(true, true, 1000u, 1000u, 0700u));
+    CHECK(!lynx_save_directory_acceptable(false, false, 1000u, 1000u, 0700u));
+    CHECK(!lynx_save_directory_acceptable(true, false, 1000u, 1000u, 0755u));
+
+    CHECK(remove_tree(work));
+}
+
+static void case_change(const char *work)
+{
+    char saves[LYNX_SAVE_PATH_MAX];
+    char path[LYNX_SAVE_PATH_MAX];
+    uint8_t key[LYNX_SAVE_KEY_BYTES];
+    uint8_t first_payload[128];
+    uint8_t second_payload[128];
+    uint8_t first_file[LYNX_SAVE_HEADER_BYTES + 128];
+    uint8_t second_file[LYNX_SAVE_HEADER_BYTES + 128];
+    size_t first_len = 0u;
+    size_t second_len = 0u;
+    struct stat before;
+    struct stat after;
+    test_log log = {0, {0}};
+    lynx_save state;
+    int written;
+
+    CHECK(remove_tree(work));
+    CHECK(make_dirs(work));
+    written = snprintf(saves, sizeof saves, "%s/saves", work);
+    CHECK(written > 0 && (size_t)written < sizeof saves);
+    CHECK(make_dir(saves, 0700u));
+    fill_key(key, 41u);
+    fill_payload(first_payload, sizeof first_payload, 3u);
+    fill_payload(second_payload, sizeof second_payload, 77u);
+
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) == LYNX_SAVE_OK);
+    CHECK(lynx_save_store(&state, first_payload, sizeof first_payload) == LYNX_SAVE_OK);
+    expected_path(path, saves, key);
+    CHECK(stat(path, &before) == 0);
+    CHECK(read_file(path, first_file, sizeof first_file, &first_len));
+    CHECK_EQ_U64(first_len, LYNX_SAVE_HEADER_BYTES + 128u);
+
+    /* Identical bytes are a no-op: same inode, same bytes. */
+    CHECK(lynx_save_store(&state, first_payload, sizeof first_payload) == LYNX_SAVE_OK);
+    CHECK(stat(path, &after) == 0);
+    CHECK(after.st_ino == before.st_ino);
+    CHECK(read_file(path, second_file, sizeof second_file, &second_len));
+    CHECK(second_len == first_len);
+    CHECK(memcmp(second_file, first_file, first_len) == 0);
+
+    /* Changed bytes publish a new file. */
+    CHECK(lynx_save_store(&state, second_payload, sizeof second_payload) == LYNX_SAVE_OK);
+    CHECK(stat(path, &after) == 0);
+    CHECK(after.st_ino != before.st_ino);
+    CHECK(read_file(path, second_file, sizeof second_file, &second_len));
+    CHECK(second_len == first_len);
+    CHECK(memcmp(second_file + LYNX_SAVE_PREFIX_BYTES, second_payload,
+                 sizeof second_payload) == 0);
+    CHECK(log.count == 0);
+    lynx_save_close(&state);
+
+    CHECK(remove_tree(work));
+}
+
 /* ---- Dispatch ----------------------------------------------------------- */
 
 struct hostsave_case {
@@ -275,6 +627,10 @@ struct hostsave_case {
 
 static const struct hostsave_case cases[] = {
     {"format", case_format},
+    {"refusal", case_refusal},
+    {"key", case_key},
+    {"disabled", case_disabled},
+    {"change", case_change},
 };
 
 int main(int argc, char **argv)

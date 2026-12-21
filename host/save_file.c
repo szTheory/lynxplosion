@@ -125,6 +125,12 @@ static void put_u32le(uint8_t *out, uint32_t value)
     out[3] = (uint8_t)((value >> 24) & 0xFFu);
 }
 
+static uint32_t get_u32le(const uint8_t *in)
+{
+    return (uint32_t)in[0] | ((uint32_t)in[1] << 8) |
+           ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
+}
+
 static void key_hex(const uint8_t key[LYNX_SAVE_KEY_BYTES], char out[65])
 {
     static const char digits[] = "0123456789abcdef";
@@ -318,6 +324,33 @@ static lynx_save_status read_existing(lynx_save *s)
     }
     if (close(fd) != 0) {
         save_log(s, "save file cannot be closed");
+        return LYNX_SAVE_REFUSED;
+    }
+    /* Validate every header field and the CRC before copying any payload.
+       A bad file keeps enabled true so a later store can replace it. */
+    if (memcmp(buffer, "LYNXSAV1", 8u) != 0) {
+        save_log(s, "save file magic mismatch");
+        return LYNX_SAVE_REFUSED;
+    }
+    if (get_u32le(buffer + 8u) != LYNX_SAVE_VERSION) {
+        save_log(s, "save file version mismatch");
+        return LYNX_SAVE_REFUSED;
+    }
+    if (get_u32le(buffer + 12u) != (uint32_t)s->config) {
+        save_log(s, "save file config mismatch");
+        return LYNX_SAVE_REFUSED;
+    }
+    if (get_u32le(buffer + 16u) != s->data_len) {
+        save_log(s, "save file length mismatch");
+        return LYNX_SAVE_REFUSED;
+    }
+    if (memcmp(buffer + 20u, s->key, LYNX_SAVE_KEY_BYTES) != 0) {
+        save_log(s, "save file key mismatch");
+        return LYNX_SAVE_REFUSED;
+    }
+    if (get_u32le(buffer + LYNX_SAVE_PREFIX_BYTES + (size_t)s->data_len) !=
+        lynx_save_crc32(buffer, LYNX_SAVE_PREFIX_BYTES + (size_t)s->data_len)) {
+        save_log(s, "save file CRC mismatch");
         return LYNX_SAVE_REFUSED;
     }
     memcpy(s->last, buffer + LYNX_SAVE_PREFIX_BYTES, (size_t)s->data_len);

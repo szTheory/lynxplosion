@@ -242,7 +242,11 @@ fuzz.load_smoke	fuzz
 fuzz.restore_smoke	fuzz
 fuzz.surface	fuzz
 fuzz.surface.self_test	fuzz
+hostsave.change	hostsave
+hostsave.disabled	hostsave
 hostsave.format	hostsave
+hostsave.key	hostsave
+hostsave.refusal	hostsave
 hygiene.check_steps.self_test	hygiene
 hygiene.firmware_scan	hygiene
 hygiene.firmware_scan.self_test	hygiene

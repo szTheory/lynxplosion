@@ -4,5 +4,5 @@ content_sha256 = 856d0ff0e25da8b1213df70224a634682b5089ef67febee6081810d0420ffa4
 startup_tier = shim
 boot_path = shim
 evidence_tier = R
-inventory_sha256 = f6b5a212cd4e69c82fb2715a4a0ccc83aea35a82e95f0a6e65cf6e54b0671f7e
+inventory_sha256 = 3adc593a4c2f2d264042eaf94f2a276d3d8af304826fe5cebc9a63cb323d645a
 evidence = api.eeprom_select api.lnx_load_refusal api.lnx_shim_refusal
