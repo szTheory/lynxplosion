@@ -12,9 +12,13 @@ not qualify physical Lynx behavior.
 
 - `startup=A` means direct RAM load from the project's measured BS93/BLL
   subset. It is not BIOS or cartridge boot evidence.
-- `startup=shim` is the project-authored 512-byte shim for pinned-cc65 `.lnx`
-  images, labelled `cc65-stage1-substitute`. It is a signature-based stage-1
-  substitute, not a boot-ROM boot; see [shim boot](docs/shim-boot.md).
+- `startup=shim` is the project-authored 512-byte shim for cc65 `.lnx` images,
+  labelled `cc65-stage1-substitute`. It accepts a two-entry signature table: the
+  pinned cc65 stage-1 signature and the cc65 V2.19 stage-1 signature. It is a
+  signature-based stage-1 substitute, not a boot-ROM boot; see
+  [shim boot](docs/shim-boot.md). The cc65 V2.19 toolchain cannot yet link a Lynx
+  program, so no V2.19 boot is claimed; see
+  [compat sweep](docs/compat-sweep.md) for the named blocker.
 - `none` is the default CPU profile. `lynx1` and `lynx2` are explicit
   profiles, and every claim names the profile used to collect its evidence.
 - The pinned headless CPU suite has complete 18-byte software observations for

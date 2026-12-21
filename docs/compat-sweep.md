@@ -73,6 +73,17 @@ Not attempted. The largest group is an expected control stop (a fixture
 property), so no emulator fix is needed and Task 2 is skipped per the plan. The
 V2.19 build blocker is already named below.
 
+## Limits
+
+- `sustained` and `playable` are always `skip` in automated runs; the sweep makes
+  no claim about either rung.
+- The report is counts-only: per-rung counts, first-fault classes and aliases
+  only, with no content bytes, frame hashes, absolute paths or private names.
+- The sweep observes this project's own core for repeatability; it is not a
+  hardware-accuracy claim and not a per-title ledger.
+- The V2.19 fixture could not be built. Its row is a named blocker, not a
+  measured result, and no V2.19 boot is claimed.
+
 ## V2.19 pin
 
 The compat lane fetches cc65 V2.19 from the commit-pinned archive
