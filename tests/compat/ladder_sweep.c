@@ -62,6 +62,13 @@ typedef struct ladder_rung {
     int skip;
 } ladder_rung;
 
+/* The printed token for a rung's skip state, taken from the parsed ladder so
+   the data path is the source of truth rather than a hardcoded constant. */
+static const char *rung_skip_name(const ladder_rung *rung)
+{
+    return rung->skip != 0 ? "skip" : "no";
+}
+
 typedef struct play_record {
     uint32_t frame;
     uint32_t mask;
@@ -996,10 +1003,12 @@ int main(int argc, char **argv)
         if (control_rc == 1) {
             printf("LADDER alias=%s startup_tier=none first_fault=refused-%s "
                    "rungs=refused:yes,admitted:no,video:no,changing:no,audio:%s,"
-                   "responds:no,sustained:skip,playable:skip\n",
-                   alias, status_name(fail_status), audio_declared ? "no" : "skip");
+                   "responds:no,sustained:%s,playable:%s\n",
+                   alias, status_name(fail_status), audio_declared ? "no" : "skip",
+                   rung_skip_name(&ladder[6]), rung_skip_name(&ladder[7]));
             printf("LADDER-COUNTS refused=1 admitted=0 video=0 changing=0 audio=0 "
-                   "responds=0 sustained=skip playable=skip\n");
+                   "responds=0 sustained=%s playable=%s\n",
+                   rung_skip_name(&ladder[6]), rung_skip_name(&ladder[7]));
             rc = 0;
             goto done;
         }
@@ -1046,11 +1055,13 @@ int main(int argc, char **argv)
 
     printf("LADDER alias=%s startup_tier=%s first_fault=%s "
            "rungs=refused:no,admitted:yes,video:%s,changing:%s,audio:%s,"
-           "responds:%s,sustained:skip,playable:skip\n",
-           alias, control_tier, fault, v_video, v_changing, v_audio, v_responds);
+           "responds:%s,sustained:%s,playable:%s\n",
+           alias, control_tier, fault, v_video, v_changing, v_audio, v_responds,
+           rung_skip_name(&ladder[6]), rung_skip_name(&ladder[7]));
     printf("LADDER-COUNTS refused=0 admitted=1 video=%d changing=%d audio=%d "
-           "responds=%d sustained=skip playable=skip\n",
-           video, changing, audio_yes, responds);
+           "responds=%d sustained=%s playable=%s\n",
+           video, changing, audio_yes, responds,
+           rung_skip_name(&ladder[6]), rung_skip_name(&ladder[7]));
     rc = 0;
 
 done:
