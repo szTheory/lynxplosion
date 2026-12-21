@@ -3497,7 +3497,9 @@ static void case_capture_pcm_fault(char **args)
    test (lynx1 and lynx2 agree). The cc65 runtime leaves MAPCTL at $0C after its
    init, writes IODIR $1A and IODAT $1B, and loops in main with the marker $A5
    at $8001; the shim marker $53 at $8000 survives the runtime. Each field has
-   its own named assertion so a planted mutant fails exactly one. */
+   its own named assertion so a planted mutant fails exactly one.
+   The V2.19 two-bit guest loop did not move the 200000-tick post-boot state:
+   these constants are unchanged from the pinned-only loop's run. */
 #define SHIM_TICKS 200000u
 #define SHIM_MARKER_ADDR 0x8000u
 #define SHIM_MARKER 0x53u

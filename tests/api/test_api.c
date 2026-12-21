@@ -1017,11 +1017,23 @@ static const uint8_t shim_pinned_signature[LYNX__SHIM_SIGNATURE_LEN] = {
     0x8B, 0xA7, 0xFC, 0x21,
 };
 
+/* The cc65 V2.19 52-byte stage-1 signature, repeated here so the tests do not
+   merely read back the table they are meant to pin. */
+static const uint8_t shim_v219_signature[LYNX__SHIM_SIGNATURE_LEN] = {
+    0xFF, 0x81, 0xCA, 0x33, 0xBE, 0x80, 0xA2, 0xC4,
+    0x6D, 0x98, 0xFE, 0x8D, 0xBC, 0x66, 0xC0, 0x7A,
+    0x09, 0x50, 0x23, 0x28, 0x18, 0xC8, 0x06, 0x70,
+    0x58, 0x4F, 0x1B, 0xE1, 0xC7, 0x90, 0x08, 0xCD,
+    0x1A, 0x6E, 0x5A, 0x45, 0x32, 0xD7, 0x6D, 0xC6,
+    0x8A, 0xE5, 0xD8, 0x5C, 0xA0, 0xE8, 0x4F, 0x7A,
+    0x5F, 0x73, 0x8D, 0x22,
+};
+
 /* Builds the 594-byte pinned-cc65 image shape: a 1024-byte block header and a
-   530-byte data region whose first 52 bytes are the pinned stage-1 signature.
+   530-byte data region whose first 52 bytes are the supplied stage-1 signature.
    The top of the declared capacity is the zero-filled tail, so the shim window
    is free. Returns NULL on allocation failure. */
-static uint8_t *make_shim_lnx(void)
+static uint8_t *make_shim_lnx_with_signature(const uint8_t *signature)
 {
     const size_t data_len = 530u;
     const size_t image_len = 64u + data_len;
@@ -1030,8 +1042,13 @@ static uint8_t *make_shim_lnx(void)
         return NULL;
     }
     make_lnx_header(image, 1024u, 0u, 1u);
-    memcpy(image + 64u, shim_pinned_signature, LYNX__SHIM_SIGNATURE_LEN);
+    memcpy(image + 64u, signature, LYNX__SHIM_SIGNATURE_LEN);
     return image;
+}
+
+static uint8_t *make_shim_lnx(void)
+{
+    return make_shim_lnx_with_signature(shim_pinned_signature);
 }
 
 /* Builds a banked pinned-cc65 image: page0 = page1 = 512, the first 52 data
@@ -1942,6 +1959,8 @@ static void case_lnx_shim_load(void)
     /* The embedded signature cannot drift from the checked-in table. */
     CHECK(memcmp(lynx__shim_signature, shim_pinned_signature,
                  LYNX__SHIM_SIGNATURE_LEN) == 0);
+    CHECK(memcmp(lynx__shim_signature_v219, shim_v219_signature,
+                 LYNX__SHIM_SIGNATURE_LEN) == 0);
 
     image = make_shim_lnx();
     CHECK(image != NULL);
@@ -1996,6 +2015,35 @@ static void case_lnx_shim_load(void)
     CHECK_EQ_HEX(m->ram[0x8000u], 0x53u);
     for (size_t i = 0u; i < LYNX__SHIM_PLAINTEXT_LEN; i++) {
         CHECK_EQ_HEX(m->ram[0x0200u + i], lynx__shim_plaintext[i]);
+    }
+
+    /* A V2.19-signed image loads through the same table and boots to the
+       reached marker; the host table accepts both named signatures. */
+    uint8_t *v219_image = make_shim_lnx_with_signature(shim_v219_signature);
+    CHECK(v219_image != NULL);
+    if (v219_image != NULL) {
+        const size_t v219_len = 64u + 530u;
+        CHECK_EQ_U64(lynx_load_lnx_shim(m, v219_image, v219_len), LYNX_OK);
+        free(v219_image);
+        v219_image = NULL;
+        lynx_identity v219_id;
+        memset(&v219_id, 0xA5, sizeof v219_id);
+        CHECK_EQ_U64(lynx_get_identity(m, &v219_id), LYNX_OK);
+        CHECK_EQ_U64(v219_id.has_content, 1u);
+        CHECK_EQ_U64(v219_id.content_format, LYNX_CONTENT_LNX);
+        CHECK_EQ_U64(v219_id.startup_tier, LYNX_STARTUP_SHIM);
+        CHECK_EQ_U64(v219_id.entry_addr, LYNX__SHIM_ENTRY);
+        CHECK_EQ_U64(lynx_watch_configure(m, 0x8000u, 1u), LYNX_OK);
+        uint64_t v219_consumed = 0u;
+        lynx_stop_reason v219_stop = LYNX_STOP_BUDGET;
+        CHECK_EQ_U64(lynx_advance(m, 20000u, &v219_consumed, &v219_stop), LYNX_OK);
+        CHECK_EQ_U64(v219_stop, LYNX_STOP_WATCH);
+        lynx_watch_event v219_event;
+        memset(&v219_event, 0, sizeof v219_event);
+        CHECK_EQ_U64(lynx_watch_get(m, &v219_event), LYNX_OK);
+        CHECK_EQ_HEX(v219_event.value & 0xFFu, 0x53u);
+        CHECK_EQ_U64(m->cart.counter, LYNX__SHIM_READ_COUNT);
+        CHECK_EQ_HEX(m->ram[0x8000u], 0x53u);
     }
 
     /* The MPAN latch ($FD44) accepts a guest write and returns it on a guest
@@ -2173,13 +2221,40 @@ static void case_lnx_shim_refusal(void)
         free(occupied);
     }
 
+    /* A mixed 52-byte sequence (pinned in the first half, V2.19 in the second)
+       matches neither named entry in full and is refused. */
+    uint8_t mixed[64u + 530u];
+    memcpy(mixed, base, sizeof mixed);
+    memcpy(mixed + 64u, shim_pinned_signature, 26u);
+    memcpy(mixed + 64u + 26u, shim_v219_signature + 26u, 26u);
+    expect_shim_refusal(m, mixed, sizeof mixed, LYNX_ERR_LNX_STAGE1);
+
+    /* The reverse mix (V2.19 in the first half, pinned in the second) is
+       refused the same way: a whole-signature comparison, not a per-byte
+       either-table test. */
+    memcpy(mixed, base, sizeof mixed);
+    memcpy(mixed + 64u, shim_v219_signature, 26u);
+    memcpy(mixed + 64u + 26u, shim_pinned_signature + 26u, 26u);
+    expect_shim_refusal(m, mixed, sizeof mixed, LYNX_ERR_LNX_STAGE1);
+
+    /* An unknown 52-byte sequence is refused. */
+    memcpy(mixed, base, sizeof mixed);
+    for (size_t i = 0u; i < LYNX__SHIM_SIGNATURE_LEN; i++) {
+        mixed[64u + i] = (uint8_t)(0x11u + i);
+    }
+    expect_shim_refusal(m, mixed, sizeof mixed, LYNX_ERR_LNX_STAGE1);
+
     /* The refusals changed nothing: the baseline still loads. */
     CHECK_EQ_U64(lynx_load_lnx_shim(m, base, base_len), LYNX_OK);
 
     /* The guest re-check is separate from the host pre-check: the loaded image
        already passed the host signature test, then a white-box mutation of the
-       instance copy must make the shim write its failure marker. */
-    m->cart_image[0] ^= 0xFFu;
+       instance copy to a mixed 26+26 sequence must make the shim write its
+       failure marker. The two-bit guest check is strict, and the loop reads all
+       52 bytes before the failure marker is written, so the counter is 52 at
+       the stop. */
+    memcpy(m->cart_image, shim_pinned_signature, 26u);
+    memcpy(m->cart_image + 26u, shim_v219_signature + 26u, 26u);
     CHECK_EQ_U64(lynx_watch_configure(m, 0x8000u, 1u), LYNX_OK);
     uint64_t consumed = 0u;
     lynx_stop_reason stop = LYNX_STOP_BUDGET;
@@ -2189,7 +2264,8 @@ static void case_lnx_shim_refusal(void)
     memset(&event, 0, sizeof event);
     CHECK_EQ_U64(lynx_watch_get(m, &event), LYNX_OK);
     CHECK_EQ_HEX(event.value & 0xFFu, 0xE1u);
-    CHECK_EQ_U64(m->cart.counter, 1u);
+    /* The failure marker is written only after the 52nd read. */
+    CHECK_EQ_U64(m->cart.counter, 52u);
     CHECK_EQ_HEX(m->ram[0x8000u], 0xE1u);
 
 done:

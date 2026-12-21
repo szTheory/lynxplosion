@@ -1,10 +1,10 @@
 source = fixtures/shim/shim.s (project-authored)
 revision = in-repo
 recipe = pinned ca65 --cpu 65C02 and ld65 -C fixtures/shim/shim.cfg in a temporary directory; scripts/build-shim-image.sh
-sha256 = 7c04c77d4cd276528a13e8a6ad304057be5104b3bbc21bfcb142c7e9ffc2b11b
-licence = Apache-2.0 project source; reproduced 47-byte cc65 bootldr plaintext (zlib)
+sha256 = 11e2acd73bbfd133d342994321d4ee0f0614702f2b82b8560c2d420ba3fd60b2
+licence = Apache-2.0 project source; reproduced 47-byte cc65 bootldr plaintext (zlib); the pinned cc65 and cc65 V2.19 stage-1 signature bytes
 notices = cc65 runtime library (zlib licence)
-allowed_use = pinned-cc65 stage-1 substitute evidence only
+allowed_use = pinned-cc65 and cc65 V2.19 stage-1 substitute evidence only
 startup_tier = shim
 profile = none
 evidence_tier = R

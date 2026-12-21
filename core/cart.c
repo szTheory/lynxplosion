@@ -21,8 +21,24 @@ _Static_assert(sizeof lynx__shim_image == LYNX__CART_ROM_WINDOW,
                "the shim image fills the cart ROM window");
 _Static_assert(sizeof lynx__shim_signature == LYNX__SHIM_SIGNATURE_LEN,
                "the shim signature is 52 bytes");
+_Static_assert(sizeof lynx__shim_signature_v219 == LYNX__SHIM_SIGNATURE_LEN,
+               "the V2.19 shim signature is 52 bytes");
 _Static_assert(sizeof lynx__shim_plaintext == LYNX__SHIM_PLAINTEXT_LEN,
                "the shim plaintext is 50 bytes");
+
+/* The accepted stage-1 signatures, named and ordered with the pinned cc65
+   entry first so the pinned image's behavior and refusal order are unchanged.
+   Each entry is compared in full; a sequence that mixes bytes from two entries
+   matches neither. */
+typedef struct lynx__shim_signature_entry {
+    uint32_t profile;     /* LYNX_SHIM_SIGNATURE_* */
+    const uint8_t *bytes; /* LYNX__SHIM_SIGNATURE_LEN bytes */
+} lynx__shim_signature_entry;
+
+static const lynx__shim_signature_entry lynx__shim_signatures[] = {
+    {LYNX_SHIM_SIGNATURE_PINNED, lynx__shim_signature},
+    {LYNX_SHIM_SIGNATURE_CC65_V219, lynx__shim_signature_v219},
+};
 
 /* machine_valid and ranges_overlap are static in core/machine.c. The load
    path keeps its own copies rather than reaching into another translation
@@ -675,11 +691,23 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
         return LYNX_ERR_LNX_EEPROM;
     }
 
-    /* The pinned stage-1 signature is the first 52 data bytes. A truncated
+    /* The accepted stage-1 signature is the first 52 data bytes. A truncated
        region is a signature refusal, not a size refusal: the container is well
-       formed but cannot be the pinned image. */
-    if (len < 64u + (size_t)LYNX__SHIM_SIGNATURE_LEN ||
-        memcmp(bytes + 64u, lynx__shim_signature, LYNX__SHIM_SIGNATURE_LEN) != 0) {
+       formed but cannot be a named image. Each table entry is compared in full
+       with memcmp, so a mixed sequence matches neither entry. */
+    if (len < 64u + (size_t)LYNX__SHIM_SIGNATURE_LEN) {
+        return LYNX_ERR_LNX_STAGE1;
+    }
+    uint32_t matched_profile = LYNX_SHIM_SIGNATURE_NONE;
+    for (size_t i = 0u;
+         i < sizeof lynx__shim_signatures / sizeof lynx__shim_signatures[0]; i++) {
+        if (memcmp(bytes + 64u, lynx__shim_signatures[i].bytes,
+                   LYNX__SHIM_SIGNATURE_LEN) == 0) {
+            matched_profile = lynx__shim_signatures[i].profile;
+            break;
+        }
+    }
+    if (matched_profile == LYNX_SHIM_SIGNATURE_NONE) {
         return LYNX_ERR_LNX_STAGE1;
     }
 

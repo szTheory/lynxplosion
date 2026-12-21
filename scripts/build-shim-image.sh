@@ -129,14 +129,20 @@ signature_address=$(label_address shim_signature) || {
   finding "the linked label file has no single shim_signature symbol"
   exit 1
 }
+signature_v219_address=$(label_address shim_signature_v219) || {
+  finding "the linked label file has no single shim_signature_v219 symbol"
+  exit 1
+}
 plaintext_address=$(label_address shim_plaintext) || {
   finding "the linked label file has no single shim_plaintext symbol"
   exit 1
 }
 
 signature_offset=$((0x$signature_address - 0xFE00))
+signature_v219_offset=$((0x$signature_v219_address - 0xFE00))
 plaintext_offset=$((0x$plaintext_address - 0xFE00))
 dd if="$tmp/shim.bin" of="$tmp/signature.bin" bs=1 skip="$signature_offset" count=52 2>/dev/null
+dd if="$tmp/shim.bin" of="$tmp/signature_v219.bin" bs=1 skip="$signature_v219_offset" count=52 2>/dev/null
 dd if="$tmp/shim.bin" of="$tmp/plaintext.bin" bs=1 skip="$plaintext_offset" count=50 2>/dev/null
 
 image_sha=$(sha_of "$tmp/shim.bin")
@@ -149,6 +155,7 @@ image_sha=$(sha_of "$tmp/shim.bin")
   printf '#include <stdint.h>\n\n'
   printf 'static const uint8_t lynx__shim_image[512] = {%s};\n' "$(hex_bytes "$tmp/shim.bin")"
   printf 'static const uint8_t lynx__shim_signature[52] = {%s};\n' "$(hex_bytes "$tmp/signature.bin")"
+  printf 'static const uint8_t lynx__shim_signature_v219[52] = {%s};\n' "$(hex_bytes "$tmp/signature_v219.bin")"
   printf 'static const uint8_t lynx__shim_plaintext[50] = {%s};\n\n' "$(hex_bytes "$tmp/plaintext.bin")"
   printf '#endif /* LYNX__SHIM_IMAGE_H */\n'
 } >"$tmp/shim_image.h"

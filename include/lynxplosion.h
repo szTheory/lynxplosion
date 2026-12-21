@@ -260,6 +260,15 @@ enum {
     LYNX_STARTUP_SHIM = 3
 };
 
+/* The stage-1 signature profile matched by lynx_load_lnx_shim. The value is
+   reported in lynx_identity.shim_signature_profile and is zero unless a shim
+   load matched a named entry. The ids are append-only and never renumbered. */
+enum {
+    LYNX_SHIM_SIGNATURE_NONE = 0,
+    LYNX_SHIM_SIGNATURE_PINNED = 1,
+    LYNX_SHIM_SIGNATURE_CC65_V219 = 2
+};
+
 /* Load a complete BS93/BLL tier-A object. The strict accepted subset has a
    10-byte header: 80 08, big-endian load address, big-endian total object
    length including the header, and BS93. The payload must be non-empty, its
