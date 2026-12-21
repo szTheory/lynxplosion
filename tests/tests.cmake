@@ -20,6 +20,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/gates/fuzz.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/gates/inventory.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/gates/rights.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/gates/supply.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/gates/compat.cmake)
 
 if(LYNX_LIBRETRO)
   include(${CMAKE_CURRENT_LIST_DIR}/libretro/tests.cmake)
