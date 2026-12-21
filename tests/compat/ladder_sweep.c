@@ -620,7 +620,8 @@ static int run_pass(const sweep_ctx *ctx, int use_input, int open_save,
         memset(&result, 0, sizeof result);
         result.struct_size = sizeof result;
         if (lynx_advance_av(machine, FRAME_BUDGET, &buffers, &result) != LYNX_OK) {
-            break;
+            fprintf(stderr, "ladder_sweep: advance failed\n");
+            goto done;
         }
 
         for (p = 0; p < (size_t)result.pcm_count; p++) {
