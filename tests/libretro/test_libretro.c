@@ -711,6 +711,129 @@ static void case_save_corrupt(const char *content_path, const char *directory)
     save_twin_close(&twin);
 }
 
+/* save_reset <content> <save-dir>: the pre-reset flush is visible immediately,
+   and the unload after the reset leaves the file unchanged. */
+static void case_save_reset(const char *content_path, const char *directory)
+{
+    size_t size = 0u;
+    uint8_t *bytes = read_file(content_path, &size);
+    struct save_twin twin;
+    uint8_t before[LYNX_SAVE_DATA_MAX];
+    uint8_t after[LYNX_SAVE_DATA_MAX];
+    struct retro_game_info game = {
+        .path = content_path, .data = bytes, .size = size,
+    };
+
+    adapter_init();
+    save_directory = directory;
+    require(retro_load_game(&game), "adapter rejected the reset content");
+    for (unsigned i = 0; i < 30u; ++i) {
+        retro_run();
+    }
+    retro_reset();
+    free(bytes);
+
+    save_twin_open(&twin, content_path);
+    require(twin.len == 128u, "the 93C46 save length is not 128");
+    read_save_payload(&twin, directory, before, twin.len);
+    require(before[0] == 0x34u && before[1] == 0x12u,
+            "the pre-reset flush did not save the guest word");
+    retro_unload_game();
+    read_save_payload(&twin, directory, after, twin.len);
+    require(memcmp(before, after, twin.len) == 0,
+            "the reset changed the save file");
+    save_twin_close(&twin);
+}
+
+/* save_periodic <content> <save-dir>: the file is written by the 300-call
+   flush, before any unload. */
+static void case_save_periodic(const char *content_path, const char *directory)
+{
+    size_t size = 0u;
+    uint8_t *bytes = read_file(content_path, &size);
+    struct save_twin twin;
+    uint8_t before[LYNX_SAVE_DATA_MAX];
+    uint8_t after[LYNX_SAVE_DATA_MAX];
+    struct retro_game_info game = {
+        .path = content_path, .data = bytes, .size = size,
+    };
+
+    adapter_init();
+    save_directory = directory;
+    require(retro_load_game(&game), "adapter rejected the periodic content");
+    for (unsigned i = 0; i < 305u; ++i) {
+        retro_run();
+    }
+    free(bytes);
+
+    save_twin_open(&twin, content_path);
+    require(twin.len == 128u, "the 93C46 save length is not 128");
+    read_save_payload(&twin, directory, before, twin.len);
+    require(before[0] == 0x34u && before[1] == 0x12u,
+            "the periodic flush did not write by 305 frames");
+    retro_unload_game();
+    read_save_payload(&twin, directory, after, twin.len);
+    require(memcmp(before, after, twin.len) == 0,
+            "the unload changed the periodically flushed file");
+    save_twin_close(&twin);
+}
+
+/* save_unserialize <content> <save-dir>: a restored snapshot whose EEPROM
+   bytes are a distinct pattern is published by the unserialize flush. */
+static void case_save_unserialize(const char *content_path, const char *directory)
+{
+    size_t size = 0u;
+    uint8_t *bytes = read_file(content_path, &size);
+    struct save_twin twin;
+    uint8_t first[LYNX_SAVE_DATA_MAX];
+    uint8_t after[LYNX_SAVE_DATA_MAX];
+    uint8_t pattern[LYNX_SAVE_DATA_MAX];
+    struct retro_game_info game = {
+        .path = content_path, .data = bytes, .size = size,
+    };
+    size_t snapshot_size;
+    size_t written = 0u;
+    uint8_t *snapshot;
+
+    adapter_init();
+    save_directory = directory;
+    require(retro_load_game(&game), "adapter rejected the unserialize content");
+    for (unsigned i = 0; i < 305u; ++i) {
+        retro_run();
+    }
+    free(bytes);
+
+    save_twin_open(&twin, content_path);
+    require(twin.len == 128u, "the 93C46 save length is not 128");
+    read_save_payload(&twin, directory, first, twin.len);
+    for (size_t i = 0u; i < twin.len; ++i) {
+        pattern[i] = (uint8_t)(0x5Au ^ (uint8_t)i);
+    }
+    require(lynx_eeprom_load(twin.machine, twin.key, pattern, twin.len) == LYNX_OK,
+            "apply the distinct EEPROM pattern to the twin");
+
+    snapshot_size = retro_serialize_size();
+    require(snapshot_size > 0u,
+            "the unserialize content reports no snapshot size");
+    snapshot = malloc(snapshot_size);
+    require(snapshot != NULL, "allocate the twin snapshot");
+    require(lynx_snapshot_save(twin.machine, snapshot, snapshot_size, &written) ==
+                    LYNX_OK &&
+                written == snapshot_size,
+            "save the twin snapshot");
+    require(retro_unserialize(snapshot, snapshot_size),
+            "the adapter refused the twin snapshot");
+
+    read_save_payload(&twin, directory, after, twin.len);
+    require(memcmp(after, pattern, twin.len) == 0,
+            "the unserialize flush did not publish the restored EEPROM");
+    require(memcmp(first, after, twin.len) != 0,
+            "the restored EEPROM did not differ from the periodic flush");
+    free(snapshot);
+    retro_unload_game();
+    save_twin_close(&twin);
+}
+
 /* HOST-04: the committed .info is the frontend's contract. Every advertised
    field is compared with the binary's own reported values, the captured
    environment calls and a live synthetic cartridge load. A mismatch names its
@@ -1388,6 +1511,24 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "save_corrupt") == 0) {
         require(argc == 4, "save_corrupt expects a content path and a save directory");
         case_save_corrupt(argv[2], argv[3]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "save_reset") == 0) {
+        require(argc == 4, "save_reset expects a content path and a save directory");
+        case_save_reset(argv[2], argv[3]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "save_periodic") == 0) {
+        require(argc == 4, "save_periodic expects a content path and a save directory");
+        case_save_periodic(argv[2], argv[3]);
+        puts("libretro test: ok");
+        return EXIT_SUCCESS;
+    }
+    if (strcmp(argv[1], "save_unserialize") == 0) {
+        require(argc == 4, "save_unserialize expects a content path and a save directory");
+        case_save_unserialize(argv[2], argv[3]);
         puts("libretro test: ok");
         return EXIT_SUCCESS;
     }

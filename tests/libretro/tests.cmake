@@ -81,6 +81,20 @@ lynx_add_test(NAME libretro.save_corrupt
     -P ${PROJECT_SOURCE_DIR}/tests/libretro/save_persist.cmake
   LABELS libretro TIMEOUT 120)
 
+# SAVE-04/05: reset flushes then re-applies, the 300-call periodic flush is
+# visible before unload, and a restored snapshot publishes its EEPROM bytes.
+foreach(lynx_save_case reset periodic unserialize)
+  lynx_add_test(NAME libretro.save_${lynx_save_case}
+    COMMAND ${CMAKE_COMMAND}
+      -DTEST=$<TARGET_FILE:lynx-test-libretro>
+      -DCONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx
+      -DWRONG_CONTENT=${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c66-16.lnx
+      -DWORK=${PROJECT_BINARY_DIR}/scratch/libretro/save_${lynx_save_case}
+      -DCASE=${lynx_save_case}
+      -P ${PROJECT_SOURCE_DIR}/tests/libretro/save_persist.cmake
+    LABELS libretro TIMEOUT 120)
+endforeach()
+
 lynx_add_test(NAME libretro.input_timing
   COMMAND ${CMAKE_COMMAND}
     -DROOT=${PROJECT_SOURCE_DIR}

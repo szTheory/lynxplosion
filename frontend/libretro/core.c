@@ -401,9 +401,26 @@ bool retro_load_game(const struct retro_game_info *game)
 void retro_reset(void)
 {
     if (machine) {
+        uint8_t image[LYNX_SAVE_DATA_MAX];
+        bool have = false;
+
+        /* lynx_reset calls machine_setup, which memsets the whole machine
+           including the EEPROM. Capture and store the current image first, so
+           bytes written since the last periodic flush survive. */
+        if (save_active &&
+            lynx_eeprom_save(machine, save_key, image, save_len) == LYNX_OK) {
+            (void)lynx_save_store(&save_state, image, save_len);
+            have = true;
+        }
         clear_presentation();
         guest_stopped = lynx_reset(machine) != LYNX_OK ||
                         load_content(machine, content, content_size) != LYNX_OK;
+        /* The device is idle again after load_content; re-apply the bytes the
+           reset erased. A failed reset leaves the guest stopped and does not
+           re-apply. */
+        if (!guest_stopped && have) {
+            (void)lynx_eeprom_load(machine, save_key, image, save_len);
+        }
     }
 }
 
@@ -534,6 +551,14 @@ void retro_run(void)
     if (machine && !guest_stopped) {
         run_guest();
     }
+    /* Flush after run_guest so this frame's guest writes are included. */
+    if (save_active && machine != NULL) {
+        ++save_run_count;
+        if (save_run_count >= 300u) {
+            save_run_count = 0u;
+            save_flush();
+        }
+    }
     if (video_refresh) {
         video_refresh(pixels, LYNX_FRAME_WIDTH, LYNX_FRAME_MAX_ROWS, sizeof pixels[0]);
     }
@@ -575,6 +600,9 @@ bool retro_unserialize(const void *data, size_t len)
        latch described. Leave the presented frame and clock remainder alone:
        they belong to the host presentation cadence, not the snapshot. */
     guest_stopped = false;
+    /* A restored EEPROM image is compared with the last bytes on disk and
+       published when it differs. */
+    save_flush();
     return true;
 }
 void retro_cheat_reset(void) {}
