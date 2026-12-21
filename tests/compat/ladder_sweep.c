@@ -562,6 +562,9 @@ static int run_pass(const sweep_ctx *ctx, int use_input, int open_save,
             status = lynx_load_lnx_shim(machine, ctx->content, ctx->content_len);
         }
     } else {
+        /* A BLL control uses the same bounded builder, the same two-pass
+           shape and the same ladder mapping as an .lnx title; only the load
+           call differs. */
         status = lynx_load_bll(machine, ctx->content, ctx->content_len);
     }
     if (status != LYNX_OK) {

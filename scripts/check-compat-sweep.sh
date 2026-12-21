@@ -113,13 +113,17 @@ alias_allowed() {
 title_content() {
   case $1 in
     rock_blaster) printf '%s\n' "$out/rock_blaster.lnx" ;;
+    first) printf '%s\n' "$work/first.bll" ;;
+    av_probe) printf '%s\n' "$work/av_probe.bll" ;;
+    shim_cart_v219) printf '%s\n' "$out/shim-cart-v219.lnx" ;;
     *) return 1 ;;
   esac
 }
 
 title_format() {
   case $1 in
-    rock_blaster) printf '%s\n' lnx ;;
+    rock_blaster | shim_cart_v219) printf '%s\n' lnx ;;
+    first | av_probe) printf '%s\n' bll ;;
     *) return 1 ;;
   esac
 }
@@ -127,6 +131,7 @@ title_format() {
 title_profile() {
   case $1 in
     rock_blaster) printf '%s\n' lynx2 ;;
+    first | av_probe | shim_cart_v219) printf '%s\n' none ;;
     *) return 1 ;;
   esac
 }
@@ -311,6 +316,37 @@ if selected rock_blaster; then
     finding "the Rock Blaster build failed"
 fi
 
+if selected first || selected av_probe; then
+  printf '== assemble the BLL controls\n'
+  cp fixtures/diagnostic/first.s fixtures/diagnostic/av_probe.s \
+    fixtures/diagnostic/bll.cfg fixtures/diagnostic/av_probe.cfg "$work/" ||
+    finding "cannot copy the diagnostic sources"
+  env -i PATH="$cc65/bin:/usr/bin:/bin" CC65_HOME="$cc65" \
+    ca65 --cpu 65SC02 -D "DIAG_FAULT=0" -o "$work/first.o" "$work/first.s" >&2 ||
+    finding "ca65 failed for the first control"
+  env -i PATH="$cc65/bin:/usr/bin:/bin" CC65_HOME="$cc65" \
+    ld65 -C "$work/bll.cfg" -Ln "$work/first.lbl" -o "$work/first.bll" \
+    "$work/first.o" >&2 ||
+    finding "ld65 failed for the first control"
+  rm -f "$work/first.o"
+  env -i PATH="$cc65/bin:/usr/bin:/bin" CC65_HOME="$cc65" \
+    ca65 --cpu 65SC02 -o "$work/av_probe.o" "$work/av_probe.s" >&2 ||
+    finding "ca65 failed for the av_probe control"
+  env -i PATH="$cc65/bin:/usr/bin:/bin" CC65_HOME="$cc65" \
+    ld65 -C "$work/av_probe.cfg" -Ln "$work/av_probe.lbl" -o "$work/av_probe.bll" \
+    "$work/av_probe.o" >&2 ||
+    finding "ld65 failed for the av_probe control"
+  rm -f "$work/av_probe.o"
+fi
+
+if selected shim_cart_v219; then
+  printf '== build the V2.19 fixture\n'
+  sh scripts/build-cc65-v219.sh >&2 ||
+    finding "the V2.19 toolchain build failed"
+  sh scripts/build-shim-cart-v219.sh --harness "$harness" >&2 ||
+    finding "the V2.19 fixture build failed"
+fi
+
 build_end=$(date +%s)
 printf 'BUILD seconds=%d\n' "$((build_end - build_start))"
 run_start=$(date +%s)
@@ -361,6 +397,20 @@ for title_alias in $titles; do
   if [ "$((now - run_start))" -ge "$budget" ]; then
     exhausted=1
     record_line "$(budget_line "$title_alias" "$audio_decl")"
+    continue
+  fi
+
+  route=run
+  if [ "$title_alias" = shim_cart_v219 ]; then
+    if [ -f "$root/build/pins/cc65-v219/.lynx-blocker" ] ||
+      [ -f "$out/shim-cart-v219.build-blocker" ]; then
+      route=build-blocker
+    elif [ -f "$out/shim-cart-v219.boot-blocker" ]; then
+      route=boot-blocker
+    fi
+  fi
+  if [ "$route" != run ]; then
+    record_line "$(refused_line "$title_alias" "$route" "$audio_decl")"
     continue
   fi
 
