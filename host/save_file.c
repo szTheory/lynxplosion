@@ -268,7 +268,11 @@ static lynx_save_status read_existing(lynx_save *s)
     size_t got = 0u;
     int fd;
 
-    fd = open(s->path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    /* O_NONBLOCK so a FIFO at the final path returns immediately and reaches
+       the non-regular refusal below; it never blocks waiting for a writer. It
+       has no effect on a regular file, and every non-regular file is refused
+       by the fstat check. */
+    fd = open(s->path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
         if (errno == ENOENT) {
             s->have_last = false;

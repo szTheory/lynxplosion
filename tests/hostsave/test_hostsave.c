@@ -740,6 +740,20 @@ static void case_hardening(const char *work)
     lynx_save_close(&state);
     CHECK(rmdir(path) == 0);
 
+    /* A FIFO at the final path is refused promptly as non-regular. The
+       non-blocking open is what makes this return instead of waiting for a
+       writer; the case timeout guards a regression that blocks. */
+    CHECK(mkfifo(path, (mode_t)0600) == 0);
+    reset_log(&log);
+    CHECK(lynx_save_open(&state, saves, key, 1u, 128u, log_capture, &log) ==
+          LYNX_SAVE_REFUSED);
+    CHECK(log.count == 1);
+    CHECK(log_contains(&log, "regular file"));
+    CHECK(!state.have_last);
+    CHECK(state.enabled);
+    lynx_save_close(&state);
+    CHECK(unlink(path) == 0);
+
     /* An oversized regular file is refused before any read. */
     fill_payload(oversized, sizeof oversized, 1u);
     CHECK(write_file(path, oversized, sizeof oversized));
