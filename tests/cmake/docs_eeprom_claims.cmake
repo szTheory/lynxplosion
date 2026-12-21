@@ -17,7 +17,8 @@
 #   6. each existing required claim's content_sha256 matches the pinned
 #      EEPROM_*_SHA256 constant line in tests/eeprom/test_eeprom.c.
 # The scan set is deliberately scoped: docs_boot_claims still scans every docs
-# file, while this gate owns only the eight EEPROM claims and docs/eeprom.md.
+# file, while this gate owns only the eight EEPROM claims, docs/eeprom.md and
+# docs/host-save.md (the host save format that consumes the EEPROM image).
 cmake_minimum_required(VERSION 3.25)
 cmake_policy(VERSION 3.25)
 if(NOT DEFINED ROOT OR "${ROOT}" STREQUAL "")
@@ -35,7 +36,7 @@ set(required_claims
   eeprom-save-key.claim
   eeprom-snapshot.claim
   eeprom-transcript.claim)
-set(scoped_docs docs/eeprom.md)
+set(scoped_docs docs/eeprom.md docs/host-save.md)
 # The guest-image digest constant each claim binds to in tests/eeprom/test_eeprom.c.
 set(claim_constants
   "eeprom-93c46.claim|EEPROM_93C46_SHA256"

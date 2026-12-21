@@ -1,0 +1,8 @@
+claim = The host save layer stores one project EEPROM guest image in a single identity-and-config-keyed .lsv file, reloads it across separate processes and refuses a corrupt, wrong-key or all-zero-key save, proven as a deterministic software model (R), not hardware accuracy
+profile = none
+content_sha256 = 6a7c6a80f1a7b765913d53fe58ca9de636bb36483ec4256e8558c3025d8ad1bf
+startup_tier = shim
+boot_path = shim
+evidence_tier = R
+inventory_sha256 = 113a13c2a0fc5b14805049866a648a2f66e902c61bec2c807f8860512e441104
+evidence = libretro.save_persist libretro.save_corrupt libretro.save_reset libretro.save_periodic libretro.save_unserialize runner.save hostsave.format hostsave.refusal hostsave.key hostsave.disabled

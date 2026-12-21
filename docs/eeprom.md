@@ -174,5 +174,8 @@ machine is deterministic. They do not show that it matches physical hardware.
 - No endurance, retention or physical timing behavior is claimed. The model is a
   deterministic software model, not hardware accuracy.
 - Save storage is the host's responsibility. The shipped-artifact round trip
-  landed in Phase 17; libretro save persistence (save-RAM exposure) is deferred
-  and recorded in STATE.md Deferred Items.
+  landed in Phase 17. Save-RAM exposure stays empty by design: the core returns
+  no `RETRO_MEMORY_SAVE_RAM` bytes, because RetroArch names `.srm` files by
+  content path and offers no core-chosen key. The host save layer writes one
+  identity-and-config-keyed `.lsv` file instead; see `docs/host-save.md` for the
+  format, the atomic write, the hardening and the flush points.

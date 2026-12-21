@@ -5,7 +5,9 @@ This Linux x86-64 build runs two project homebrew demos through RetroArch:
 midrange tone). It also ships `shim-cart.lnx`, a project-authored cc65
 cartridge image that exercises the `.lnx` shim-tier load path. The `.bll`
 demos use direct RAM load and the cartridge fixture uses the shim tier; none
-require a BIOS. Saves and cheats are outside this preview.
+require a BIOS. Cheats are outside this preview, and the two `.bll` demos and
+the `shim-cart.lnx` fixture carry no EEPROM, so they write no save; cartridge
+content that carries one saves as described under [Saves](#saves).
 
 ## Play Rock Blaster
 
@@ -53,9 +55,12 @@ profiles and remaps can change that.
 
 ### Saves
 
-Saves live under the RetroArch save directory, in its `saves/` folder. This
-preview creates no `.srm` file; Rock Blaster has no EEPROM, so nothing is
-written there for this game.
+Saves live under the RetroArch save directory, in its `saves/` folder. Content
+with an EEPROM writes one file there under `saves/lynxplosion/`, named by the
+64-character key plus `.lsv`. The key follows the content identity and the
+device selector, not the content path. For this preview, no .srm is created.
+Rock Blaster has no EEPROM, so nothing is written there for this game. The
+format and the flush points are in `docs/host-save.md` in the repository.
 
 ### Launch from ES-DE
 
