@@ -215,8 +215,12 @@ target_compile_definitions(lynx_bundle PRIVATE _POSIX_C_SOURCE=200809L)
 lynx_warnings(lynx_bundle)
 lynx_sanitize(lynx_bundle)
 
-add_executable(lynx-run runner/main.c)
+# host/save_file.c is compiled into the runner directly, so the runner uses the
+# same module source as the adapter. runner/main.c includes save_file.h, whose
+# directory is host/, not the runner's own directory.
+add_executable(lynx-run runner/main.c host/save_file.c)
 target_link_libraries(lynx-run PRIVATE lynx_bundle)
+target_include_directories(lynx-run PRIVATE ${PROJECT_SOURCE_DIR}/host)
 target_compile_definitions(lynx-run PRIVATE _POSIX_C_SOURCE=200809L)
 lynx_warnings(lynx-run)
 lynx_sanitize(lynx-run)

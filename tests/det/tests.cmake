@@ -48,6 +48,17 @@ lynx_add_test(NAME runner.cli
     -P ${CMAKE_CURRENT_LIST_DIR}/runner_cli.cmake
   LABELS runner TIMEOUT 30)
 
+# The runner's opt-in save path: the 93C46 guest writes one identity-keyed
+# .lsv through host/save_file and a second process reloads it byte-identically.
+set(LYNX_RUNNER_SAVE_CONTENT ${PROJECT_SOURCE_DIR}/build/toolchain/eeprom/93c46-16.lnx)
+lynx_add_test(NAME runner.save
+  COMMAND ${CMAKE_COMMAND}
+    -DRUNNER=$<TARGET_FILE:lynx-run>
+    -DCONTENT=${LYNX_RUNNER_SAVE_CONTENT}
+    -DWORK=${LYNX_SCRATCH_DIR}/det/runner_save
+    -P ${CMAKE_CURRENT_LIST_DIR}/runner_save.cmake
+  LABELS runner TIMEOUT 120)
+
 # In-process determinism: two instances in one process, whole bundles compared,
 # and the committed cross-compiler golden. Host side (stdio, mkdir), so the test
 # executable defines _POSIX_C_SOURCE itself in its source file.

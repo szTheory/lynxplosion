@@ -312,6 +312,7 @@ release.output_parity	release
 release.output_parity.self_test	release
 release.platform_gate.self_test	release
 runner.cli	runner
+runner.save	runner
 suite.audio.controls	suite
 suite.audio.observation.lynx1	suite
 suite.audio.observation.lynx2	suite

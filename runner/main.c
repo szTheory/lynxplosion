@@ -2,7 +2,7 @@
 
    lynx-run --content FILE --ticks N --out DIR
             [--format bll|lnx] [--ram-policy zero|splitmix64] [--ram-seed HEX]
-            [--profile none|lynx1|lynx2]
+            [--profile none|lynx1|lynx2] [--save-dir DIR]
 
    Builds one machine through the public API, loads one content object, advances
    it by N master ticks and writes an artifact bundle into DIR (see bundle.h).
@@ -20,8 +20,13 @@
    not define, or at an unavailable memory route, still writes its bundle and
    exits 0; the stop reason is recorded in the manifest and a note is printed
    on standard error. Undefined-opcode notes name the opcode and program
-   counter. Exit status: 0 success, 1 runtime refusal (message
-   "lynx-run: <reason>" on standard error), 2 usage error. */
+   counter. With --save-dir the runner opens the identity-and-config-keyed
+   .lsv in that directory through host/save_file, loads it before the advance
+   and stores it after; without the flag it writes no save at all. A content
+   with no EEPROM, or a missing or unusable save directory, logs one line on
+   standard error and never changes the exit status. Exit status: 0 success,
+   1 runtime refusal (message "lynx-run: <reason>" on standard error), 2 usage
+   error. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <stdio.h>
@@ -32,6 +37,7 @@
 
 #include "bundle.h"
 #include "lynxplosion.h"
+#include "save_file.h"
 
 #define EXIT_RUNTIME 1
 #define EXIT_USAGE 2
@@ -39,7 +45,7 @@
 static const char usage_line[] =
     "usage: lynx-run --content FILE --ticks N --out DIR "
     "[--format bll|lnx] [--ram-policy zero|splitmix64] [--ram-seed HEX] "
-    "[--profile none|lynx1|lynx2]";
+    "[--profile none|lynx1|lynx2] [--save-dir DIR]";
 
 static int usage_error(const char *reason, const char *what)
 {
@@ -147,12 +153,22 @@ static void unavailable_note(void)
             "no target is implemented for this request\n");
 }
 
+/* The save module's static reason strings become one prefixed line each, so a
+   refusal or a disabled directory is visible without parsing the module. */
+static void save_log(void *ctx, const char *message)
+{
+    (void)ctx;
+    fprintf(stderr, "lynx-run: save: %s\n", message);
+}
+
 int main(int argc, char **argv)
 {
     static const char *const flags[] = {"--content", "--ticks", "--out", "--format",
-                                        "--ram-policy", "--ram-seed", "--profile"};
-    enum { F_CONTENT, F_TICKS, F_OUT, F_FORMAT, F_POLICY, F_SEED, F_PROFILE, F_COUNT };
-    const char *value[F_COUNT] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                                        "--ram-policy", "--ram-seed", "--profile",
+                                        "--save-dir"};
+    enum { F_CONTENT, F_TICKS, F_OUT, F_FORMAT, F_POLICY, F_SEED, F_PROFILE,
+           F_SAVE_DIR, F_COUNT };
+    const char *value[F_COUNT] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     uint64_t ticks = 0;
     uint64_t seed = 0;
     int use_lnx = 0;
@@ -163,6 +179,10 @@ int main(int argc, char **argv)
     size_t content_len = 0;
     void *mem = NULL;
     lynx_machine *m = NULL;
+    lynx_save save_state;
+    uint8_t save_key[LYNX_SAVE_KEY_BYTES];
+    size_t save_len = 0u;
+    lynx_save_status save_open_status = LYNX_SAVE_DISABLED;
     char obs_hex[65];
     char bundle_hex[65];
     int rc;
@@ -270,6 +290,45 @@ int main(int argc, char **argv)
         goto done;
     }
 
+    /* The save is opt-in: with --save-dir the same host module the adapter
+       uses resolves the identity-and-config-keyed file, and the device is
+       still idle here, which is the only point where lynx_eeprom_load is
+       accepted. Every failure below is non-fatal and logs at most one line. */
+    if (value[F_SAVE_DIR] != NULL) {
+        uint8_t key[LYNX_SAVE_KEY_BYTES];
+        uint8_t image[LYNX_SAVE_DATA_MAX];
+        lynx_status key_status = lynx_eeprom_key(m, key);
+        if (key_status == LYNX_ERR_UNAVAILABLE) {
+            fprintf(stderr, "lynx-run: content has no EEPROM; no save written\n");
+        } else if (key_status != LYNX_OK) {
+            fprintf(stderr, "lynx-run: cannot derive the save key; no save written\n");
+        } else if (content_len <= 60u) {
+            fprintf(stderr, "lynx-run: content is too short to select an EEPROM; "
+                            "no save written\n");
+        } else {
+            if (lynx_eeprom_save(m, key, image, 128u) == LYNX_OK) {
+                save_len = 128u;
+            } else if (lynx_eeprom_save(m, key, image, 512u) == LYNX_OK) {
+                save_len = 512u;
+            } else if (lynx_eeprom_save(m, key, image, 2048u) == LYNX_OK) {
+                save_len = 2048u;
+            }
+            if (save_len == 0u) {
+                fprintf(stderr, "lynx-run: cannot read the EEPROM; no save written\n");
+            } else {
+                memcpy(save_key, key, sizeof save_key);
+                save_open_status = lynx_save_open(&save_state, value[F_SAVE_DIR],
+                                                  key, content[60],
+                                                  (uint32_t)save_len, save_log,
+                                                  NULL);
+                if (save_open_status != LYNX_SAVE_DISABLED &&
+                    lynx_save_load(&save_state, image, save_len) == LYNX_SAVE_OK) {
+                    (void)lynx_eeprom_load(m, key, image, save_len);
+                }
+            }
+        }
+    }
+
     run.content_name = value[F_CONTENT];
     run.tick_budget = ticks;
     run.ticks_consumed = 0;
@@ -277,6 +336,15 @@ int main(int argc, char **argv)
     if (lynx_advance(m, ticks, &run.ticks_consumed, &run.stop) != LYNX_OK) {
         runtime_error("the core refused to advance");
         goto done;
+    }
+    /* A disabled open built no path, so skipping the store keeps the single
+       disabled line and never creates a temporary file from a partial
+       directory. The module also no-ops a store while enabled is false. */
+    if (save_open_status != LYNX_SAVE_DISABLED && save_len != 0u) {
+        uint8_t image[LYNX_SAVE_DATA_MAX];
+        if (lynx_eeprom_save(m, save_key, image, save_len) == LYNX_OK) {
+            (void)lynx_save_store(&save_state, image, save_len);
+        }
     }
     if (run.stop == LYNX_STOP_UNDEFINED) {
         undefined_note(m);
@@ -300,6 +368,7 @@ int main(int argc, char **argv)
     }
     rc = 0;
 done:
+    lynx_save_close(&save_state);
     if (m != NULL) {
         lynx_machine_deinit(m);
     }
