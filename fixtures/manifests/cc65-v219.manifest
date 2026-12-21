@@ -1,0 +1,11 @@
+source = fixtures/pins/cc65-v219.pins (project-authored pin row)
+revision = 555282497c3ecf8b313d87d5973093af19c35bd5
+recipe = hand-authored commit pin
+sha256 = f47efee907d1b8135904e0a54cae988f22f345ee33e559fc5781602b54832811
+licence = Apache-2.0 project source
+notices = none
+allowed_use = cc65 V2.19 fetch pin
+startup_tier = none
+profile = none
+evidence_tier = R
+files = fixtures/pins/cc65-v219.pins
