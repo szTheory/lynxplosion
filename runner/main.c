@@ -23,8 +23,9 @@
    counter. With --save-dir the runner opens the identity-and-config-keyed
    .lsv in that directory through host/save_file, loads it before the advance
    and stores it after; without the flag it writes no save at all. A content
-   with no EEPROM, or a missing or unusable save directory, logs one line on
-   standard error and never changes the exit status. Exit status: 0 success,
+   with no EEPROM, an unusable content identity, or a missing or unusable save
+   directory logs one line on standard error and never changes the exit status.
+   Exit status: 0 success,
    1 runtime refusal (message "lynx-run: <reason>" on standard error), 2 usage
    error. */
 #define _POSIX_C_SOURCE 200809L
@@ -298,8 +299,14 @@ int main(int argc, char **argv)
     if (value[F_SAVE_DIR] != NULL) {
         uint8_t key[LYNX_SAVE_KEY_BYTES];
         uint8_t image[LYNX_SAVE_DATA_MAX];
-        lynx_status key_status = lynx_eeprom_key(m, key);
-        if (key_status == LYNX_ERR_UNAVAILABLE) {
+        lynx_identity id;
+        lynx_status key_status;
+        /* The same key policy as the adapter: an unusable identity never
+           derives a save key. */
+        if (lynx_get_identity(m, &id) != LYNX_OK ||
+            !lynx_save_payload_digest_usable(id.payload_sha256)) {
+            fprintf(stderr, "lynx-run: content identity is unusable; no save written\n");
+        } else if ((key_status = lynx_eeprom_key(m, key)) == LYNX_ERR_UNAVAILABLE) {
             fprintf(stderr, "lynx-run: content has no EEPROM; no save written\n");
         } else if (key_status != LYNX_OK) {
             fprintf(stderr, "lynx-run: cannot derive the save key; no save written\n");
