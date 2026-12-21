@@ -364,11 +364,10 @@ if selected jump_quest || selected nova_defense; then
     finding "the game build failed"
 fi
 
-if selected first || selected av_probe; then
-  printf '== assemble the BLL controls\n'
-  cp fixtures/diagnostic/first.s fixtures/diagnostic/av_probe.s \
-    fixtures/diagnostic/bll.cfg fixtures/diagnostic/av_probe.cfg "$work/" ||
-    finding "cannot copy the diagnostic sources"
+if selected first; then
+  printf '== assemble the first control\n'
+  cp fixtures/diagnostic/first.s fixtures/diagnostic/bll.cfg "$work/" ||
+    finding "cannot copy the first control sources"
   env -i PATH="$cc65/bin:/usr/bin:/bin" CC65_HOME="$cc65" \
     ca65 --cpu 65SC02 -D "DIAG_FAULT=0" -o "$work/first.o" "$work/first.s" >&2 ||
     finding "ca65 failed for the first control"
@@ -377,6 +376,12 @@ if selected first || selected av_probe; then
     "$work/first.o" >&2 ||
     finding "ld65 failed for the first control"
   rm -f "$work/first.o"
+fi
+
+if selected av_probe; then
+  printf '== assemble the av_probe control\n'
+  cp fixtures/diagnostic/av_probe.s fixtures/diagnostic/av_probe.cfg "$work/" ||
+    finding "cannot copy the av_probe control sources"
   env -i PATH="$cc65/bin:/usr/bin:/bin" CC65_HOME="$cc65" \
     ca65 --cpu 65SC02 -o "$work/av_probe.o" "$work/av_probe.s" >&2 ||
     finding "ca65 failed for the av_probe control"
