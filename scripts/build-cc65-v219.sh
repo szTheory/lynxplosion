@@ -125,8 +125,9 @@ run_make() {
   shift
   if "$@" >"$log" 2>&1; then
     return 0
+  else
+    rm_rc=$?
   fi
-  rm_rc=$?
   {
     printf 'cc65-v219: BLOCKER %s\n' "$rm_label"
     printf 'exit status: %s\n' "$rm_rc"
