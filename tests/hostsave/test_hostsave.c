@@ -524,6 +524,9 @@ static void case_disabled(const char *work)
     written = snprintf(target, sizeof target, "%s/target", work);
     CHECK(written > 0 && (size_t)written < sizeof target);
     CHECK(make_dir(target, 0755u));
+    /* Set the mode explicitly: mkdir is masked by the process umask, so the
+       assertion below must not depend on the runner's umask. */
+    CHECK(chmod(target, (mode_t)0755) == 0);
     written = snprintf(marker, sizeof marker, "%s/marker", target);
     CHECK(written > 0 && (size_t)written < sizeof marker);
     CHECK(write_file(marker, (const uint8_t *)"keep", 4u));
