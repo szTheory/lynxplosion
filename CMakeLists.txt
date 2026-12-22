@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 # The package version is release semver for the installable core. It is
 # independent of the GSD milestone number and of LYNX_API_VERSION.
-project(lynxplosion VERSION 0.2.0 LANGUAGES C)
+project(lynxplosion VERSION 0.3.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)

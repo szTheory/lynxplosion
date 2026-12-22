@@ -1,5 +1,5 @@
 display_name = "Atari - Lynx (Lynxplosion Preview)"
-display_version = "0.2.0"
+display_version = "0.3.0"
 authors = "Lynxplosion contributors"
 supported_extensions = "bll|lnx"
 corename = "Lynxplosion"
