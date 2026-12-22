@@ -79,8 +79,15 @@ lynx_suite_test(suite.serial.source_controls serial_source_controls 120)
 # `sh scripts/check-sprite-evidence.sh --qualification` (measured 291 s) for
 # handoff and release runs; moving the pairs out of the gate would drop an
 # existing test obligation and leave that evidence unrun in CI.
+#
+# Timeout 360 s, not 180 s: one pair measures 81 s alone and about 84 s of
+# label time under jobs=4, so a 180 s deadline is only ~2x headroom and a
+# loaded host times the test out rather than failing it. Two full-gate runs
+# lost a different pair to that deadline under heavy host load while the same
+# pair passed alone in 53-81 s. 360 s keeps the assertion and the per-test
+# budget honest while removing the load-dependent false failure.
 foreach(sprite_suite sprites1 sprites2 sprites3 sprites4 sprites5)
-  lynx_suite_test(suite.sprite.pair.${sprite_suite} sprite_pair 180 "" ${sprite_suite})
+  lynx_suite_test(suite.sprite.pair.${sprite_suite} sprite_pair 360 "" ${sprite_suite})
 endforeach()
 lynx_suite_test(suite.sprite.controls sprite_controls 600)
 lynx_suite_test(suite.sdoneack.strict.lynx1 sdoneack_strict 180 lynx1)
