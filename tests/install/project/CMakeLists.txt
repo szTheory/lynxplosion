@@ -8,7 +8,11 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-find_package(Lynxplosion 0.2 CONFIG REQUIRED)
+# No version pin: this case proves the installed package is consumable and that
+# its imported target is the installed release target. Version selection is the
+# `install.consumer.version_refusal` case's job (it requests 99.0 and must be
+# refused), so pinning a release number here would only break on every bump.
+find_package(Lynxplosion CONFIG REQUIRED)
 
 if(NOT DEFINED EXPECTED_PREFIX OR "${EXPECTED_PREFIX}" STREQUAL "")
   message(FATAL_ERROR "EXPECTED_PREFIX is required")

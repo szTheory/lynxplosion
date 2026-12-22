@@ -26,19 +26,11 @@ _Static_assert(sizeof lynx__shim_signature_v219 == LYNX__SHIM_SIGNATURE_LEN,
 _Static_assert(sizeof lynx__shim_plaintext == LYNX__SHIM_PLAINTEXT_LEN,
                "the shim plaintext is 50 bytes");
 
-/* The accepted stage-1 signatures, named and ordered with the pinned cc65
-   entry first so the pinned image's behavior and refusal order are unchanged.
-   Each entry is compared in full; a sequence that mixes bytes from two entries
-   matches neither. */
-typedef struct lynx__shim_signature_entry {
-    uint32_t profile;     /* LYNX_SHIM_SIGNATURE_* */
-    const uint8_t *bytes; /* LYNX__SHIM_SIGNATURE_LEN bytes */
-} lynx__shim_signature_entry;
-
-static const lynx__shim_signature_entry lynx__shim_signatures[] = {
-    {LYNX_SHIM_SIGNATURE_PINNED, lynx__shim_signature},
-    {LYNX_SHIM_SIGNATURE_CC65_V219, lynx__shim_signature_v219},
-};
+/* An ordered two-entry check, pinned first. Each entry is a full 52-byte
+   comparison against one const byte array. The entries are written out
+   explicitly rather than as a table of pointers: a pointer table needs
+   relocations and lands in a writable data section, which the ABI globals
+   gate forbids. A mixed signature matches neither entry and is refused. */
 
 /* machine_valid and ranges_overlap are static in core/machine.c. The load
    path keeps its own copies rather than reaching into another translation
@@ -699,13 +691,12 @@ lynx_status lynx_load_lnx_shim(lynx_machine *m, const uint8_t *bytes, size_t len
         return LYNX_ERR_LNX_STAGE1;
     }
     uint32_t matched_profile = LYNX_SHIM_SIGNATURE_NONE;
-    for (size_t i = 0u;
-         i < sizeof lynx__shim_signatures / sizeof lynx__shim_signatures[0]; i++) {
-        if (memcmp(bytes + 64u, lynx__shim_signatures[i].bytes,
-                   LYNX__SHIM_SIGNATURE_LEN) == 0) {
-            matched_profile = lynx__shim_signatures[i].profile;
-            break;
-        }
+    if (memcmp(bytes + 64u, lynx__shim_signature,
+               LYNX__SHIM_SIGNATURE_LEN) == 0) {
+        matched_profile = LYNX_SHIM_SIGNATURE_PINNED;
+    } else if (memcmp(bytes + 64u, lynx__shim_signature_v219,
+                      LYNX__SHIM_SIGNATURE_LEN) == 0) {
+        matched_profile = LYNX_SHIM_SIGNATURE_CC65_V219;
     }
     if (matched_profile == LYNX_SHIM_SIGNATURE_NONE) {
         return LYNX_ERR_LNX_STAGE1;
