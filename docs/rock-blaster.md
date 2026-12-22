@@ -101,10 +101,10 @@ after it. Both Mikey channel pairs are non-silent over the run's ordered
 
 | channel pair | events | non-zero | RMS |
 |---|---:|---:|---:|
-| 0/1 | 15514 | 15483 | 59.829128 |
-| 2/3 | 30506 | 30484 | 20.870400 |
+| 0/1 | 15518 | 15487 | 59.832842 |
+| 2/3 | 30505 | 30483 | 20.867294 |
 
-The mixed stereo PCM carried 826,721 samples, 691,041 of them non-zero. The
+The mixed stereo PCM carried 826,709 samples, 690,082 of them non-zero. The
 recorded diagnostics are:
 
 ```text

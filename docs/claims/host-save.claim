@@ -5,4 +5,4 @@ startup_tier = shim
 boot_path = shim
 evidence_tier = R
 inventory_sha256 = 0ace055e1c59ab8a29010fea23cfef53b234adcacca4775b7b55322959ded8f1
-evidence = libretro.save_persist libretro.save_corrupt libretro.save_reset libretro.save_periodic libretro.save_unserialize runner.save hostsave.format hostsave.refusal hostsave.key hostsave.disabled
+evidence = libretro.save_persist libretro.save_corrupt libretro.save_reset libretro.save_periodic libretro.save_unserialize runner.save hostsave.format hostsave.refusal hostsave.key hostsave.disabled hostsave.atomic hostsave.hardening hostsave.modes hostsave.change

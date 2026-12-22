@@ -264,11 +264,20 @@ static void log_identity(const lynx_identity *id, const char *path)
     extension_hint(path, extension);
     hex_digest(id->content_sha256, content_hex);
     hex_digest(id->payload_sha256, payload_hex);
+    /* Name the matched stage-1 signature so a log records which of the
+       accepted profiles the loaded image actually used. */
+    const char *signature = "none";
+    if (id->shim_signature_profile == LYNX_SHIM_SIGNATURE_PINNED) {
+        signature = "pinned";
+    } else if (id->shim_signature_profile == LYNX_SHIM_SIGNATURE_CC65_V219) {
+        signature = "cc65-v219";
+    }
     log_message(RETRO_LOG_INFO,
                 "Lynxplosion: content format=%s extension=%s startup=%s "
-                "content_sha256=%s payload_sha256=%s\n",
+                "signature=%s content_sha256=%s payload_sha256=%s\n",
                 content_format_name(id->content_format), extension,
-                startup_tier_name(id->startup_tier), content_hex, payload_hex);
+                startup_tier_name(id->startup_tier), signature, content_hex,
+                payload_hex);
 }
 
 /* Nine port-0 joypad descriptors matching the read_pad mapping. The table is
