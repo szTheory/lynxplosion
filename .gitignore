@@ -3,6 +3,5 @@ build/
 /.cache/
 /fuzz/corpus/
 /fuzz/artifacts/
-/.planning/
 /.local/
 /.gsd/

@@ -273,6 +273,15 @@ case $mode in
       exit 1
     fi
     tree_list=$(tr '\0' '\n' <"$work/list")
+    # A submodule gitlink is listed as a tracked path but is a directory in the
+    # worktree, so there is no file content to scan. Drop exactly those entries:
+    # the private planning store is a pointer here, not a file, and reading it
+    # as one would report a false "cannot read file".
+    gitlinks=$(git ls-files --stage | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }')
+    if [ -n "$gitlinks" ]; then
+      printf '%s\n' "$gitlinks" >"$work/gitlinks"
+      tree_list=$(printf '%s\n' "$tree_list" | grep -vxF -f "$work/gitlinks" || true)
+    fi
     printf '%s\n' "$tree_list" >"$work/names"
     check_names 'the tree' <"$work/names"
     check_files "$tree_list" tree_show

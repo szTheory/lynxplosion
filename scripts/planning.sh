@@ -22,7 +22,11 @@ planning_git() {
 }
 
 require_checkout() {
-  if [ -L .planning ] || [ ! -d .planning/.git ] || [ -L .planning/.git ]; then
+  # A submodule checkout records .git as a file holding a gitdir pointer; a
+  # nested clone records it as a directory. Either is a real private checkout;
+  # a symlink is never one.
+  if [ -L .planning ] || [ -L .planning/.git ] ||
+    { [ ! -d .planning/.git ] && [ ! -f .planning/.git ]; }; then
     die 'run sh scripts/planning.sh mount to create the private checkout'
   fi
   [ "$(planning_git rev-parse --show-toplevel)" = "$(pwd -P)/.planning" ] ||
@@ -43,12 +47,29 @@ case $action in
 esac
 
 sh scripts/check-public-tree.sh --index
-git check-ignore -q .planning/STATE.md || die '.planning must be ignored by the public repository'
+# The public tree may hold at most a gitlink pointer at .planning (the submodule
+# form) or no entry at all (the older gitignored nested clone). Anything else
+# means private workspace content reached the public index. Test the pointer
+# form first: git check-ignore refuses a path inside a submodule outright.
+if git config -f .gitmodules --get submodule.planning.path >/dev/null 2>&1; then
+  :
+elif git check-ignore -q .planning 2>/dev/null; then
+  :
+else
+  die '.planning must be ignored by the public repository or mounted as a submodule'
+fi
 
 case $action in
   mount)
     if [ -e .planning ] || [ -L .planning ]; then
       require_checkout
+    elif [ -n "$(git config -f .gitmodules --get-regexp '\.path$' 2>/dev/null |
+      awk '$2 == ".planning"')" ]; then
+      # The submodule route: the public repo carries the pointer, so the
+      # checkout comes from the recorded gitlink rather than a bare clone.
+      require_private
+      git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+        submodule update --init -- .planning
     else
       require_private
       [ "$(git ls-remote --get-url "$url")" = "$url" ] ||

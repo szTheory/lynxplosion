@@ -1,0 +1,12 @@
+# Private planning store, mounted as a submodule.
+#
+# The public repository records a pointer to this repository and never any
+# planning content. Only someone with access can initialize it; every CI
+# workflow sets `submodules: false`, so the public build and the full gate run
+# without it. `ignore = all` keeps planning commits from showing the public
+# worktree as dirty on every save.
+[submodule "planning"]
+	path = .planning
+	url = https://github.com/szTheory/lynxplosion-planning.git
+	branch = main
+	ignore = all
